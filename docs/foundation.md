@@ -52,6 +52,7 @@ libtouchpadphysics/
     foundation.md                 # Architecture, C11 contract, compositor integration guide
     rationale.md                  # Ecosystem tradeoffs, empirical uinput evidence, language choice
     glossary.md                   # Plain-English definitions of touchpad physics and Wayland terms
+    engineering-practices.md      # Engineering principles, design patterns, and API hygiene rules
 ```
 
 ---

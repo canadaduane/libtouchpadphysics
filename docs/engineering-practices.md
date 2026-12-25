@@ -1,0 +1,96 @@
+# Engineering practices and design patterns
+
+This document records the engineering principles, recurring patterns, and concrete lessons established while building and refining `libtouchpadphysics`. It is written for newcomers and future contributors so new modules, public APIs, and compositor integrations keep the same structural clarity and safety guarantees.
+
+---
+
+## 1. Functional core, imperative shell
+
+Keep the C11 library (`libtouchpadphysics.so`) strictly deterministic and zero-syscall, linking only `libm`. All OS interaction (`ioctl`, `evdev` reads, `libseat`/`logind`, `calloop`, DRM VBlank scheduling, Wayland dispatch) stays in thin outer shells such as [touchpadphysics-evdev-linux.h](../include/touchpadphysics-evdev-linux.h) and compositor backends.
+
+Concrete rules:
+
+- **Enforce zero syscalls automatically.** [check_zero_syscalls.py](../tests/check_zero_syscalls.py) verifies `nm -u` against an explicit allowlist of C11 allocator and `libm` symbols and checks that all exported dynamic symbols begin with `tpp_`.
+- **Pass clocks explicitly, and only where physics uses time.** Never call `clock_gettime()` inside the core. Require `t_ns` only on functions that measure or integrate elapsed time (`tpp_push_contacts`, `tpp_push_button`, `tpp_tick_vsync`, `tpp_notify_typing_activity`). Instantaneous state transitions and cancellations (`tpp_set_modifiers`, `tpp_notify_focus_changed`, `tpp_engine_set_config`, `tpp_engine_reset`) omit `t_ns` so callers never pass unused timestamps.
+- **Follow `gather -> override -> construct` for hardware quirks.** Do not duplicate `libinput` quirks or `60-evdev.hwdb` inside `libtouchpadphysics`. Let the shell gather raw kernel capabilities (`tpp_evdev_caps_from_fd`), let the compositor apply higher-authority overrides (such as `libinput_device_get_size()`), and pass one resolved `tpp_device_info_t` into both `EvdevDecoder` and `Engine`.
+
+---
+
+## 2. Make state machines and invalid states explicit
+
+Bugs repeatedly came from implicit state encoded across multiple booleans, raw integer literals, or silent fallbacks that left cursors pointing at stale data.
+
+- **Name every state enum and lock FFI discriminants.** Replace raw numeric states (`1..5`) with `tpp_contact_state_t` in C and `#[repr(i32)] ContactState` / `#[repr(u32)] Phase` in Rust tied directly to the `sys::TPP_*` constants.
+- **Collapse interacting booleans into one state enum.** In [evdev_decoder.c](../src/evdev_decoder.c), three booleans (`active`, `seen_hover`, `seen_touch`) allowed 8 combinations for 4 real states. Replacing them with `tpp_slot_phase_t` (`INACTIVE`, `NEW`, `HOVERING`, `TOUCHING`) turned slot transitions into a small, readable transition table.
+- **Represent out-of-range cursors explicitly.** Ignoring an out-of-range `ABS_MT_SLOT` left `cur_slot` pointing at the previous valid slot, so events for an untracked slot overwrote a live finger. Routing all slot selection through `select_slot()` (which sets `cur_slot = -1` when out of range) and all slot writes through `current_slot()` (which returns `NULL` when out of range) makes corruption impossible.
+- **Use exhaustive `switch` statements without `default:`.** Under `-Wall -Wextra -Werror`, writing `map_model_phase()` in [engine.c](../src/engine.c) and `step_slot_phase()` in [evdev_decoder.c](../src/evdev_decoder.c) with all enum cases forces the compiler to flag any newly added state.
+- **Keep unreachable internal states out of public enums.** `physics_model.c` uses a 6-state `tpp_model_phase_t` (`NONE`, `MAY_BEGIN`, `BEGAN`, `CHANGED`, `ENDED`, `CANCELLED`) internally, while `TPP_EVENT_SCROLL` can only ever emit 4 states (`NONE`, `BEGAN`, `CHANGED`, `ENDED`). Keeping `tpp_model_phase_t` internal and mapping explicitly at the `engine.c` boundary spares every C and Rust caller from writing dead `switch`/`match` arms.
+
+---
+
+## 3. Prefer ordered event batches over flat output structs
+
+A single flat output struct combining pointer deltas, scroll deltas, scroll-stop flags, button actions, and gesture phases (`tpp_actions_t`) caused four recurring defects:
+
+1. Callers had to know undocumented intra-tick dispatch ordering (emit final scroll delta before `axis_stop`, emit final swipe delta before `swipe_end`).
+2. Multiple transitions in one VSync tick overwrote earlier phases or dropped second button transitions.
+3. Special-case workarounds leaked into the core (`TPP_BTN_TAP` and `pending_double_tap` in `tap_click.c`, adding a full VSync frame of delay on double-tap).
+4. Compositors had to maintain shadow state (such as `gesture_active`) to avoid emitting unpaired Wayland end events.
+
+Using a stack-allocated, fixed-capacity ordered `tpp_event_batch_t` holding tagged-union `tpp_event_t` entries fixes all four by construction:
+
+- **Emit events in exact temporal order.** Deltas always precede `SCROLL_STOP` or `GESTURE_SWIPE_END`; taps are simply `[BUTTON(true), BUTTON(false)]`; a quick double-tap releases and re-clicks in one batch with zero extra VSync latency.
+- **Coalesce only continuous motion tails.** Consecutive `POINTER_MOTION`, `SCROLL`, and same-finger `GESTURE_SWIPE_UPDATE` events coalesce into the tail entry when no state boundary sits between them, preserving single-event-per-VSync delivery (`1ev`). On an active-to-momentum handoff in the same tick, update the tail `TPP_EVENT_SCROLL`'s `scroll_phase` to `TPP_PHASE_ENDED` so phase metadata stays accurate without splitting into two scroll events.
+- **Emit cleanup events on config change and reset.** Passing an optional `tpp_event_batch_t *out` to `tpp_engine_set_config()` and `tpp_engine_reset()` lets disabling momentum/tap-drag, recovering from `SYN_DROPPED`, or unplugging a touchpad emit matching `BUTTON(false)`, `SCROLL_STOP(CANCELLED)`, and `GESTURE_SWIPE_END(cancelled = true)` events so clients are never stranded.
+
+---
+
+## 4. Single source of truth and compile-time isolation
+
+Whenever two structs hold the same fact, callers eventually update one and forget the other.
+
+- **One owner per category of data:**
+  - `tpp_device_info_t` owns touchpad geometry (`width_mm`, `height_mm`) for both `EvdevDecoder` and `Engine`.
+  - `tpp_config_t` owns runtime user settings (`natural_scroll`, scales, timeouts, feature toggles).
+  - `tpp_params_t` in [touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h) owns only hardware-independent physics tuning knobs. Removing `pad_width_mm`, `pad_height_mm`, and `scroll_natural_sign` from `tpp_params_t` prevented `tpp_params_default()` + `tpp_engine_set_params()` from silently overwriting a touchpad's real dimensions or reversing `natural_scroll`.
+- **Narrow FSM parameter arguments.** Grouping `tpp_params_t` into `palm`, `ptr`, `scroll`, and `momentum` sub-structs lets each FSM in [physics_model.c](../src/physics_model.c) accept only the sub-struct it reads, turning unintended cross-FSM coupling into a compile error.
+- **Separate edge-triggered events from level-triggered state.** Mixing non-modifier keypresses (DWT timer) and held modifiers (momentum cancel) into one double-boolean `tpp_notify_keyboard()` forced callers to invert booleans on key release (`is_modifier = !is_press || bare_modifier`). Splitting into `tpp_notify_typing_activity(eng, t_ns)` and `tpp_set_modifiers(eng, modifiers, out)` with a `tpp_modifier_t` bitmask removes the ambiguity and keeps the `CTRL | ALT | SUPER` (excluding `SHIFT`) policy in one place.
+- **Use one vocabulary across sibling headers.** Use `pressed` consistently across `tpp_event_button_t`, `tpp_evdev_button_t`, and `tpp_push_button()` instead of mixing `pressed`, `down`, and `is_down`.
+
+---
+
+## 5. Never diverge on `out == NULL`
+
+Every function that mutates state and writes to an optional output pointer (`tpp_event_batch_t *out` or `tpp_evdev_frame_t *frame_out`) must execute one unified state-transition path whether `out` is `NULL` or non-`NULL`, guarding only the output writes.
+
+Concrete examples:
+
+- In [engine.c](../src/engine.c), `batch_init()`, `batch_push()`, and `batch_finish()` accept `out == NULL` safely, so every mutating function runs identical logic and returns `bool need_vsync_tick` uniformly.
+- In [evdev_decoder.c](../src/evdev_decoder.c), `commit_syn_report()` loops over all `0..num_slots - 1` unconditionally so every active slot advances through `step_slot_phase()` regardless of `out == NULL` or `TPP_MAX_CONTACTS`, guarding only the projection into `out->contacts`.
+
+---
+
+## 6. Validate at the boundary, keep the hot path clean
+
+- **Validate atomically before committing.** Pure predicates (`tpp_config_validate()`, `tpp_params_validate()`) check finiteness (`isfinite()`) and domain bounds before mutating engine state. Invalid configs fail `tpp_engine_create()` (`NULL`) and are ignored by `tpp_engine_set_config()` (preserving the prior valid config so a bad runtime setting never freezes the pointer). Invalid tuning params fail `tpp_engine_set_params()` (`false`) without partial mutation.
+- **Respect `0.0 = disabled` sentinels consistently.** Where `0.0` disables a feature (`dwt_timeout_s`, `tap_drag_timeout_s`, `momentum.tau_tail_s`, `momentum.decel_max`), check one shared predicate everywhere (such as `tap_drag_enabled()` in [tap_click.c](../src/tap_click.c)) instead of substituting fallback defaults in some branches and treating `0.0` as disabled in others.
+- **Drop hot-path defensive checks and precompute constants.** Once inputs are validated at creation or update, remove redundant per-frame `isfinite()` checks in `engine.c` and precompute immutable scale factors (`x_scale`, `y_scale` in `evdev_decoder.c`) once at creation time.
+- **Guard evolving C structs with explicit `size_t` parameters.** In [touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h), `tpp_params_default()`, `tpp_engine_get_params()`, and `tpp_engine_set_params()` all take `size_t params_size` and reject mismatches before touching caller memory, preventing stack buffer overflows across header/library version mismatches.
+
+---
+
+## 7. ABI hygiene, FFI discipline, and native C11 testing
+
+- **Make ABI layouts explicit and checked in both C and Rust.** Use fixed-width integer fields (`int32_t`, `uint32_t`, `uint64_t`) and explicit `reserved` padding fields (`tpp_event_t.reserved`, `tpp_event_batch_t.reserved`). Verify sizes and offsets with C11 `_Static_assert`s in headers/tests and matching `size_of`/`offset_of!` tests in `touchpadphysics-sys`.
+- **Do not mirror unused C APIs in FFI crates.** Mirroring `tpp_params_t` in `touchpadphysics-sys` with zero Rust callers created dead maintenance burden and drift risk; removing it eliminated the drift completely. Always register every included C header in `bindings/rust/touchpadphysics-sys/build.rs` via `cargo:rerun-if-changed`.
+- **Keep unit tests in native C11, one binary per layer.** Porting unit tests from Python `ctypes` to C11 ([test_evdev_decoder.c](../tests/test_evdev_decoder.c), [test_physics_model.c](../tests/test_physics_model.c), [test_engine.c](../tests/test_engine.c)) catches struct and signature changes at compile time and runs under `-Db_sanitize=address,undefined` (gating `zero_syscalls` on `b_sanitize == 'none'` because sanitizers add `__asan_*`/`__ubsan_*` symbols).
+- **Use a safe, dependency-free test header ([tpp_test.h](../tests/tpp_test.h)).** Bind macro arguments once into local `const` variables inside `do { ... } while (0)` to avoid double evaluation, provide fatal `TPP_REQUIRE` (returns early on `NULL` failures to avoid cascading crashes) alongside non-fatal `TPP_CHECK`, and never rely on `assert()` (which compiles out under `-DNDEBUG`).
+- **Keep Python only for scripts that need it.** [check_zero_syscalls.py](../tests/check_zero_syscalls.py) parses `nm` output, and [replay_traces.py](../tools/replay_traces.py) parses macOS JSONL traces behind opt-in `-Dtrace_replay=true` while checking `ctypes.sizeof(ModelOutput) == lib.tpp_model_output_sizeof()` at startup so struct drift fails loudly.
+
+---
+
+## 8. Linux `evdev` and Wayland compositor integration specifics
+
+- **Honor Linux Type B per-slot caching.** The kernel caches `ABS_MT_*` axis values (`POSITION_X`, `POSITION_Y`, `TOUCH_MAJOR`, `DISTANCE`, `TOOL_TYPE`) per slot across tracking IDs and omits unchanged events. On `TRACKING_ID` transitions, reset only slot phase (`INACTIVE`/`NEW`), and in `tpp_evdev_decoder_sync_slot()` copy synced kernel axes unconditionally even for inactive slots (`tracking_id < 0`) so `SYN_DROPPED` recovery stays aligned with `EVIOCGMTSLOTS`.
+- **Never dispatch Wayland events synchronously from seat or keyboard hooks.** Mutate C engine state synchronously to cancel momentum, then defer Wayland emission through one shared idle helper (such as `run_touchpad_physics_deferred()` using `calloop::insert_idle` in `cosmic-comp`) so hooks like `SeatHandler::focus_changed` never re-lock non-reentrant compositor mutexes.
+- **Mute before opening under `logind`, and deduplicate VSync ticks by sequence.** Mute the `libinput` device (`SendEventsMode::DISABLED`) before opening the same devnode via `LibSeatSession::open()`, and deduplicate compositor frame notifications by sequence number when a backend emits multiple frame ticks per VBlank.

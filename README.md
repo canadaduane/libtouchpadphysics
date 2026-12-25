@@ -118,3 +118,4 @@ let mut engine = Engine::new(dev, Some(Config::default())).expect("valid device 
 * [docs/foundation.md](docs/foundation.md): Architecture, C11 API contract, and Wayland compositor integration guide.
 * [docs/rationale.md](docs/rationale.md): Ecosystem tradeoffs, empirical `uinput` findings, and language selection.
 * [docs/glossary.md](docs/glossary.md): Plain-English definitions for touchpad physics and Linux input terms.
+* [docs/engineering-practices.md](docs/engineering-practices.md): Engineering principles, recurring design patterns, and API hygiene guidelines.
