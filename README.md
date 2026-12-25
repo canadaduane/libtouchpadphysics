@@ -67,9 +67,9 @@ tpp_evdev_frame_t frame;
 if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame)) {
     bool arm_vsync = tpp_push_contacts(eng, now_ns, frame.hw_t_ns, frame.contacts, frame.n_contacts);
     for (int i = 0; i < frame.n_buttons; i++) {
-        tpp_actions_t act;
-        tpp_push_button(eng, frame.buttons[i].t_ns, frame.buttons[i].code, frame.buttons[i].down, &act);
-        /* Dispatch act.btn_code / act.btn_action immediately. */
+        tpp_event_batch_t batch;
+        arm_vsync |= tpp_push_button(eng, frame.buttons[i].t_ns, frame.buttons[i].code, frame.buttons[i].down, &batch);
+        /* Dispatch batch.events[0..batch.count-1] in order immediately. */
     }
     if (arm_vsync) {
         /* Schedule next output VBlank tick. */
@@ -78,10 +78,21 @@ if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame))
 
 /* 3. Once per VBlank right before sending wl_surface::frame callbacks: */
 if (tpp_need_vsync_tick(eng)) {
-    tpp_actions_t act;
-    tpp_tick_vsync(eng, target_present_ns, now_ns, &act);
-    /* Dispatch act.ptr_dx/dy, act.scroll_dx/dy (WL_POINTER_AXIS_SOURCE_FINGER),
-       act.scroll_stop_x/y, act.btn_code/action, and act.gesture_*. */
+    tpp_event_batch_t batch;
+    tpp_tick_vsync(eng, target_present_ns, now_ns, &batch);
+    for (uint32_t i = 0; i < batch.count; i++) {
+        const tpp_event_t *e = &batch.events[i];
+        switch (e->type) {
+            case TPP_EVENT_POINTER_MOTION: /* e->data.pointer_motion.dx / dy */ break;
+            case TPP_EVENT_BUTTON: /* e->data.button.code / pressed */ break;
+            case TPP_EVENT_SCROLL: /* WL_POINTER_AXIS_SOURCE_FINGER: e->data.scroll.dx / dy */ break;
+            case TPP_EVENT_SCROLL_STOP: /* e->data.scroll_stop.horizontal / vertical / reason */ break;
+            case TPP_EVENT_GESTURE_SWIPE_BEGIN: /* e->data.gesture_swipe_begin.fingers */ break;
+            case TPP_EVENT_GESTURE_SWIPE_UPDATE: /* e->data.gesture_swipe_update.dx_mm / dy_mm */ break;
+            case TPP_EVENT_GESTURE_SWIPE_END: /* e->data.gesture_swipe_end.fingers / cancelled */ break;
+            default: break;
+        }
+    }
 }
 ```
 

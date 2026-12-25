@@ -24,6 +24,7 @@ extern "C" {
 #endif
 
 #define TPP_MAX_CONTACTS 10
+#define TPP_MAX_EVENTS 16
 #define TPP_DEFAULT_LOOKBACK_NS 8500000ULL
 
 /* Standard Linux input-event-codes button values. */
@@ -79,30 +80,90 @@ typedef enum {
 } tpp_phase_t;
 
 typedef enum {
-    TPP_BTN_NONE = 0,
-    TPP_BTN_PRESS,
-    TPP_BTN_RELEASE,
-    TPP_BTN_TAP                  /* emit press followed immediately by release */
-} tpp_btn_action_t;
+    TPP_EVENT_NONE = 0,
+    TPP_EVENT_POINTER_MOTION = 1,
+    TPP_EVENT_BUTTON = 2,
+    TPP_EVENT_SCROLL = 3,
+    TPP_EVENT_SCROLL_STOP = 4,
+    TPP_EVENT_GESTURE_SWIPE_BEGIN = 5,
+    TPP_EVENT_GESTURE_SWIPE_UPDATE = 6,
+    TPP_EVENT_GESTURE_SWIPE_END = 7
+} tpp_event_type_t;
+
+typedef enum {
+    TPP_SCROLL_STOP_NATURAL = 0,      /* lift below launch threshold or momentum decayed to rest */
+    TPP_SCROLL_STOP_TOUCH_CAUGHT = 1, /* finger touchdown stopped active momentum */
+    TPP_SCROLL_STOP_CANCELLED = 2     /* modifier press, focus change, config disable, or engine reset */
+} tpp_scroll_stop_reason_t;
 
 typedef struct {
-    double ptr_dx;
-    double ptr_dy;
-    double scroll_dx;
-    double scroll_dy;
-    double gesture_dx_mm;
-    double gesture_dy_mm;
-    uint32_t btn_code;           /* TPP_BTN_LEFT / RIGHT / MIDDLE, or 0 */
-    uint32_t btn_action;         /* tpp_btn_action_t value */
-    uint32_t scroll_phase;       /* tpp_phase_t value */
-    uint32_t momentum_phase;     /* tpp_phase_t value */
-    uint32_t gesture_phase;      /* tpp_phase_t value */
-    int32_t gesture_fingers;     /* retained on TPP_PHASE_ENDED; 0 when inactive */
-    bool scroll_stop_x;          /* true => emit wl_pointer::axis_stop(HORIZONTAL) */
-    bool scroll_stop_y;          /* true => emit wl_pointer::axis_stop(VERTICAL) */
-    bool momentum_caught;        /* true when finger touchdown cancelled active momentum */
-    bool need_vsync_tick;        /* keep calling tpp_tick_vsync() on each VBlank while true */
-} tpp_actions_t;
+    double dx;                        /* Wayland logical pixels (+x right) */
+    double dy;                        /* Wayland logical pixels (+y down) */
+} tpp_event_pointer_motion_t;
+
+typedef struct {
+    uint32_t code;                    /* TPP_BTN_LEFT / RIGHT / MIDDLE */
+    bool pressed;                     /* true = press, false = release */
+} tpp_event_button_t;
+
+typedef struct {
+    double dx;                        /* Wayland logical pixels (+x right), WL_POINTER_AXIS_SOURCE_FINGER */
+    double dy;                        /* Wayland logical pixels (+y down), WL_POINTER_AXIS_SOURCE_FINGER */
+    uint32_t scroll_phase;            /* tpp_phase_t for active fingers */
+    uint32_t momentum_phase;          /* tpp_phase_t for inertial coasting */
+} tpp_event_scroll_t;
+
+typedef struct {
+    uint32_t reason;                  /* tpp_scroll_stop_reason_t */
+    bool horizontal;                  /* emit wl_pointer::axis_stop(HORIZONTAL) */
+    bool vertical;                    /* emit wl_pointer::axis_stop(VERTICAL) */
+} tpp_event_scroll_stop_t;
+
+typedef struct {
+    int32_t fingers;                  /* >= 3 */
+} tpp_event_gesture_swipe_begin_t;
+
+typedef struct {
+    double dx_mm;                     /* physical centroid delta in mm (+x right) */
+    double dy_mm;                     /* physical centroid delta in mm (+y down) */
+    int32_t fingers;                  /* >= 3 */
+} tpp_event_gesture_swipe_update_t;
+
+typedef struct {
+    int32_t fingers;                  /* retained active finger count (>= 3) */
+    bool cancelled;                   /* true on reset or interruption */
+} tpp_event_gesture_swipe_end_t;
+
+typedef union {
+    tpp_event_pointer_motion_t pointer_motion;
+    tpp_event_button_t button;
+    tpp_event_scroll_t scroll;
+    tpp_event_scroll_stop_t scroll_stop;
+    tpp_event_gesture_swipe_begin_t gesture_swipe_begin;
+    tpp_event_gesture_swipe_update_t gesture_swipe_update;
+    tpp_event_gesture_swipe_end_t gesture_swipe_end;
+} tpp_event_data_t;
+
+typedef struct {
+    uint32_t type;                    /* tpp_event_type_t */
+    uint32_t reserved;                /* always 0 */
+    tpp_event_data_t data;
+} tpp_event_t;
+
+/* Ordered event batch returned by mutating engine functions.
+ * Output sign conventions:
+ * - pointer_motion: Wayland logical pixels (+x right, +y down).
+ * - scroll: Wayland logical pixels (+x right, +y down) for WL_POINTER_AXIS_SOURCE_FINGER;
+ *   setting natural_scroll = false negates both scroll axes.
+ * - gesture_swipe_update: 1:1 physical centroid delta in mm (+x right, +y down).
+ */
+typedef struct {
+    uint32_t count;                   /* populated entries in events[0..count-1] */
+    bool overflow;                    /* true if more than TPP_MAX_EVENTS occurred in one call */
+    bool need_vsync_tick;             /* keep calling tpp_tick_vsync() on each VBlank while true */
+    uint16_t reserved;                /* always 0; aligns events to offset 8 */
+    tpp_event_t events[TPP_MAX_EVENTS];
+} tpp_event_batch_t;
 
 /* Three-segment smooth acceleration curve (polynomial, tangent line, square-root taper). */
 typedef struct {
@@ -189,11 +250,21 @@ _Static_assert(offsetof(tpp_contact_t, x_mm) == 8, "tpp_contact_t.x_mm offset mi
 _Static_assert(offsetof(tpp_contact_t, y_mm) == 16, "tpp_contact_t.y_mm offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, size) == 24, "tpp_contact_t.size offset mismatch");
 _Static_assert(sizeof(tpp_contact_t) == 32, "tpp_contact_t size mismatch");
-_Static_assert(offsetof(tpp_actions_t, btn_code) == 48, "tpp_actions_t.btn_code offset mismatch");
-_Static_assert(offsetof(tpp_actions_t, gesture_fingers) == 68, "tpp_actions_t.gesture_fingers offset mismatch");
-_Static_assert(offsetof(tpp_actions_t, scroll_stop_x) == 72, "tpp_actions_t.scroll_stop_x offset mismatch");
-_Static_assert(offsetof(tpp_actions_t, need_vsync_tick) == 75, "tpp_actions_t.need_vsync_tick offset mismatch");
+_Static_assert(offsetof(tpp_event_t, data) == 8, "tpp_event_t.data offset mismatch");
+_Static_assert(sizeof(tpp_event_t) == 32, "tpp_event_t size mismatch");
+_Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events offset mismatch");
+_Static_assert(sizeof(tpp_event_batch_t) == 520, "tpp_event_batch_t size mismatch");
 #endif
+
+/* Clock-domain contract:
+ * - t_ns, now_ns, and target_present_ns must share one monotonic clock (e.g. CLOCK_MONOTONIC).
+ * - hw_t_ns may use the hardware sensor clock, or pass t_ns when unavailable.
+ *
+ * Output batch contract:
+ * - Every mutating function taking tpp_event_batch_t *out accepts out == NULL (engine state
+ *   still mutates and emitted events are discarded) and returns need_vsync_tick, except
+ *   tpp_engine_reset(), which returns void and sets out->need_vsync_tick = false when out != NULL.
+ */
 
 /* Populate default high-level configuration. */
 TPP_API void tpp_config_default(tpp_config_t *cfg);
@@ -208,8 +279,13 @@ TPP_API void tpp_params_default(tpp_params_t *params);
 TPP_API tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg);
 TPP_API void tpp_engine_destroy(tpp_engine_t *eng);
 
-/* Update runtime configuration without resetting active contacts. */
-TPP_API void tpp_engine_set_config(tpp_engine_t *eng, const tpp_config_t *cfg);
+/* Update runtime configuration without resetting active contacts.
+ * Emits cleanup events into out if disabling momentum or tap-drag stops an active interaction.
+ * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
+ */
+TPP_API bool tpp_engine_set_config(tpp_engine_t *eng,
+                                   const tpp_config_t *cfg,
+                                   tpp_event_batch_t *out);
 
 /* Read or override low-level physics parameters (primarily for tuning and conformance tests). */
 TPP_API void tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out);
@@ -217,8 +293,10 @@ TPP_API void tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params
 
 /* Clear all active contacts, buffered frames, tap state, and momentum.
  * Call on VT switch, suspend/resume, or SYN_DROPPED.
+ * Emits button release, scroll stop (CANCELLED), and gesture end (cancelled = true) events
+ * into out for any active interactions before clearing state. Accepts out == NULL.
  */
-TPP_API void tpp_engine_reset(tpp_engine_t *eng);
+TPP_API void tpp_engine_reset(tpp_engine_t *eng, tpp_event_batch_t *out);
 
 /* Record one raw sensor frame (call on every evdev SYN_REPORT).
  * Ordering contract: when a SYN_REPORT includes both contacts and physical button transitions,
@@ -232,38 +310,44 @@ TPP_API bool tpp_push_contacts(tpp_engine_t *eng,
                                int32_t n_contacts);
 
 /* Process a physical button press or release immediately without waiting for VBlank.
- * Flushes the latest pushed contacts so clickfinger routing sees live fingers.
+ * Flushes the latest pushed contacts so clickfinger routing sees live fingers; may emit
+ * pointer, scroll, scroll stop, or gesture events ahead of TPP_EVENT_BUTTON.
+ * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
-TPP_API void tpp_push_button(tpp_engine_t *eng,
+TPP_API bool tpp_push_button(tpp_engine_t *eng,
                              uint64_t t_ns,
                              uint32_t phys_btn_code,
                              bool is_down,
-                             tpp_actions_t *out);
+                             tpp_event_batch_t *out);
 
 /* Notify keyboard activity.
  * Non-modifier key presses arm disable-while-typing (DWT) for dwt_timeout_s.
- * Holding Ctrl/Alt/Super (modifiers_held == true) cancels active momentum and populates stop flags.
+ * Holding Ctrl/Alt/Super (modifiers_held == true) cancels active momentum and emits
+ * TPP_EVENT_SCROLL_STOP with TPP_SCROLL_STOP_CANCELLED.
+ * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
-TPP_API void tpp_notify_keyboard(tpp_engine_t *eng,
+TPP_API bool tpp_notify_keyboard(tpp_engine_t *eng,
                                  uint64_t t_ns,
                                  bool is_modifier,
                                  bool modifiers_held,
-                                 tpp_actions_t *out);
+                                 tpp_event_batch_t *out);
 
 /* Cancel active momentum when pointer focus changes or a surface unmaps.
- * Dispatch any scroll_stop_x / scroll_stop_y flags set in out to the previous surface.
+ * Emits TPP_EVENT_SCROLL_STOP with TPP_SCROLL_STOP_CANCELLED into out for the previous surface.
+ * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
-TPP_API void tpp_notify_focus_changed(tpp_engine_t *eng,
+TPP_API bool tpp_notify_focus_changed(tpp_engine_t *eng,
                                       uint64_t t_ns,
-                                      tpp_actions_t *out);
+                                      tpp_event_batch_t *out);
 
 /* Sample buffered contacts at target_present_ns and advance momentum by one display frame.
  * Call once per VBlank right before sending Wayland frame callbacks while tpp_need_vsync_tick() is true.
+ * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
-TPP_API void tpp_tick_vsync(tpp_engine_t *eng,
+TPP_API bool tpp_tick_vsync(tpp_engine_t *eng,
                             uint64_t target_present_ns,
                             uint64_t now_ns,
-                            tpp_actions_t *out);
+                            tpp_event_batch_t *out);
 
 /* Return true while contacts are active/buffered, a tap-drag release timer is pending, or momentum coasts. */
 TPP_API bool tpp_need_vsync_tick(const tpp_engine_t *eng);

@@ -47,10 +47,164 @@ static bool has_active_interaction(const tpp_engine_t *eng) {
            (eng->active_gesture_fingers >= 3);
 }
 
-static void record_scroll_deltas(tpp_engine_t *eng,
-                                 double model_dx_pt,
-                                 double model_dy_pt,
-                                 tpp_actions_t *out) {
+static void batch_init(tpp_event_batch_t *out) {
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+}
+
+static void batch_push(tpp_event_batch_t *out, const tpp_event_t *ev) {
+    if (!out || !ev) return;
+    if (out->count >= TPP_MAX_EVENTS) {
+        out->overflow = true;
+        return;
+    }
+    out->events[out->count++] = *ev;
+}
+
+static void batch_emit_pointer_motion(tpp_event_batch_t *out, double dx, double dy) {
+    if (!out || (dx == 0.0 && dy == 0.0)) return;
+    if (out->count > 0) {
+        tpp_event_t *tail = &out->events[out->count - 1];
+        if (tail->type == TPP_EVENT_POINTER_MOTION) {
+            tail->data.pointer_motion.dx += dx;
+            tail->data.pointer_motion.dy += dy;
+            return;
+        }
+    }
+    tpp_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = TPP_EVENT_POINTER_MOTION;
+    ev.data.pointer_motion.dx = dx;
+    ev.data.pointer_motion.dy = dy;
+    batch_push(out, &ev);
+}
+
+static uint32_t merge_phase(uint32_t prev, uint32_t next) {
+    if (next == TPP_PHASE_NONE) return prev;
+    if (prev == TPP_PHASE_NONE) return next;
+    if (next == TPP_PHASE_ENDED || next == TPP_PHASE_CANCELLED) return next;
+    if (prev == TPP_PHASE_BEGAN) return TPP_PHASE_BEGAN;
+    return next;
+}
+
+static void batch_emit_scroll(tpp_event_batch_t *out,
+                              double dx,
+                              double dy,
+                              uint32_t scroll_phase,
+                              uint32_t momentum_phase) {
+    if (!out) return;
+    if (dx == 0.0 && dy == 0.0) {
+        if (scroll_phase == TPP_PHASE_ENDED && out->count > 0) {
+            tpp_event_t *tail = &out->events[out->count - 1];
+            if (tail->type == TPP_EVENT_SCROLL &&
+                (tail->data.scroll.scroll_phase == TPP_PHASE_BEGAN ||
+                 tail->data.scroll.scroll_phase == TPP_PHASE_CHANGED)) {
+                tail->data.scroll.scroll_phase = TPP_PHASE_ENDED;
+            }
+        }
+        return;
+    }
+
+    if (out->count > 0) {
+        tpp_event_t *tail = &out->events[out->count - 1];
+        if (tail->type == TPP_EVENT_SCROLL) {
+            tail->data.scroll.dx += dx;
+            tail->data.scroll.dy += dy;
+            tail->data.scroll.scroll_phase = merge_phase(tail->data.scroll.scroll_phase, scroll_phase);
+            tail->data.scroll.momentum_phase = merge_phase(tail->data.scroll.momentum_phase, momentum_phase);
+            return;
+        }
+    }
+
+    tpp_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = TPP_EVENT_SCROLL;
+    ev.data.scroll.dx = dx;
+    ev.data.scroll.dy = dy;
+    ev.data.scroll.scroll_phase = scroll_phase;
+    ev.data.scroll.momentum_phase = momentum_phase;
+    batch_push(out, &ev);
+}
+
+static void batch_emit_scroll_stop(tpp_event_batch_t *out,
+                                   bool horizontal,
+                                   bool vertical,
+                                   tpp_scroll_stop_reason_t reason) {
+    if (!out || (!horizontal && !vertical)) return;
+    tpp_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = TPP_EVENT_SCROLL_STOP;
+    ev.data.scroll_stop.reason = (uint32_t)reason;
+    ev.data.scroll_stop.horizontal = horizontal;
+    ev.data.scroll_stop.vertical = vertical;
+    batch_push(out, &ev);
+}
+
+static void batch_emit_buttons(tpp_event_batch_t *out,
+                               const tpp_event_button_t *btns,
+                               int n_btns) {
+    if (!out || !btns || n_btns <= 0) return;
+    for (int i = 0; i < n_btns; i++) {
+        if (btns[i].code == 0) continue;
+        tpp_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = TPP_EVENT_BUTTON;
+        ev.data.button = btns[i];
+        batch_push(out, &ev);
+    }
+}
+
+static void batch_emit_gesture_swipe_begin(tpp_event_batch_t *out, int32_t fingers) {
+    if (!out || fingers < 3) return;
+    tpp_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = TPP_EVENT_GESTURE_SWIPE_BEGIN;
+    ev.data.gesture_swipe_begin.fingers = fingers;
+    batch_push(out, &ev);
+}
+
+static void batch_emit_gesture_swipe_update(tpp_event_batch_t *out,
+                                            int32_t fingers,
+                                            double dx_mm,
+                                            double dy_mm) {
+    if (!out || fingers < 3 || (dx_mm == 0.0 && dy_mm == 0.0)) return;
+    if (out->count > 0) {
+        tpp_event_t *tail = &out->events[out->count - 1];
+        if (tail->type == TPP_EVENT_GESTURE_SWIPE_UPDATE &&
+            tail->data.gesture_swipe_update.fingers == fingers) {
+            tail->data.gesture_swipe_update.dx_mm += dx_mm;
+            tail->data.gesture_swipe_update.dy_mm += dy_mm;
+            return;
+        }
+    }
+    tpp_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = TPP_EVENT_GESTURE_SWIPE_UPDATE;
+    ev.data.gesture_swipe_update.dx_mm = dx_mm;
+    ev.data.gesture_swipe_update.dy_mm = dy_mm;
+    ev.data.gesture_swipe_update.fingers = fingers;
+    batch_push(out, &ev);
+}
+
+static void batch_emit_gesture_swipe_end(tpp_event_batch_t *out,
+                                         int32_t fingers,
+                                         bool cancelled) {
+    if (!out || fingers < 3) return;
+    tpp_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = TPP_EVENT_GESTURE_SWIPE_END;
+    ev.data.gesture_swipe_end.fingers = fingers;
+    ev.data.gesture_swipe_end.cancelled = cancelled;
+    batch_push(out, &ev);
+}
+
+static void record_and_emit_scroll(tpp_engine_t *eng,
+                                   double model_dx_pt,
+                                   double model_dy_pt,
+                                   uint32_t scroll_phase,
+                                   uint32_t momentum_phase,
+                                   tpp_event_batch_t *out) {
     double scale = (isfinite(eng->cfg.scroll_scale) && eng->cfg.scroll_scale > 0.0)
         ? eng->cfg.scroll_scale : 0.0;
     /* Wayland wl_pointer::axis uses +y = scroll down and +x = scroll right.
@@ -59,52 +213,47 @@ static void record_scroll_deltas(tpp_engine_t *eng,
     double wx = -model_dx_pt * scale;
     double wy = -model_dy_pt * scale;
     if (wx != 0.0) {
-        out->scroll_dx += wx;
         eng->scrolled_x = true;
         eng->scroll_seq_active = true;
     }
     if (wy != 0.0) {
-        out->scroll_dy += wy;
         eng->scrolled_y = true;
         eng->scroll_seq_active = true;
     }
+    batch_emit_scroll(out, wx, wy, scroll_phase, momentum_phase);
 }
 
-static void finalize_scroll_stops(tpp_engine_t *eng, tpp_actions_t *out) {
+static void emit_scroll_stop_if_ended(tpp_engine_t *eng,
+                                      tpp_event_batch_t *out,
+                                      tpp_scroll_stop_reason_t reason) {
     bool still_scrolling = (eng->model.scroll.state == TPP_SCROLL_ACTIVE) ||
                            tpp_model_in_momentum(&eng->model);
     if (!still_scrolling && eng->scroll_seq_active) {
-        out->scroll_stop_x = eng->scrolled_x;
-        out->scroll_stop_y = eng->scrolled_y;
+        batch_emit_scroll_stop(out, eng->scrolled_x, eng->scrolled_y, reason);
         eng->scrolled_x = false;
         eng->scrolled_y = false;
         eng->scroll_seq_active = false;
-    } else {
-        out->scroll_stop_x = false;
-        out->scroll_stop_y = false;
     }
 }
 
 static void update_gesture_actions(tpp_engine_t *eng,
                                    const tpp_model_output_t *mout,
-                                   tpp_actions_t *out) {
+                                   tpp_event_batch_t *out) {
     if (mout->gesture_fingers >= 3) {
         if (eng->active_gesture_fingers == 0) {
             eng->active_gesture_fingers = mout->gesture_fingers;
-            out->gesture_phase = TPP_PHASE_BEGAN;
-            out->gesture_fingers = mout->gesture_fingers;
-        } else {
+            batch_emit_gesture_swipe_begin(out, mout->gesture_fingers);
+        } else if (eng->active_gesture_fingers != mout->gesture_fingers) {
+            batch_emit_gesture_swipe_end(out, eng->active_gesture_fingers, false);
             eng->active_gesture_fingers = mout->gesture_fingers;
-            if (out->gesture_phase == TPP_PHASE_NONE) {
-                out->gesture_phase = TPP_PHASE_CHANGED;
-            }
-            out->gesture_fingers = mout->gesture_fingers;
-            out->gesture_dx_mm += mout->gesture_dx_mm;
-            out->gesture_dy_mm += mout->gesture_dy_mm;
+            batch_emit_gesture_swipe_begin(out, mout->gesture_fingers);
         }
+        batch_emit_gesture_swipe_update(out,
+                                        mout->gesture_fingers,
+                                        mout->gesture_dx_mm,
+                                        mout->gesture_dy_mm);
     } else if (eng->active_gesture_fingers >= 3) {
-        out->gesture_phase = TPP_PHASE_ENDED;
-        out->gesture_fingers = eng->active_gesture_fingers;
+        batch_emit_gesture_swipe_end(out, eng->active_gesture_fingers, false);
         eng->active_gesture_fingers = 0;
     }
 }
@@ -115,7 +264,7 @@ static void feed_contact_frame(tpp_engine_t *eng,
                                const tpp_contact_t *contacts,
                                int n_contacts,
                                bool allow_tap,
-                               tpp_actions_t *out) {
+                               tpp_event_batch_t *out) {
     /* Evaluate DWT on new touch arrivals without cancelling an already active drag or scroll. */
     if (n_contacts == 0) {
         eng->dwt_suppressed = false;
@@ -133,46 +282,59 @@ static void feed_contact_frame(tpp_engine_t *eng,
     tpp_model_output_t mout;
     tpp_model_feed_frame_hw(&eng->model, t_ns, hw_t_ns, use_contacts, use_n, &mout);
 
+    bool touch_caught = had_momentum_before && !tpp_model_in_momentum(&eng->model);
+    bool cancelled_by_gate = false;
     if ((!eng->cfg.momentum_enabled || eng->modifiers_held) && tpp_model_in_momentum(&eng->model)) {
         tpp_model_cancel_momentum(&eng->model, NULL);
         mout.in_momentum = false;
+        cancelled_by_gate = true;
     }
 
-    bool momentum_caught = (had_momentum_before && !tpp_model_in_momentum(&eng->model)) ||
-                           (mout.momentum_phase == TPP_PHASE_CANCELLED);
-    if (momentum_caught) {
-        out->momentum_caught = true;
+    bool momentum_caught = touch_caught || (mout.momentum_phase == TPP_PHASE_CANCELLED);
+    if (touch_caught && eng->scroll_seq_active) {
+        batch_emit_scroll_stop(out, eng->scrolled_x, eng->scrolled_y, TPP_SCROLL_STOP_TOUCH_CAUGHT);
+        eng->scrolled_x = false;
+        eng->scrolled_y = false;
+        eng->scroll_seq_active = false;
     }
 
-    if (mout.scroll_phase != TPP_PHASE_NONE) {
-        out->scroll_phase = (uint32_t)mout.scroll_phase;
-        if (mout.scroll_phase == TPP_PHASE_BEGAN) {
-            eng->scroll_seq_active = true;
-        }
-    }
-    if (mout.momentum_phase != TPP_PHASE_NONE) {
-        out->momentum_phase = (uint32_t)mout.momentum_phase;
+    if (mout.scroll_phase == TPP_PHASE_BEGAN) {
+        eng->scroll_seq_active = true;
     }
 
     double ptr_scale = (isfinite(eng->cfg.pointer_scale) && eng->cfg.pointer_scale > 0.0)
         ? eng->cfg.pointer_scale : 0.0;
-    out->ptr_dx += mout.ptr_dx_pt * ptr_scale;
-    out->ptr_dy += mout.ptr_dy_pt * ptr_scale;
+    batch_emit_pointer_motion(out, mout.ptr_dx_pt * ptr_scale, mout.ptr_dy_pt * ptr_scale);
 
-    record_scroll_deltas(eng, mout.scroll_dx_pt, mout.scroll_dy_pt, out);
+    record_and_emit_scroll(eng,
+                           mout.scroll_dx_pt,
+                           mout.scroll_dy_pt,
+                           (uint32_t)mout.scroll_phase,
+                           touch_caught ? TPP_PHASE_NONE : (uint32_t)mout.momentum_phase,
+                           out);
+
+    if (eng->scroll_seq_active) {
+        tpp_scroll_stop_reason_t reason =
+            (cancelled_by_gate && had_momentum_before) ? TPP_SCROLL_STOP_CANCELLED
+                                                       : TPP_SCROLL_STOP_NATURAL;
+        emit_scroll_stop_if_ended(eng, out, reason);
+    }
+
     update_gesture_actions(eng, &mout, out);
 
-    if (allow_tap && !eng->dwt_suppressed && out->btn_action == TPP_BTN_NONE) {
-        tpp_tap_click_step_contacts(&eng->tap_click,
-                                    &eng->model,
-                                    &eng->cfg,
-                                    t_ns,
-                                    use_contacts,
-                                    use_n,
-                                    had_momentum_before,
-                                    momentum_caught,
-                                    &out->btn_code,
-                                    &out->btn_action);
+    if (allow_tap && !eng->dwt_suppressed) {
+        tpp_event_button_t btns[4];
+        int n_btns = tpp_tap_click_step_contacts(&eng->tap_click,
+                                                 &eng->model,
+                                                 &eng->cfg,
+                                                 t_ns,
+                                                 use_contacts,
+                                                 use_n,
+                                                 had_momentum_before,
+                                                 momentum_caught,
+                                                 btns,
+                                                 4);
+        batch_emit_buttons(out, btns, n_btns);
     }
 }
 
@@ -223,13 +385,32 @@ void tpp_engine_destroy(tpp_engine_t *eng) {
     free(eng);
 }
 
-void tpp_engine_set_config(tpp_engine_t *eng, const tpp_config_t *cfg) {
-    if (!eng || !cfg) return;
+bool tpp_engine_set_config(tpp_engine_t *eng,
+                           const tpp_config_t *cfg,
+                           tpp_event_batch_t *out) {
+    batch_init(out);
+    if (!eng) return false;
+    if (!cfg) {
+        bool need = tpp_need_vsync_tick(eng);
+        if (out) out->need_vsync_tick = need;
+        return need;
+    }
+
     eng->cfg = *cfg;
     eng->model.params.scroll_natural_sign = eng->cfg.natural_scroll ? 1.0 : -1.0;
+
     if (!eng->cfg.momentum_enabled && tpp_model_in_momentum(&eng->model)) {
         tpp_model_cancel_momentum(&eng->model, NULL);
+        emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_CANCELLED);
     }
+
+    tpp_event_button_t btns[4];
+    int n_btns = tpp_tap_click_on_config_change(&eng->tap_click, &eng->cfg, btns, 4);
+    batch_emit_buttons(out, btns, n_btns);
+
+    bool need = tpp_need_vsync_tick(eng);
+    if (out) out->need_vsync_tick = need;
+    return need;
 }
 
 void tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out) {
@@ -242,8 +423,22 @@ void tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params) {
     eng->model.params = *params;
 }
 
-void tpp_engine_reset(tpp_engine_t *eng) {
+void tpp_engine_reset(tpp_engine_t *eng, tpp_event_batch_t *out) {
+    batch_init(out);
     if (!eng) return;
+
+    tpp_event_button_t btns[4];
+    int n_btns = tpp_tap_click_cancel_all(&eng->tap_click, btns, 4);
+    batch_emit_buttons(out, btns, n_btns);
+
+    if (eng->scroll_seq_active) {
+        batch_emit_scroll_stop(out, eng->scrolled_x, eng->scrolled_y, TPP_SCROLL_STOP_CANCELLED);
+    }
+
+    if (eng->active_gesture_fingers >= 3) {
+        batch_emit_gesture_swipe_end(out, eng->active_gesture_fingers, true);
+    }
+
     tpp_params_t saved_params = eng->model.params;
     tpp_model_init(&eng->model, &saved_params);
     tpp_resampler_init(&eng->resampler, eng->dev.lookback_ns);
@@ -259,6 +454,10 @@ void tpp_engine_reset(tpp_engine_t *eng) {
     eng->scroll_seq_active = false;
     eng->scrolled_x = false;
     eng->scrolled_y = false;
+
+    if (out) {
+        out->need_vsync_tick = false;
+    }
 }
 
 bool tpp_push_contacts(tpp_engine_t *eng,
@@ -275,13 +474,13 @@ bool tpp_push_contacts(tpp_engine_t *eng,
     return tpp_need_vsync_tick(eng);
 }
 
-void tpp_push_button(tpp_engine_t *eng,
+bool tpp_push_button(tpp_engine_t *eng,
                      uint64_t t_ns,
                      uint32_t phys_btn_code,
                      bool is_down,
-                     tpp_actions_t *out) {
-    if (!eng || !out) return;
-    memset(out, 0, sizeof(*out));
+                     tpp_event_batch_t *out) {
+    batch_init(out);
+    if (!eng) return false;
 
     /* A physical switch press overrides any active DWT suppression. */
     if (is_down) {
@@ -298,26 +497,29 @@ void tpp_push_button(tpp_engine_t *eng,
         tpp_resampler_mark_all_fed(&eng->resampler);
     }
 
-    tpp_tap_click_step_button(&eng->tap_click,
-                              &eng->model,
-                              eng->dev.is_buttonpad,
-                              t_ns,
-                              phys_btn_code,
-                              is_down,
-                              &out->btn_code,
-                              &out->btn_action);
+    tpp_event_button_t btns[4];
+    int n_btns = tpp_tap_click_step_button(&eng->tap_click,
+                                           &eng->model,
+                                           eng->dev.is_buttonpad,
+                                           t_ns,
+                                           phys_btn_code,
+                                           is_down,
+                                           btns,
+                                           4);
+    batch_emit_buttons(out, btns, n_btns);
 
-    finalize_scroll_stops(eng, out);
-    out->need_vsync_tick = tpp_need_vsync_tick(eng);
+    bool need = tpp_need_vsync_tick(eng);
+    if (out) out->need_vsync_tick = need;
+    return need;
 }
 
-void tpp_notify_keyboard(tpp_engine_t *eng,
+bool tpp_notify_keyboard(tpp_engine_t *eng,
                          uint64_t t_ns,
                          bool is_modifier,
                          bool modifiers_held,
-                         tpp_actions_t *out) {
-    if (out) memset(out, 0, sizeof(*out));
-    if (!eng) return;
+                         tpp_event_batch_t *out) {
+    batch_init(out);
+    if (!eng) return false;
 
     if (!is_modifier && eng->cfg.disable_while_typing) {
         eng->has_last_key = true;
@@ -326,58 +528,38 @@ void tpp_notify_keyboard(tpp_engine_t *eng,
 
     eng->modifiers_held = modifiers_held;
     if (modifiers_held && tpp_model_in_momentum(&eng->model)) {
-        tpp_model_output_t mout;
-        tpp_model_cancel_momentum(&eng->model, &mout);
-        if (out) {
-            if (mout.momentum_phase != TPP_PHASE_NONE) {
-                out->momentum_phase = (uint32_t)mout.momentum_phase;
-            }
-            finalize_scroll_stops(eng, out);
-        } else {
-            tpp_actions_t dummy;
-            memset(&dummy, 0, sizeof(dummy));
-            finalize_scroll_stops(eng, &dummy);
-        }
+        tpp_model_cancel_momentum(&eng->model, NULL);
+        emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_CANCELLED);
     }
 
-    if (out) {
-        out->need_vsync_tick = tpp_need_vsync_tick(eng);
-    }
+    bool need = tpp_need_vsync_tick(eng);
+    if (out) out->need_vsync_tick = need;
+    return need;
 }
 
-void tpp_notify_focus_changed(tpp_engine_t *eng,
+bool tpp_notify_focus_changed(tpp_engine_t *eng,
                               uint64_t t_ns,
-                              tpp_actions_t *out) {
+                              tpp_event_batch_t *out) {
     (void)t_ns;
-    if (out) memset(out, 0, sizeof(*out));
-    if (!eng) return;
+    batch_init(out);
+    if (!eng) return false;
 
     if (tpp_model_in_momentum(&eng->model)) {
-        tpp_model_output_t mout;
-        tpp_model_cancel_momentum(&eng->model, &mout);
-        if (out) {
-            if (mout.momentum_phase != TPP_PHASE_NONE) {
-                out->momentum_phase = (uint32_t)mout.momentum_phase;
-            }
-            finalize_scroll_stops(eng, out);
-        } else {
-            tpp_actions_t dummy;
-            memset(&dummy, 0, sizeof(dummy));
-            finalize_scroll_stops(eng, &dummy);
-        }
+        tpp_model_cancel_momentum(&eng->model, NULL);
+        emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_CANCELLED);
     }
 
-    if (out) {
-        out->need_vsync_tick = tpp_need_vsync_tick(eng);
-    }
+    bool need = tpp_need_vsync_tick(eng);
+    if (out) out->need_vsync_tick = need;
+    return need;
 }
 
-void tpp_tick_vsync(tpp_engine_t *eng,
+bool tpp_tick_vsync(tpp_engine_t *eng,
                     uint64_t target_present_ns,
                     uint64_t now_ns,
-                    tpp_actions_t *out) {
-    if (!eng || !out) return;
-    memset(out, 0, sizeof(*out));
+                    tpp_event_batch_t *out) {
+    batch_init(out);
+    if (!eng) return false;
 
     tpp_resampled_frame_t samples[16];
     uint64_t t_sample = target_present_ns;
@@ -399,29 +581,32 @@ void tpp_tick_vsync(tpp_engine_t *eng,
                            out);
     }
 
-    /* Resolve pending tap-drag timeout releases or queued double-tap clicks. */
-    tpp_tap_click_tick(&eng->tap_click, &eng->cfg, t_sample, &out->btn_code, &out->btn_action);
+    /* Resolve pending tap-drag timeout releases. */
+    tpp_event_button_t btns[4];
+    int n_btns = tpp_tap_click_tick(&eng->tap_click, &eng->cfg, t_sample, btns, 4);
+    batch_emit_buttons(out, btns, n_btns);
 
     /* Advance momentum on the same unified monotonic t_sample timeline. */
     if (!eng->cfg.momentum_enabled || eng->modifiers_held) {
         if (tpp_model_in_momentum(&eng->model)) {
-            tpp_model_output_t mout;
-            tpp_model_cancel_momentum(&eng->model, &mout);
-            if (mout.momentum_phase != TPP_PHASE_NONE) {
-                out->momentum_phase = (uint32_t)mout.momentum_phase;
-            }
+            tpp_model_cancel_momentum(&eng->model, NULL);
+            emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_CANCELLED);
         }
     } else if (tpp_model_in_momentum(&eng->model)) {
         tpp_model_output_t mout;
         tpp_model_step_momentum(&eng->model, t_sample, &mout);
-        record_scroll_deltas(eng, mout.scroll_dx_pt, mout.scroll_dy_pt, out);
-        if (mout.momentum_phase != TPP_PHASE_NONE) {
-            out->momentum_phase = (uint32_t)mout.momentum_phase;
-        }
+        record_and_emit_scroll(eng,
+                               mout.scroll_dx_pt,
+                               mout.scroll_dy_pt,
+                               TPP_PHASE_NONE,
+                               (uint32_t)mout.momentum_phase,
+                               out);
+        emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_NATURAL);
     }
 
-    finalize_scroll_stops(eng, out);
-    out->need_vsync_tick = tpp_need_vsync_tick(eng);
+    bool need = tpp_need_vsync_tick(eng);
+    if (out) out->need_vsync_tick = need;
+    return need;
 }
 
 bool tpp_need_vsync_tick(const tpp_engine_t *eng) {

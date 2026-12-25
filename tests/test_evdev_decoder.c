@@ -13,22 +13,45 @@ _Static_assert(offsetof(tpp_contact_t, x_mm) == 8, "tpp_contact_t.x_mm");
 _Static_assert(offsetof(tpp_contact_t, y_mm) == 16, "tpp_contact_t.y_mm");
 _Static_assert(offsetof(tpp_contact_t, size) == 24, "tpp_contact_t.size");
 
-_Static_assert(offsetof(tpp_actions_t, ptr_dx) == 0, "tpp_actions_t.ptr_dx");
-_Static_assert(offsetof(tpp_actions_t, ptr_dy) == 8, "tpp_actions_t.ptr_dy");
-_Static_assert(offsetof(tpp_actions_t, scroll_dx) == 16, "tpp_actions_t.scroll_dx");
-_Static_assert(offsetof(tpp_actions_t, scroll_dy) == 24, "tpp_actions_t.scroll_dy");
-_Static_assert(offsetof(tpp_actions_t, gesture_dx_mm) == 32, "tpp_actions_t.gesture_dx_mm");
-_Static_assert(offsetof(tpp_actions_t, gesture_dy_mm) == 40, "tpp_actions_t.gesture_dy_mm");
-_Static_assert(offsetof(tpp_actions_t, btn_code) == 48, "tpp_actions_t.btn_code");
-_Static_assert(offsetof(tpp_actions_t, btn_action) == 52, "tpp_actions_t.btn_action");
-_Static_assert(offsetof(tpp_actions_t, scroll_phase) == 56, "tpp_actions_t.scroll_phase");
-_Static_assert(offsetof(tpp_actions_t, momentum_phase) == 60, "tpp_actions_t.momentum_phase");
-_Static_assert(offsetof(tpp_actions_t, gesture_phase) == 64, "tpp_actions_t.gesture_phase");
-_Static_assert(offsetof(tpp_actions_t, gesture_fingers) == 68, "tpp_actions_t.gesture_fingers");
-_Static_assert(offsetof(tpp_actions_t, scroll_stop_x) == 72, "tpp_actions_t.scroll_stop_x");
-_Static_assert(offsetof(tpp_actions_t, scroll_stop_y) == 73, "tpp_actions_t.scroll_stop_y");
-_Static_assert(offsetof(tpp_actions_t, momentum_caught) == 74, "tpp_actions_t.momentum_caught");
-_Static_assert(offsetof(tpp_actions_t, need_vsync_tick) == 75, "tpp_actions_t.need_vsync_tick");
+_Static_assert(sizeof(tpp_event_pointer_motion_t) == 16, "tpp_event_pointer_motion_t size");
+_Static_assert(offsetof(tpp_event_pointer_motion_t, dx) == 0, "tpp_event_pointer_motion_t.dx");
+_Static_assert(offsetof(tpp_event_pointer_motion_t, dy) == 8, "tpp_event_pointer_motion_t.dy");
+
+_Static_assert(offsetof(tpp_event_button_t, code) == 0, "tpp_event_button_t.code");
+_Static_assert(offsetof(tpp_event_button_t, pressed) == 4, "tpp_event_button_t.pressed");
+
+_Static_assert(sizeof(tpp_event_scroll_t) == 24, "tpp_event_scroll_t size");
+_Static_assert(offsetof(tpp_event_scroll_t, dx) == 0, "tpp_event_scroll_t.dx");
+_Static_assert(offsetof(tpp_event_scroll_t, dy) == 8, "tpp_event_scroll_t.dy");
+_Static_assert(offsetof(tpp_event_scroll_t, scroll_phase) == 16, "tpp_event_scroll_t.scroll_phase");
+_Static_assert(offsetof(tpp_event_scroll_t, momentum_phase) == 20, "tpp_event_scroll_t.momentum_phase");
+
+_Static_assert(offsetof(tpp_event_scroll_stop_t, reason) == 0, "tpp_event_scroll_stop_t.reason");
+_Static_assert(offsetof(tpp_event_scroll_stop_t, horizontal) == 4, "tpp_event_scroll_stop_t.horizontal");
+_Static_assert(offsetof(tpp_event_scroll_stop_t, vertical) == 5, "tpp_event_scroll_stop_t.vertical");
+
+_Static_assert(offsetof(tpp_event_gesture_swipe_begin_t, fingers) == 0, "tpp_event_gesture_swipe_begin_t.fingers");
+
+_Static_assert(sizeof(tpp_event_gesture_swipe_update_t) == 24, "tpp_event_gesture_swipe_update_t size");
+_Static_assert(offsetof(tpp_event_gesture_swipe_update_t, dx_mm) == 0, "tpp_event_gesture_swipe_update_t.dx_mm");
+_Static_assert(offsetof(tpp_event_gesture_swipe_update_t, dy_mm) == 8, "tpp_event_gesture_swipe_update_t.dy_mm");
+_Static_assert(offsetof(tpp_event_gesture_swipe_update_t, fingers) == 16, "tpp_event_gesture_swipe_update_t.fingers");
+
+_Static_assert(offsetof(tpp_event_gesture_swipe_end_t, fingers) == 0, "tpp_event_gesture_swipe_end_t.fingers");
+_Static_assert(offsetof(tpp_event_gesture_swipe_end_t, cancelled) == 4, "tpp_event_gesture_swipe_end_t.cancelled");
+
+_Static_assert(sizeof(tpp_event_data_t) == 24, "tpp_event_data_t size");
+_Static_assert(sizeof(tpp_event_t) == 32, "tpp_event_t size");
+_Static_assert(offsetof(tpp_event_t, type) == 0, "tpp_event_t.type");
+_Static_assert(offsetof(tpp_event_t, reserved) == 4, "tpp_event_t.reserved");
+_Static_assert(offsetof(tpp_event_t, data) == 8, "tpp_event_t.data");
+
+_Static_assert(sizeof(tpp_event_batch_t) == 520, "tpp_event_batch_t size");
+_Static_assert(offsetof(tpp_event_batch_t, count) == 0, "tpp_event_batch_t.count");
+_Static_assert(offsetof(tpp_event_batch_t, overflow) == 4, "tpp_event_batch_t.overflow");
+_Static_assert(offsetof(tpp_event_batch_t, need_vsync_tick) == 5, "tpp_event_batch_t.need_vsync_tick");
+_Static_assert(offsetof(tpp_event_batch_t, reserved) == 6, "tpp_event_batch_t.reserved");
+_Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events");
 
 static tpp_evdev_caps_t sample_caps(void) {
     tpp_evdev_caps_t c;

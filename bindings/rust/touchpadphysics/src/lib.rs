@@ -194,65 +194,164 @@ impl Phase {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
-pub enum ButtonAction {
-    #[default]
-    None,
-    Press,
-    Release,
-    Tap,
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ScrollStopReason {
+    Natural,
+    TouchCaught,
+    Cancelled,
 }
 
-impl ButtonAction {
+impl ScrollStopReason {
     fn from_raw(v: u32) -> Self {
         match v {
-            sys::TPP_BTN_PRESS => Self::Press,
-            sys::TPP_BTN_RELEASE => Self::Release,
-            sys::TPP_BTN_TAP => Self::Tap,
-            _ => Self::None,
+            sys::TPP_SCROLL_STOP_TOUCH_CAUGHT => Self::TouchCaught,
+            sys::TPP_SCROLL_STOP_CANCELLED => Self::Cancelled,
+            _ => Self::Natural,
         }
     }
 }
 
-#[derive(Debug, Copy, Clone, Default, PartialEq)]
-pub struct Actions {
-    pub ptr_dx: f64,
-    pub ptr_dy: f64,
-    pub scroll_dx: f64,
-    pub scroll_dy: f64,
-    pub gesture_dx_mm: f64,
-    pub gesture_dy_mm: f64,
-    pub btn_code: u32,
-    pub btn_action: ButtonAction,
-    pub scroll_phase: Phase,
-    pub momentum_phase: Phase,
-    pub gesture_phase: Phase,
-    pub gesture_fingers: i32,
-    pub scroll_stop_x: bool,
-    pub scroll_stop_y: bool,
-    pub momentum_caught: bool,
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum Event {
+    PointerMotion {
+        dx: f64,
+        dy: f64,
+    },
+    Button {
+        code: u32,
+        pressed: bool,
+    },
+    Scroll {
+        dx: f64,
+        dy: f64,
+        scroll_phase: Phase,
+        momentum_phase: Phase,
+    },
+    ScrollStop {
+        reason: ScrollStopReason,
+        horizontal: bool,
+        vertical: bool,
+    },
+    GestureSwipeBegin {
+        fingers: i32,
+    },
+    GestureSwipeUpdate {
+        dx_mm: f64,
+        dy_mm: f64,
+        fingers: i32,
+    },
+    GestureSwipeEnd {
+        fingers: i32,
+        cancelled: bool,
+    },
+}
+
+impl Event {
+    fn from_raw(ev: &sys::tpp_event_t) -> Option<Self> {
+        // SAFETY: `ev.type_` identifies the initialized variant of `ev.data` set by C11 engine.c.
+        unsafe {
+            match ev.type_ {
+                sys::TPP_EVENT_POINTER_MOTION => {
+                    let p = ev.data.pointer_motion;
+                    Some(Self::PointerMotion { dx: p.dx, dy: p.dy })
+                }
+                sys::TPP_EVENT_BUTTON => {
+                    let b = ev.data.button;
+                    Some(Self::Button {
+                        code: b.code,
+                        pressed: b.pressed,
+                    })
+                }
+                sys::TPP_EVENT_SCROLL => {
+                    let s = ev.data.scroll;
+                    Some(Self::Scroll {
+                        dx: s.dx,
+                        dy: s.dy,
+                        scroll_phase: Phase::from_raw(s.scroll_phase),
+                        momentum_phase: Phase::from_raw(s.momentum_phase),
+                    })
+                }
+                sys::TPP_EVENT_SCROLL_STOP => {
+                    let s = ev.data.scroll_stop;
+                    Some(Self::ScrollStop {
+                        reason: ScrollStopReason::from_raw(s.reason),
+                        horizontal: s.horizontal,
+                        vertical: s.vertical,
+                    })
+                }
+                sys::TPP_EVENT_GESTURE_SWIPE_BEGIN => {
+                    let g = ev.data.gesture_swipe_begin;
+                    Some(Self::GestureSwipeBegin { fingers: g.fingers })
+                }
+                sys::TPP_EVENT_GESTURE_SWIPE_UPDATE => {
+                    let g = ev.data.gesture_swipe_update;
+                    Some(Self::GestureSwipeUpdate {
+                        dx_mm: g.dx_mm,
+                        dy_mm: g.dy_mm,
+                        fingers: g.fingers,
+                    })
+                }
+                sys::TPP_EVENT_GESTURE_SWIPE_END => {
+                    let g = ev.data.gesture_swipe_end;
+                    Some(Self::GestureSwipeEnd {
+                        fingers: g.fingers,
+                        cancelled: g.cancelled,
+                    })
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EventBatch {
+    pub events: Vec<Event>,
+    pub overflow: bool,
     pub need_vsync_tick: bool,
 }
 
-impl From<sys::tpp_actions_t> for Actions {
-    fn from(a: sys::tpp_actions_t) -> Self {
+impl EventBatch {
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn as_slice(&self) -> &[Event] {
+        &self.events
+    }
+}
+
+impl IntoIterator for EventBatch {
+    type Item = Event;
+    type IntoIter = std::vec::IntoIter<Event>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.events.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a EventBatch {
+    type Item = &'a Event;
+    type IntoIter = core::slice::Iter<'a, Event>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.events.iter()
+    }
+}
+
+impl From<sys::tpp_event_batch_t> for EventBatch {
+    fn from(raw: sys::tpp_event_batch_t) -> Self {
+        let count = (raw.count as usize).min(sys::TPP_MAX_EVENTS);
+        let mut events = Vec::with_capacity(count);
+        for ev in &raw.events[..count] {
+            if let Some(parsed) = Event::from_raw(ev) {
+                events.push(parsed);
+            }
+        }
         Self {
-            ptr_dx: a.ptr_dx,
-            ptr_dy: a.ptr_dy,
-            scroll_dx: a.scroll_dx,
-            scroll_dy: a.scroll_dy,
-            gesture_dx_mm: a.gesture_dx_mm,
-            gesture_dy_mm: a.gesture_dy_mm,
-            btn_code: a.btn_code,
-            btn_action: ButtonAction::from_raw(a.btn_action),
-            scroll_phase: Phase::from_raw(a.scroll_phase),
-            momentum_phase: Phase::from_raw(a.momentum_phase),
-            gesture_phase: Phase::from_raw(a.gesture_phase),
-            gesture_fingers: a.gesture_fingers,
-            scroll_stop_x: a.scroll_stop_x,
-            scroll_stop_y: a.scroll_stop_y,
-            momentum_caught: a.momentum_caught,
-            need_vsync_tick: a.need_vsync_tick,
+            events,
+            overflow: raw.overflow,
+            need_vsync_tick: raw.need_vsync_tick,
         }
     }
 }
@@ -275,13 +374,21 @@ impl Engine {
         NonNull::new(ptr).map(|ptr| Self { ptr })
     }
 
-    pub fn set_config(&mut self, cfg: Config) {
-        let raw: sys::tpp_config_t = cfg.into();
-        unsafe { sys::tpp_engine_set_config(self.ptr.as_ptr(), &raw) };
+    pub fn set_config(&mut self, cfg: Config) -> EventBatch {
+        let raw_cfg: sys::tpp_config_t = cfg.into();
+        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
+        unsafe {
+            sys::tpp_engine_set_config(self.ptr.as_ptr(), &raw_cfg, raw.as_mut_ptr());
+            raw.assume_init().into()
+        }
     }
 
-    pub fn reset(&mut self) {
-        unsafe { sys::tpp_engine_reset(self.ptr.as_ptr()) };
+    pub fn reset(&mut self) -> EventBatch {
+        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
+        unsafe {
+            sys::tpp_engine_reset(self.ptr.as_ptr(), raw.as_mut_ptr());
+            raw.assume_init().into()
+        }
     }
 
     pub fn push_contacts(&mut self, t_ns: u64, hw_t_ns: u64, contacts: &[Contact]) -> bool {
@@ -294,8 +401,8 @@ impl Engine {
         unsafe { sys::tpp_push_contacts(self.ptr.as_ptr(), t_ns, hw_t_ns, ptr, count) }
     }
 
-    pub fn push_button(&mut self, t_ns: u64, phys_btn_code: u32, is_down: bool) -> Actions {
-        let mut raw = MaybeUninit::<sys::tpp_actions_t>::uninit();
+    pub fn push_button(&mut self, t_ns: u64, phys_btn_code: u32, is_down: bool) -> EventBatch {
+        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
             sys::tpp_push_button(
                 self.ptr.as_ptr(),
@@ -313,8 +420,8 @@ impl Engine {
         t_ns: u64,
         is_modifier: bool,
         modifiers_held: bool,
-    ) -> Actions {
-        let mut raw = MaybeUninit::<sys::tpp_actions_t>::uninit();
+    ) -> EventBatch {
+        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
             sys::tpp_notify_keyboard(
                 self.ptr.as_ptr(),
@@ -327,16 +434,16 @@ impl Engine {
         }
     }
 
-    pub fn notify_focus_changed(&mut self, t_ns: u64) -> Actions {
-        let mut raw = MaybeUninit::<sys::tpp_actions_t>::uninit();
+    pub fn notify_focus_changed(&mut self, t_ns: u64) -> EventBatch {
+        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
             sys::tpp_notify_focus_changed(self.ptr.as_ptr(), t_ns, raw.as_mut_ptr());
             raw.assume_init().into()
         }
     }
 
-    pub fn tick_vsync(&mut self, target_present_ns: u64, now_ns: u64) -> Actions {
-        let mut raw = MaybeUninit::<sys::tpp_actions_t>::uninit();
+    pub fn tick_vsync(&mut self, target_present_ns: u64, now_ns: u64) -> EventBatch {
+        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
             sys::tpp_tick_vsync(
                 self.ptr.as_ptr(),
@@ -707,41 +814,72 @@ mod tests {
         let mut v = t0 + 13_000_000;
         let mut stop_x = 0;
         let mut stop_y = 0;
+        let mut saw_delta_before_stop = false;
         for _ in 0..100 {
             while ev_i < events.len() && events[ev_i].0 <= v {
                 eng.push_contacts(events[ev_i].0, events[ev_i].0, &events[ev_i].1);
                 ev_i += 1;
             }
-            let act = eng.tick_vsync(v, v);
-            if act.scroll_stop_x {
-                stop_x += 1;
+            let batch = eng.tick_vsync(v, v);
+            assert!(!batch.overflow);
+            let mut scroll_idx = None;
+            let mut stop_idx = None;
+            for (idx, ev) in batch.as_slice().iter().enumerate() {
+                match *ev {
+                    Event::Scroll { momentum_phase: Phase::Ended, dy, .. } if dy > 0.0 => {
+                        scroll_idx = Some(idx);
+                    }
+                    Event::ScrollStop {
+                        reason,
+                        horizontal,
+                        vertical,
+                    } => {
+                        assert_eq!(reason, ScrollStopReason::Natural);
+                        if horizontal {
+                            stop_x += 1;
+                        }
+                        if vertical {
+                            stop_y += 1;
+                        }
+                        stop_idx = Some(idx);
+                    }
+                    _ => {}
+                }
             }
-            if act.scroll_stop_y {
-                stop_y += 1;
+            if let (Some(si), Some(sti)) = (scroll_idx, stop_idx) {
+                assert!(si < sti);
+                saw_delta_before_stop = true;
             }
-            if ev_i >= events.len() && !act.need_vsync_tick {
+            if ev_i >= events.len() && !batch.need_vsync_tick {
                 break;
             }
             v += vsync_dt;
         }
         assert_eq!(stop_x, 0);
         assert_eq!(stop_y, 1);
+        assert!(saw_delta_before_stop);
 
         // Tap-and-drag: 1-finger tap presses BTN_LEFT, re-touch holds it during drag, lift releases.
-        eng.reset();
+        assert!(eng.reset().is_empty());
         let t1 = 5_000_000_000u64;
         for k in 0..3u64 {
             let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
-            eng.push_contacts(t1 + k * sensor_dt, t1 + k * sensor_dt, &[Contact::new(5, st, 50.0, 40.0, 0.6)]);
+            eng.push_contacts(
+                t1 + k * sensor_dt,
+                t1 + k * sensor_dt,
+                &[Contact::new(5, st, 50.0, 40.0, 0.6)],
+            );
         }
         eng.push_contacts(t1 + 3 * sensor_dt, t1 + 3 * sensor_dt, &[]);
 
         let mut tv = t1 + vsync_dt;
         let mut saw_press = false;
         for _ in 0..4 {
-            let act = eng.tick_vsync(tv, tv);
-            if act.btn_code == BTN_LEFT && act.btn_action == ButtonAction::Press {
-                saw_press = true;
+            let batch = eng.tick_vsync(tv, tv);
+            for ev in &batch {
+                if *ev == (Event::Button { code: BTN_LEFT, pressed: true }) {
+                    saw_press = true;
+                }
             }
             tv += vsync_dt;
         }
@@ -752,11 +890,20 @@ mod tests {
         for k in 0..12u64 {
             let ts = t_re + k * sensor_dt;
             let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
-            eng.push_contacts(ts, ts, &[Contact::new(6, st, 50.0 + k as f64 * 1.2, 40.0, 0.6)]);
+            eng.push_contacts(
+                ts,
+                ts,
+                &[Contact::new(6, st, 50.0 + k as f64 * 1.2, 40.0, 0.6)],
+            );
             while tv <= ts + vsync_dt {
-                let act = eng.tick_vsync(tv, tv);
-                assert_eq!(act.btn_action, ButtonAction::None);
-                moved += act.ptr_dx;
+                let batch = eng.tick_vsync(tv, tv);
+                for ev in batch {
+                    match ev {
+                        Event::Button { .. } => panic!("unexpected button event during drag"),
+                        Event::PointerMotion { dx, .. } => moved += dx,
+                        _ => {}
+                    }
+                }
                 tv += vsync_dt;
             }
         }
@@ -765,12 +912,66 @@ mod tests {
         eng.push_contacts(t_re + 12 * sensor_dt, t_re + 12 * sensor_dt, &[]);
         let mut saw_release = false;
         for _ in 0..5 {
-            let act = eng.tick_vsync(tv, tv);
-            if act.btn_code == BTN_LEFT && act.btn_action == ButtonAction::Release {
-                saw_release = true;
+            let batch = eng.tick_vsync(tv, tv);
+            for ev in batch {
+                if ev == (Event::Button { code: BTN_LEFT, pressed: false }) {
+                    saw_release = true;
+                }
             }
             tv += vsync_dt;
         }
         assert!(saw_release);
+
+        // Quick double-tap with tap_drag=true emits [release, press, release] in one batch.
+        let t2 = 8_000_000_000u64;
+        for k in 0..3u64 {
+            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
+            eng.push_contacts(
+                t2 + k * sensor_dt,
+                t2 + k * sensor_dt,
+                &[Contact::new(7, st, 55.0, 40.0, 0.6)],
+            );
+        }
+        eng.push_contacts(t2 + 3 * sensor_dt, t2 + 3 * sensor_dt, &[]);
+        let mut tv2 = t2 + vsync_dt;
+        for _ in 0..4 {
+            eng.tick_vsync(tv2, tv2);
+            tv2 += vsync_dt;
+        }
+        let t2_re = t2 + 3 * sensor_dt + 70_000_000;
+        for k in 0..3u64 {
+            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
+            eng.push_contacts(
+                t2_re + k * sensor_dt,
+                t2_re + k * sensor_dt,
+                &[Contact::new(8, st, 55.0, 40.0, 0.6)],
+            );
+        }
+        eng.push_contacts(t2_re + 3 * sensor_dt, t2_re + 3 * sensor_dt, &[]);
+        let mut saw_double = false;
+        for _ in 0..6 {
+            let batch = eng.tick_vsync(tv2, tv2);
+            let btns: Vec<Event> = batch
+                .events
+                .iter()
+                .copied()
+                .filter(|e| matches!(e, Event::Button { .. }))
+                .collect();
+            if btns.len() == 3 {
+                assert_eq!(
+                    btns,
+                    vec![
+                        Event::Button { code: BTN_LEFT, pressed: false },
+                        Event::Button { code: BTN_LEFT, pressed: true },
+                        Event::Button { code: BTN_LEFT, pressed: false },
+                    ]
+                );
+                assert!(!batch.need_vsync_tick);
+                saw_double = true;
+                break;
+            }
+            tv2 += vsync_dt;
+        }
+        assert!(saw_double);
     }
 }

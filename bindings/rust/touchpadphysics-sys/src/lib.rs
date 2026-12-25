@@ -3,6 +3,7 @@
 use core::ffi::c_int;
 
 pub const TPP_MAX_CONTACTS: usize = 10;
+pub const TPP_MAX_EVENTS: usize = 16;
 pub const TPP_DEFAULT_LOOKBACK_NS: u64 = 8_500_000;
 
 pub const TPP_BTN_LEFT: u32 = 0x110;
@@ -45,10 +46,18 @@ pub const TPP_PHASE_CHANGED: u32 = 3;
 pub const TPP_PHASE_ENDED: u32 = 4;
 pub const TPP_PHASE_CANCELLED: u32 = 5;
 
-pub const TPP_BTN_NONE: u32 = 0;
-pub const TPP_BTN_PRESS: u32 = 1;
-pub const TPP_BTN_RELEASE: u32 = 2;
-pub const TPP_BTN_TAP: u32 = 3;
+pub const TPP_EVENT_NONE: u32 = 0;
+pub const TPP_EVENT_POINTER_MOTION: u32 = 1;
+pub const TPP_EVENT_BUTTON: u32 = 2;
+pub const TPP_EVENT_SCROLL: u32 = 3;
+pub const TPP_EVENT_SCROLL_STOP: u32 = 4;
+pub const TPP_EVENT_GESTURE_SWIPE_BEGIN: u32 = 5;
+pub const TPP_EVENT_GESTURE_SWIPE_UPDATE: u32 = 6;
+pub const TPP_EVENT_GESTURE_SWIPE_END: u32 = 7;
+
+pub const TPP_SCROLL_STOP_NATURAL: u32 = 0;
+pub const TPP_SCROLL_STOP_TOUCH_CAUGHT: u32 = 1;
+pub const TPP_SCROLL_STOP_CANCELLED: u32 = 2;
 
 #[repr(C)]
 pub struct tpp_engine_t {
@@ -95,23 +104,84 @@ pub struct tpp_contact_t {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Default, PartialEq)]
-pub struct tpp_actions_t {
-    pub ptr_dx: f64,
-    pub ptr_dy: f64,
-    pub scroll_dx: f64,
-    pub scroll_dy: f64,
-    pub gesture_dx_mm: f64,
-    pub gesture_dy_mm: f64,
-    pub btn_code: u32,
-    pub btn_action: u32,
+pub struct tpp_event_pointer_motion_t {
+    pub dx: f64,
+    pub dy: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_event_button_t {
+    pub code: u32,
+    pub pressed: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_event_scroll_t {
+    pub dx: f64,
+    pub dy: f64,
     pub scroll_phase: u32,
     pub momentum_phase: u32,
-    pub gesture_phase: u32,
-    pub gesture_fingers: i32,
-    pub scroll_stop_x: bool,
-    pub scroll_stop_y: bool,
-    pub momentum_caught: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_event_scroll_stop_t {
+    pub reason: u32,
+    pub horizontal: bool,
+    pub vertical: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_event_gesture_swipe_begin_t {
+    pub fingers: i32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_event_gesture_swipe_update_t {
+    pub dx_mm: f64,
+    pub dy_mm: f64,
+    pub fingers: i32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_event_gesture_swipe_end_t {
+    pub fingers: i32,
+    pub cancelled: bool,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union tpp_event_data_t {
+    pub pointer_motion: tpp_event_pointer_motion_t,
+    pub button: tpp_event_button_t,
+    pub scroll: tpp_event_scroll_t,
+    pub scroll_stop: tpp_event_scroll_stop_t,
+    pub gesture_swipe_begin: tpp_event_gesture_swipe_begin_t,
+    pub gesture_swipe_update: tpp_event_gesture_swipe_update_t,
+    pub gesture_swipe_end: tpp_event_gesture_swipe_end_t,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct tpp_event_t {
+    pub type_: u32,
+    pub reserved: u32,
+    pub data: tpp_event_data_t,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct tpp_event_batch_t {
+    pub count: u32,
+    pub overflow: bool,
     pub need_vsync_tick: bool,
+    pub reserved: u16,
+    pub events: [tpp_event_t; TPP_MAX_EVENTS],
 }
 
 #[repr(C)]
@@ -242,10 +312,14 @@ extern "C" {
         cfg: *const tpp_config_t,
     ) -> *mut tpp_engine_t;
     pub fn tpp_engine_destroy(eng: *mut tpp_engine_t);
-    pub fn tpp_engine_set_config(eng: *mut tpp_engine_t, cfg: *const tpp_config_t);
+    pub fn tpp_engine_set_config(
+        eng: *mut tpp_engine_t,
+        cfg: *const tpp_config_t,
+        out: *mut tpp_event_batch_t,
+    ) -> bool;
     pub fn tpp_engine_get_params(eng: *const tpp_engine_t, out: *mut tpp_params_t);
     pub fn tpp_engine_set_params(eng: *mut tpp_engine_t, params: *const tpp_params_t);
-    pub fn tpp_engine_reset(eng: *mut tpp_engine_t);
+    pub fn tpp_engine_reset(eng: *mut tpp_engine_t, out: *mut tpp_event_batch_t);
 
     pub fn tpp_push_contacts(
         eng: *mut tpp_engine_t,
@@ -260,29 +334,29 @@ extern "C" {
         t_ns: u64,
         phys_btn_code: u32,
         is_down: bool,
-        out: *mut tpp_actions_t,
-    );
+        out: *mut tpp_event_batch_t,
+    ) -> bool;
 
     pub fn tpp_notify_keyboard(
         eng: *mut tpp_engine_t,
         t_ns: u64,
         is_modifier: bool,
         modifiers_held: bool,
-        out: *mut tpp_actions_t,
-    );
+        out: *mut tpp_event_batch_t,
+    ) -> bool;
 
     pub fn tpp_notify_focus_changed(
         eng: *mut tpp_engine_t,
         t_ns: u64,
-        out: *mut tpp_actions_t,
-    );
+        out: *mut tpp_event_batch_t,
+    ) -> bool;
 
     pub fn tpp_tick_vsync(
         eng: *mut tpp_engine_t,
         target_present_ns: u64,
         now_ns: u64,
-        out: *mut tpp_actions_t,
-    );
+        out: *mut tpp_event_batch_t,
+    ) -> bool;
 
     pub fn tpp_need_vsync_tick(eng: *const tpp_engine_t) -> bool;
 
@@ -345,21 +419,44 @@ mod tests {
         assert_eq!(offset_of!(tpp_contact_t, y_mm), 16);
         assert_eq!(offset_of!(tpp_contact_t, size), 24);
 
-        assert_eq!(offset_of!(tpp_actions_t, ptr_dx), 0);
-        assert_eq!(offset_of!(tpp_actions_t, ptr_dy), 8);
-        assert_eq!(offset_of!(tpp_actions_t, scroll_dx), 16);
-        assert_eq!(offset_of!(tpp_actions_t, scroll_dy), 24);
-        assert_eq!(offset_of!(tpp_actions_t, gesture_dx_mm), 32);
-        assert_eq!(offset_of!(tpp_actions_t, gesture_dy_mm), 40);
-        assert_eq!(offset_of!(tpp_actions_t, btn_code), 48);
-        assert_eq!(offset_of!(tpp_actions_t, btn_action), 52);
-        assert_eq!(offset_of!(tpp_actions_t, scroll_phase), 56);
-        assert_eq!(offset_of!(tpp_actions_t, momentum_phase), 60);
-        assert_eq!(offset_of!(tpp_actions_t, gesture_phase), 64);
-        assert_eq!(offset_of!(tpp_actions_t, gesture_fingers), 68);
-        assert_eq!(offset_of!(tpp_actions_t, scroll_stop_x), 72);
-        assert_eq!(offset_of!(tpp_actions_t, scroll_stop_y), 73);
-        assert_eq!(offset_of!(tpp_actions_t, momentum_caught), 74);
-        assert_eq!(offset_of!(tpp_actions_t, need_vsync_tick), 75);
+        assert_eq!(size_of::<tpp_event_pointer_motion_t>(), 16);
+        assert_eq!(offset_of!(tpp_event_pointer_motion_t, dx), 0);
+        assert_eq!(offset_of!(tpp_event_pointer_motion_t, dy), 8);
+
+        assert_eq!(offset_of!(tpp_event_button_t, code), 0);
+        assert_eq!(offset_of!(tpp_event_button_t, pressed), 4);
+
+        assert_eq!(size_of::<tpp_event_scroll_t>(), 24);
+        assert_eq!(offset_of!(tpp_event_scroll_t, dx), 0);
+        assert_eq!(offset_of!(tpp_event_scroll_t, dy), 8);
+        assert_eq!(offset_of!(tpp_event_scroll_t, scroll_phase), 16);
+        assert_eq!(offset_of!(tpp_event_scroll_t, momentum_phase), 20);
+
+        assert_eq!(offset_of!(tpp_event_scroll_stop_t, reason), 0);
+        assert_eq!(offset_of!(tpp_event_scroll_stop_t, horizontal), 4);
+        assert_eq!(offset_of!(tpp_event_scroll_stop_t, vertical), 5);
+
+        assert_eq!(offset_of!(tpp_event_gesture_swipe_begin_t, fingers), 0);
+
+        assert_eq!(size_of::<tpp_event_gesture_swipe_update_t>(), 24);
+        assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, dx_mm), 0);
+        assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, dy_mm), 8);
+        assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, fingers), 16);
+
+        assert_eq!(offset_of!(tpp_event_gesture_swipe_end_t, fingers), 0);
+        assert_eq!(offset_of!(tpp_event_gesture_swipe_end_t, cancelled), 4);
+
+        assert_eq!(size_of::<tpp_event_data_t>(), 24);
+        assert_eq!(size_of::<tpp_event_t>(), 32);
+        assert_eq!(offset_of!(tpp_event_t, type_), 0);
+        assert_eq!(offset_of!(tpp_event_t, reserved), 4);
+        assert_eq!(offset_of!(tpp_event_t, data), 8);
+
+        assert_eq!(size_of::<tpp_event_batch_t>(), 520);
+        assert_eq!(offset_of!(tpp_event_batch_t, count), 0);
+        assert_eq!(offset_of!(tpp_event_batch_t, overflow), 4);
+        assert_eq!(offset_of!(tpp_event_batch_t, need_vsync_tick), 5);
+        assert_eq!(offset_of!(tpp_event_batch_t, reserved), 6);
+        assert_eq!(offset_of!(tpp_event_batch_t, events), 8);
     }
 }

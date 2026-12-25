@@ -24,6 +24,19 @@ static int find_anchor(const tpp_tap_click_t *tc, int32_t id) {
     return -1;
 }
 
+static int push_btn(tpp_event_button_t *out_btns,
+                    int max_btns,
+                    int count,
+                    uint32_t code,
+                    bool pressed) {
+    if (out_btns && count < max_btns) {
+        out_btns[count].code = code;
+        out_btns[count].pressed = pressed;
+        return count + 1;
+    }
+    return count;
+}
+
 static void reset_tap_tracking(tpp_tap_click_t *tc) {
     tc->state = TPP_TAP_IDLE;
     tc->start_ns = 0;
@@ -49,26 +62,26 @@ void tpp_tap_click_init(tpp_tap_click_t *tc) {
     memset(tc, 0, sizeof(*tc));
 }
 
-void tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
-                                 const tpp_model_t *model,
-                                 const tpp_config_t *cfg,
-                                 uint64_t t_ns,
-                                 const tpp_contact_t *contacts,
-                                 int n_contacts,
-                                 bool had_momentum_before,
-                                 bool momentum_cancelled,
-                                 uint32_t *btn_code_out,
-                                 uint32_t *btn_action_out) {
-    if (!tc || !model || !cfg || !btn_code_out || !btn_action_out) return;
+int tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
+                                const tpp_model_t *model,
+                                const tpp_config_t *cfg,
+                                uint64_t t_ns,
+                                const tpp_contact_t *contacts,
+                                int n_contacts,
+                                bool had_momentum_before,
+                                bool momentum_cancelled,
+                                tpp_event_button_t *out_btns,
+                                int max_btns) {
+    if (!tc || !model || !cfg) return 0;
+
+    int n_out = 0;
 
     if (!cfg->tap_to_click) {
         if (tc->state == TPP_TAP_PENDING_DRAG || tc->state == TPP_TAP_DRAGGING) {
-            *btn_code_out = TPP_BTN_LEFT;
-            *btn_action_out = TPP_BTN_RELEASE;
+            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
         }
-        tc->pending_double_tap = false;
         reset_tap_tracking(tc);
-        return;
+        return n_out;
     }
 
     tpp_contact_t active[TPP_MAX_CONTACTS];
@@ -100,11 +113,10 @@ void tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
 
         if (n_active == 0) {
             if (expired) {
-                *btn_code_out = TPP_BTN_LEFT;
-                *btn_action_out = TPP_BTN_RELEASE;
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
                 reset_tap_tracking(tc);
             }
-            return;
+            return n_out;
         }
 
         if (!expired && !disqualify && eff_fingers == 1) {
@@ -112,36 +124,34 @@ void tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
             tc->drag_start_ns = t_ns;
             tc->drag_moved = false;
             record_anchors(tc, active, n_active);
-            return;
+            return 0;
         }
 
         /* Expired, disqualified, or multi-finger landing: release pending BTN_LEFT immediately. */
-        *btn_code_out = TPP_BTN_LEFT;
-        *btn_action_out = TPP_BTN_RELEASE;
+        n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
         reset_tap_tracking(tc);
         tc->state = TPP_TAP_DEAD;
-        return;
+        return n_out;
     }
 
     if (tc->state == TPP_TAP_DRAGGING) {
         if (n_active == 0) {
             bool quick_double_tap = !tc->drag_moved &&
                                     ns_diff_s(t_ns, tc->drag_start_ns) <= TPP_TAP_MAX_DURATION_S;
-            *btn_code_out = TPP_BTN_LEFT;
-            *btn_action_out = TPP_BTN_RELEASE;
-            reset_tap_tracking(tc);
+            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             if (quick_double_tap) {
-                tc->pending_double_tap = true;
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, true);
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             }
-            return;
+            reset_tap_tracking(tc);
+            return n_out;
         }
 
         if (!cfg->tap_drag || eff_fingers > 1 || tc->held_virtual_btn != 0) {
-            *btn_code_out = TPP_BTN_LEFT;
-            *btn_action_out = TPP_BTN_RELEASE;
+            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             reset_tap_tracking(tc);
             tc->state = TPP_TAP_DEAD;
-            return;
+            return n_out;
         }
 
         if (!tc->drag_moved) {
@@ -161,7 +171,7 @@ void tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
                 }
             }
         }
-        return;
+        return 0;
     }
 
     if (n_active == 0) {
@@ -169,47 +179,46 @@ void tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
             ns_diff_s(t_ns, tc->start_ns) <= TPP_TAP_MAX_DURATION_S) {
             if (tc->max_fingers == 1) {
                 if (cfg->tap_drag && cfg->tap_drag_timeout_s > 0.0) {
-                    *btn_code_out = TPP_BTN_LEFT;
-                    *btn_action_out = TPP_BTN_PRESS;
+                    n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, true);
                     reset_tap_tracking(tc);
                     tc->state = TPP_TAP_PENDING_DRAG;
                     tc->pending_lift_ns = t_ns;
-                    return;
+                    return n_out;
                 }
-                *btn_code_out = TPP_BTN_LEFT;
-                *btn_action_out = TPP_BTN_TAP;
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, true);
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             } else if (tc->max_fingers == 2) {
-                *btn_code_out = TPP_BTN_RIGHT;
-                *btn_action_out = TPP_BTN_TAP;
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_RIGHT, true);
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_RIGHT, false);
             } else if (tc->max_fingers >= 3) {
-                *btn_code_out = TPP_BTN_MIDDLE;
-                *btn_action_out = TPP_BTN_TAP;
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_MIDDLE, true);
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_MIDDLE, false);
             }
         }
         reset_tap_tracking(tc);
-        return;
+        return n_out;
     }
 
     if (tc->state == TPP_TAP_IDLE) {
         if (disqualify) {
             tc->state = TPP_TAP_DEAD;
-            return;
+            return 0;
         }
         tc->state = TPP_TAP_TOUCHING;
         tc->start_ns = t_ns;
         tc->max_fingers = eff_fingers;
         record_anchors(tc, active, n_active);
-        return;
+        return 0;
     }
 
     if (tc->state == TPP_TAP_DEAD) {
-        return;
+        return 0;
     }
 
     /* State == TPP_TAP_TOUCHING */
     if (disqualify || ns_diff_s(t_ns, tc->start_ns) > TPP_TAP_MAX_DURATION_S) {
         tc->state = TPP_TAP_DEAD;
-        return;
+        return 0;
     }
 
     if (eff_fingers > tc->max_fingers) {
@@ -230,28 +239,29 @@ void tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
                                 active[i].y_mm - tc->anchors[idx].start_y_mm);
             if (dist > TPP_TAP_MAX_MOVE_MM) {
                 tc->state = TPP_TAP_DEAD;
-                return;
+                return 0;
             }
         }
     }
+    return 0;
 }
 
-void tpp_tap_click_step_button(tpp_tap_click_t *tc,
-                               tpp_model_t *model,
-                               bool is_buttonpad,
-                               uint64_t t_ns,
-                               uint32_t phys_btn_code,
-                               bool is_down,
-                               uint32_t *btn_code_out,
-                               uint32_t *btn_action_out) {
-    if (!tc || !model || !btn_code_out || !btn_action_out) return;
+int tpp_tap_click_step_button(tpp_tap_click_t *tc,
+                              tpp_model_t *model,
+                              bool is_buttonpad,
+                              uint64_t t_ns,
+                              uint32_t phys_btn_code,
+                              bool is_down,
+                              tpp_event_button_t *out_btns,
+                              int max_btns) {
+    if (!tc || !model) return 0;
     if (phys_btn_code != TPP_BTN_LEFT &&
         phys_btn_code != TPP_BTN_RIGHT &&
         phys_btn_code != TPP_BTN_MIDDLE) {
-        return;
+        return 0;
     }
 
-    tc->pending_double_tap = false;
+    int n_out = 0;
 
     if (is_down) {
         /* Keep BTN_LEFT pressed under physical button tracking when a click arrives mid-tap-drag. */
@@ -260,7 +270,7 @@ void tpp_tap_click_step_button(tpp_tap_click_t *tc,
             tc->state = TPP_TAP_DEAD;
             tc->held_virtual_btn = TPP_BTN_LEFT;
             tpp_model_notify_click(model, t_ns, true);
-            return;
+            return 0;
         }
         tc->state = TPP_TAP_DEAD;
 
@@ -276,8 +286,7 @@ void tpp_tap_click_step_button(tpp_tap_click_t *tc,
                 }
             }
             tc->held_virtual_btn = vbtn;
-            *btn_code_out = vbtn;
-            *btn_action_out = TPP_BTN_PRESS;
+            n_out = push_btn(out_btns, max_btns, n_out, vbtn, true);
             if (vbtn == TPP_BTN_LEFT) {
                 tpp_model_notify_click(model, t_ns, true);
             }
@@ -286,48 +295,81 @@ void tpp_tap_click_step_button(tpp_tap_click_t *tc,
         if (tc->held_virtual_btn != 0) {
             uint32_t vbtn = tc->held_virtual_btn;
             tc->held_virtual_btn = 0;
-            *btn_code_out = vbtn;
-            *btn_action_out = TPP_BTN_RELEASE;
+            n_out = push_btn(out_btns, max_btns, n_out, vbtn, false);
             if (vbtn == TPP_BTN_LEFT) {
                 tpp_model_notify_click(model, t_ns, false);
             }
         }
     }
+    return n_out;
 }
 
-void tpp_tap_click_tick(tpp_tap_click_t *tc,
-                        const tpp_config_t *cfg,
-                        uint64_t t_ns,
-                        uint32_t *btn_code_out,
-                        uint32_t *btn_action_out) {
-    if (!tc || !cfg || !btn_code_out || !btn_action_out) return;
-    if (*btn_action_out != TPP_BTN_NONE) return;
+int tpp_tap_click_tick(tpp_tap_click_t *tc,
+                       const tpp_config_t *cfg,
+                       uint64_t t_ns,
+                       tpp_event_button_t *out_btns,
+                       int max_btns) {
+    if (!tc || !cfg) return 0;
 
-    if (tc->pending_double_tap) {
-        tc->pending_double_tap = false;
-        *btn_code_out = TPP_BTN_LEFT;
-        *btn_action_out = TPP_BTN_TAP;
-        return;
-    }
-
+    int n_out = 0;
     if (tc->state == TPP_TAP_PENDING_DRAG) {
         double timeout_s = (cfg->tap_drag_timeout_s > 0.0) ? cfg->tap_drag_timeout_s : 0.200;
         if (!cfg->tap_to_click || !cfg->tap_drag || ns_diff_s(t_ns, tc->pending_lift_ns) >= timeout_s) {
-            *btn_code_out = TPP_BTN_LEFT;
-            *btn_action_out = TPP_BTN_RELEASE;
+            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             reset_tap_tracking(tc);
         }
     } else if (tc->state == TPP_TAP_DRAGGING && (!cfg->tap_to_click || !cfg->tap_drag)) {
-        *btn_code_out = TPP_BTN_LEFT;
-        *btn_action_out = TPP_BTN_RELEASE;
+        n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
         reset_tap_tracking(tc);
         tc->state = TPP_TAP_DEAD;
     }
+    return n_out;
+}
+
+int tpp_tap_click_on_config_change(tpp_tap_click_t *tc,
+                                   const tpp_config_t *cfg,
+                                   tpp_event_button_t *out_btns,
+                                   int max_btns) {
+    if (!tc || !cfg) return 0;
+
+    int n_out = 0;
+    if (!cfg->tap_to_click) {
+        if (tc->state == TPP_TAP_PENDING_DRAG || tc->state == TPP_TAP_DRAGGING) {
+            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
+        }
+        reset_tap_tracking(tc);
+    } else if (!cfg->tap_drag) {
+        if (tc->state == TPP_TAP_PENDING_DRAG) {
+            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
+            reset_tap_tracking(tc);
+        } else if (tc->state == TPP_TAP_DRAGGING) {
+            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
+            reset_tap_tracking(tc);
+            tc->state = TPP_TAP_DEAD;
+        }
+    }
+    return n_out;
+}
+
+int tpp_tap_click_cancel_all(tpp_tap_click_t *tc,
+                             tpp_event_button_t *out_btns,
+                             int max_btns) {
+    if (!tc) return 0;
+
+    int n_out = 0;
+    if (tc->held_virtual_btn != 0) {
+        n_out = push_btn(out_btns, max_btns, n_out, tc->held_virtual_btn, false);
+        tc->held_virtual_btn = 0;
+    }
+    if (tc->state == TPP_TAP_PENDING_DRAG || tc->state == TPP_TAP_DRAGGING) {
+        n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
+    }
+    reset_tap_tracking(tc);
+    return n_out;
 }
 
 bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tc) {
-    if (!tc) return false;
-    return (tc->state == TPP_TAP_PENDING_DRAG) || tc->pending_double_tap;
+    return tc != NULL && tc->state == TPP_TAP_PENDING_DRAG;
 }
 
 bool tpp_tap_click_is_dragging(const tpp_tap_click_t *tc) {

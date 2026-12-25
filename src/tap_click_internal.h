@@ -34,7 +34,6 @@ typedef struct {
     uint64_t pending_lift_ns;
     uint64_t drag_start_ns;
     bool drag_moved;
-    bool pending_double_tap;
     int max_fingers;
     int n_anchors;
     tpp_tap_anchor_t anchors[TPP_MAX_CONTACTS];
@@ -43,31 +42,40 @@ typedef struct {
 
 void tpp_tap_click_init(tpp_tap_click_t *tc);
 
-void tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
-                                 const tpp_model_t *model,
-                                 const tpp_config_t *cfg,
-                                 uint64_t t_ns,
-                                 const tpp_contact_t *contacts,
-                                 int n_contacts,
-                                 bool had_momentum_before,
-                                 bool momentum_cancelled,
-                                 uint32_t *btn_code_out,
-                                 uint32_t *btn_action_out);
+int tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
+                                const tpp_model_t *model,
+                                const tpp_config_t *cfg,
+                                uint64_t t_ns,
+                                const tpp_contact_t *contacts,
+                                int n_contacts,
+                                bool had_momentum_before,
+                                bool momentum_cancelled,
+                                tpp_event_button_t *out_btns,
+                                int max_btns);
 
-void tpp_tap_click_step_button(tpp_tap_click_t *tc,
-                               tpp_model_t *model,
-                               bool is_buttonpad,
-                               uint64_t t_ns,
-                               uint32_t phys_btn_code,
-                               bool is_down,
-                               uint32_t *btn_code_out,
-                               uint32_t *btn_action_out);
+int tpp_tap_click_step_button(tpp_tap_click_t *tc,
+                              tpp_model_t *model,
+                              bool is_buttonpad,
+                              uint64_t t_ns,
+                              uint32_t phys_btn_code,
+                              bool is_down,
+                              tpp_event_button_t *out_btns,
+                              int max_btns);
 
-void tpp_tap_click_tick(tpp_tap_click_t *tc,
-                        const tpp_config_t *cfg,
-                        uint64_t t_ns,
-                        uint32_t *btn_code_out,
-                        uint32_t *btn_action_out);
+int tpp_tap_click_tick(tpp_tap_click_t *tc,
+                       const tpp_config_t *cfg,
+                       uint64_t t_ns,
+                       tpp_event_button_t *out_btns,
+                       int max_btns);
+
+int tpp_tap_click_on_config_change(tpp_tap_click_t *tc,
+                                   const tpp_config_t *cfg,
+                                   tpp_event_button_t *out_btns,
+                                   int max_btns);
+
+int tpp_tap_click_cancel_all(tpp_tap_click_t *tc,
+                             tpp_event_button_t *out_btns,
+                             int max_btns);
 
 bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tc);
 

@@ -88,23 +88,23 @@ Key design properties:
 
 * **Input positions (`x_mm`, `y_mm`):** Physical millimeters with `(0, 0)` at the **bottom-left** corner of the touchpad (`+x` right, `+y` toward the keyboard). On Linux `evdev`, invert Y: `y_mm = pad_height_mm - (raw_y - min_y) / res_y`.
 * **Timestamps (`t_ns`, `hw_t_ns`, `target_present_ns`):** Nanoseconds on `CLOCK_MONOTONIC` (configure Linux `evdev` with `EVIOCSCLOCKID = CLOCK_MONOTONIC`).
-* **Output deltas:** Fractional `double` Wayland logical pixels (`pt` at 1x scale):
-  * `ptr_dx`, `ptr_dy`: `+x` right, `+y` down.
-  * `scroll_dx`, `scroll_dy`: Wayland `wl_pointer::axis` convention (`+y` scrolls down / reveals lower content, `+x` scrolls right). Setting `natural_scroll = false` negates both scroll axes.
-  * `gesture_dx_mm`, `gesture_dy_mm`: `1:1` physical centroid motion in `mm` (`+x` right, `+y` down) for 3+ finger gestures.
+* **Output deltas (in `tpp_event_t` payloads):** Fractional `double` Wayland logical pixels (`pt` at 1x scale):
+  * `pointer_motion.dx`, `pointer_motion.dy`: `+x` right, `+y` down.
+  * `scroll.dx`, `scroll.dy`: Wayland `wl_pointer::axis` convention (`+y` scrolls down / reveals lower content, `+x` scrolls right). Setting `natural_scroll = false` negates both scroll axes.
+  * `gesture_swipe_update.dx_mm`, `gesture_swipe_update.dy_mm`: `1:1` physical centroid motion in `mm` (`+x` right, `+y` down) for 3+ finger gestures.
 
 ### The `WL_POINTER_AXIS_SOURCE_FINGER` and per-axis `axis_stop` rule
 
-Every scroll frame emitted by `libtouchpadphysics` uses `WL_POINTER_AXIS_SOURCE_FINGER`, so Wayland toolkits and browser engines (GTK, Qt, Gecko/Firefox, Blink/Chromium, Iced, GPUI, and native Wayland terminals) all interpret `scroll_dx` and `scroll_dy` consistently as `1:1` logical pixels.
+Every `TPP_EVENT_SCROLL` emitted by `libtouchpadphysics` uses `WL_POINTER_AXIS_SOURCE_FINGER`, so Wayland toolkits and browser engines (GTK, Qt, Gecko/Firefox, Blink/Chromium, Iced, GPUI, and native Wayland terminals) all interpret `scroll.dx` and `scroll.dy` consistently as `1:1` logical pixels.
 
 To deliver consistent inertia to clients without built-in kinetic scrolling while preventing double-coasting in toolkits that already implement it (such as Gecko/Firefox APZ and GTK4 `GtkScrolledWindow`):
 
-1. While active fingers move, `scroll_phase` is `BEGAN`/`CHANGED` and `scroll_stop_x` / `scroll_stop_y` are `false`. The engine tracks which axes actually emitted non-zero scroll deltas during the gesture.
-2. When fingers lift fast enough to launch momentum, `scroll_phase` becomes `ENDED`, `momentum_phase` becomes `BEGAN`, and **`scroll_stop_x` / `scroll_stop_y` stay `false`**.
-3. On subsequent VSync ticks, `libtouchpadphysics` streams decaying `SOURCE_FINGER` deltas (`momentum_phase = CHANGED`) until speed falls below `momentum_stop_pt_s` or a cancel arrives (finger touchdown, modifier press, or focus change).
-4. On the final frame (`momentum_phase = ENDED` or `CANCELLED`, or active scroll ending with no momentum), **`scroll_stop_x` and/or `scroll_stop_y` become `true` only for the axes that actually scrolled**. A final frame can carry both a non-zero partial delta (`scroll_dx`/`scroll_dy`) and `scroll_stop_x`/`scroll_stop_y = true`; compositors must emit the delta first and then `wl_pointer::axis_stop`. Because velocity has decayed near zero by the time `axis_stop` arrives on a natural stop, Firefox and GTK4 do not double-coast, and vertical-only scrolls never emit spurious horizontal stop events.
+1. While active fingers move, `TPP_EVENT_SCROLL` carries `scroll_phase` = `BEGAN`/`CHANGED` and no `TPP_EVENT_SCROLL_STOP` is emitted. The engine tracks which axes actually emitted non-zero scroll deltas during the gesture.
+2. When fingers lift fast enough to launch momentum, `scroll_phase` transitions to `ENDED`, `momentum_phase` becomes `BEGAN`, and **no `TPP_EVENT_SCROLL_STOP` is emitted yet**.
+3. On subsequent VSync ticks, `libtouchpadphysics` streams decaying `SOURCE_FINGER` `TPP_EVENT_SCROLL` deltas (`momentum_phase = CHANGED`) until speed falls below `momentum_stop_pt_s` or a cancel arrives (finger touchdown, modifier press, focus change, config disable, or engine reset).
+4. On the final frame (`momentum_phase = ENDED`, or active scroll ending with no momentum, or a cancel), the engine emits `TPP_EVENT_SCROLL_STOP` carrying `reason` (`TPP_SCROLL_STOP_NATURAL`, `TPP_SCROLL_STOP_TOUCH_CAUGHT`, or `TPP_SCROLL_STOP_CANCELLED`) and `horizontal`/`vertical` flags set **only for the axes that actually scrolled**. When a final momentum frame carries a non-zero partial delta, `TPP_EVENT_SCROLL` always precedes `TPP_EVENT_SCROLL_STOP` in `tpp_event_batch_t`, so a single sequential dispatch loop naturally emits the delta before `wl_pointer::axis_stop`. Because velocity has decayed near zero by the time `axis_stop` arrives on a natural stop, Firefox and GTK4 do not double-coast, and vertical-only scrolls never emit spurious horizontal stop events.
 5. When momentum stops at high velocity (such as two-finger braking mid-glide, pressing `Ctrl`, changing focus, or lifting below `momentum_min_raw_mm_s`), sending `wl_pointer::axis_stop` alone causes clients with rolling velocity trackers (Firefox APZ and GTK4) to interpret the stop as a fast finger lift-off and launch their own kinetic fling. Following `axis_stop` with a cancelled `zwp_pointer_gesture_hold_v1` (`begin` + `end(cancelled = true)`) aborts that toolkit fling on unmodified Firefox and GTK4 today; see Section 6 for the trade-offs.
-6. `scroll_phase` and `momentum_phase` are exposed separately in `tpp_actions_t` so compositors can forward them directly if Wayland adopts an explicit `wl_pointer` momentum-phase extension in the future.
+6. `scroll_phase` and `momentum_phase` are exposed separately on `tpp_event_scroll_t` so compositors can forward them directly if Wayland adopts an explicit `wl_pointer` momentum-phase extension in the future.
 
 ---
 
@@ -120,6 +120,7 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 #include <stdint.h>
 
 #define TPP_MAX_CONTACTS 10
+#define TPP_MAX_EVENTS 16
 
 typedef struct tpp_engine tpp_engine_t;
 
@@ -169,43 +170,56 @@ typedef enum {
 } tpp_phase_t;
 
 typedef enum {
-    TPP_BTN_NONE = 0,
-    TPP_BTN_PRESS,
-    TPP_BTN_RELEASE,
-    TPP_BTN_TAP                  // Emit press followed immediately by release
-} tpp_btn_action_t;
+    TPP_EVENT_NONE = 0,
+    TPP_EVENT_POINTER_MOTION = 1,
+    TPP_EVENT_BUTTON = 2,
+    TPP_EVENT_SCROLL = 3,
+    TPP_EVENT_SCROLL_STOP = 4,
+    TPP_EVENT_GESTURE_SWIPE_BEGIN = 5,
+    TPP_EVENT_GESTURE_SWIPE_UPDATE = 6,
+    TPP_EVENT_GESTURE_SWIPE_END = 7
+} tpp_event_type_t;
+
+typedef enum {
+    TPP_SCROLL_STOP_NATURAL = 0,      // Lift below launch threshold or momentum decayed to rest
+    TPP_SCROLL_STOP_TOUCH_CAUGHT = 1, // Finger touchdown stopped active momentum
+    TPP_SCROLL_STOP_CANCELLED = 2     // Modifier press, focus change, config disable, or engine reset
+} tpp_scroll_stop_reason_t;
+
+typedef struct { double dx; double dy; } tpp_event_pointer_motion_t;
+typedef struct { uint32_t code; bool pressed; } tpp_event_button_t;
+typedef struct { double dx; double dy; uint32_t scroll_phase; uint32_t momentum_phase; } tpp_event_scroll_t;
+typedef struct { uint32_t reason; bool horizontal; bool vertical; } tpp_event_scroll_stop_t;
+typedef struct { int32_t fingers; } tpp_event_gesture_swipe_begin_t;
+typedef struct { double dx_mm; double dy_mm; int32_t fingers; } tpp_event_gesture_swipe_update_t;
+typedef struct { int32_t fingers; bool cancelled; } tpp_event_gesture_swipe_end_t;
+
+typedef union {
+    tpp_event_pointer_motion_t pointer_motion;
+    tpp_event_button_t button;
+    tpp_event_scroll_t scroll;
+    tpp_event_scroll_stop_t scroll_stop;
+    tpp_event_gesture_swipe_begin_t gesture_swipe_begin;
+    tpp_event_gesture_swipe_update_t gesture_swipe_update;
+    tpp_event_gesture_swipe_end_t gesture_swipe_end;
+} tpp_event_data_t;
 
 typedef struct {
-    // Pointer motion in Wayland logical pixels
-    double ptr_dx;
-    double ptr_dy;
+    uint32_t type;               // tpp_event_type_t
+    uint32_t reserved;           // Always 0
+    tpp_event_data_t data;
+} tpp_event_t;                   // 32 bytes
 
-    // Scroll deltas in Wayland logical pixels; emit with WL_POINTER_AXIS_SOURCE_FINGER
-    double scroll_dx;
-    double scroll_dy;
-
-    // Centroid motion for 3+ finger gestures (zwp_pointer_gesture_swipe_v1)
-    double gesture_dx_mm;
-    double gesture_dy_mm;
-
-    // Click and tap output
-    uint32_t btn_code;           // Linux input-event-codes value (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE), or 0
-    uint32_t btn_action;         // tpp_btn_action_t value
-
-    // Independent scroll, momentum, and gesture phases
-    uint32_t scroll_phase;       // tpp_phase_t value for active fingers
-    uint32_t momentum_phase;     // tpp_phase_t value for inertial coasting
-    uint32_t gesture_phase;      // tpp_phase_t value
-    int32_t gesture_fingers;     // Retained on TPP_PHASE_ENDED; 0 when inactive
-
-    // Per-axis stop flags and VSync scheduling
-    bool scroll_stop_x;          // Emit wl_pointer::axis_stop(HORIZONTAL)
-    bool scroll_stop_y;          // Emit wl_pointer::axis_stop(VERTICAL)
-    bool momentum_caught;        // True when finger touchdown cancelled active momentum
+typedef struct {
+    uint32_t count;              // Populated entries in events[0..count-1]
+    bool overflow;               // True if more than TPP_MAX_EVENTS occurred in one call
     bool need_vsync_tick;        // Keep calling tpp_tick_vsync() on each VBlank while true
-} tpp_actions_t;
+    uint16_t reserved;           // Always 0; aligns events to offset 8
+    tpp_event_t events[TPP_MAX_EVENTS];
+} tpp_event_batch_t;             // 520 bytes
 
-// Lifecycle and configuration
+// Lifecycle and configuration (all mutating functions accept out == NULL and return need_vsync_tick,
+// except tpp_engine_reset(), which returns void and sets out->need_vsync_tick = false when out != NULL).
 void tpp_config_default(tpp_config_t *cfg);
 void tpp_params_default(tpp_params_t *params);
 
@@ -213,12 +227,13 @@ void tpp_params_default(tpp_params_t *params);
 // Passing cfg == NULL applies tpp_config_default().
 tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg);
 void tpp_engine_destroy(tpp_engine_t *eng);
-void tpp_engine_set_config(tpp_engine_t *eng, const tpp_config_t *cfg);
+bool tpp_engine_set_config(tpp_engine_t *eng, const tpp_config_t *cfg, tpp_event_batch_t *out);
 void tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out);
 void tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params);
 
-// Clears active contacts and momentum; call on VT switch, suspend, or SYN_DROPPED.
-void tpp_engine_reset(tpp_engine_t *eng);
+// Clears active contacts and momentum; emits cleanup release/stop/end events into out.
+// Call on VT switch, suspend, or SYN_DROPPED.
+void tpp_engine_reset(tpp_engine_t *eng, tpp_event_batch_t *out);
 
 // Records one raw sensor frame (call on every evdev SYN_REPORT).
 // Returns true while the compositor must schedule tpp_tick_vsync() on each VBlank.
@@ -231,30 +246,30 @@ bool tpp_push_contacts(tpp_engine_t *eng,
 
 // Processes a physical clickpad button press or release immediately, without waiting for VBlank.
 // Flushes the latest pushed contacts so clickfinger routing sees current fingers.
-void tpp_push_button(tpp_engine_t *eng,
+bool tpp_push_button(tpp_engine_t *eng,
                      uint64_t t_ns,
                      uint32_t phys_btn_code,
                      bool is_down,
-                     tpp_actions_t *out);
+                     tpp_event_batch_t *out);
 
-// Updates keyboard state; holding Ctrl, Alt, or Super cancels momentum and sets stop flags in out.
-void tpp_notify_keyboard(tpp_engine_t *eng,
+// Updates keyboard state; holding Ctrl, Alt, or Super cancels momentum and emits SCROLL_STOP(CANCELLED).
+bool tpp_notify_keyboard(tpp_engine_t *eng,
                          uint64_t t_ns,
                          bool is_modifier,
                          bool modifiers_held,
-                         tpp_actions_t *out);
+                         tpp_event_batch_t *out);
 
-// Cancels active momentum when pointer focus changes or a surface unmaps; dispatch stop flags in out.
-void tpp_notify_focus_changed(tpp_engine_t *eng,
+// Cancels active momentum when pointer focus changes or a surface unmaps; emits SCROLL_STOP(CANCELLED).
+bool tpp_notify_focus_changed(tpp_engine_t *eng,
                               uint64_t t_ns,
-                              tpp_actions_t *out);
+                              tpp_event_batch_t *out);
 
 // Samples buffered contacts at target_present_ns and advances momentum by one display frame.
 // Call once per VBlank right before sending Wayland frame callbacks while tpp_need_vsync_tick() is true.
-void tpp_tick_vsync(tpp_engine_t *eng,
+bool tpp_tick_vsync(tpp_engine_t *eng,
                     uint64_t target_present_ns,
                     uint64_t now_ns,
-                    tpp_actions_t *out);
+                    tpp_event_batch_t *out);
 
 // Returns true while contacts are buffered or momentum is coasting.
 bool tpp_need_vsync_tick(const tpp_engine_t *eng);
@@ -277,7 +292,7 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
 1. **Claim touchpads without replacing `libinput`.** When `libinput` (or `udev`) discovers a touchpad, mute that device inside `libinput` (`SendEventsMode::DISABLED`) **before** calling `logind`/`seatd` `open()` on `/dev/input/<sysname>`. `systemd-logind`'s `TakeDevice(major, minor)` allows only one active handle per session, so `libinput` must close its fd via `close_restricted()` before the compositor opens the same devnode; if opening or probing fails, re-enable `SendEventsMode::ENABLED` to fall back to `libinput`. Mice, keyboards, trackpoints, and tablets remain on `libinput`.
 2. **Feed raw `evdev` frames on the main input loop.** On `SYN_REPORT`, decode `ABS_MT_*` slots into `tpp_contact_t[]` and call `tpp_push_contacts()` (before `tpp_push_button()` when both arrive in the same `SYN_REPORT`). If `need_vsync_tick` turns `true`, schedule a frame tick on the output currently holding the pointer cursor. Physical `BTN_LEFT`/`BTN_RIGHT`/`BTN_MIDDLE` events dispatch immediately via `tpp_push_button()`.
 3. **Wire two context hooks (and avoid re-entrant lock dispatch).**
-   * Keyboard handler: call `tpp_notify_keyboard()` with modifier state (`Ctrl`/`Alt`/`Super`). If `out.scroll_stop_x` or `out.scroll_stop_y` is `true`, schedule the per-axis stop event so momentum never enters `Ctrl+scroll` zoom.
+   * Keyboard handler: call `tpp_notify_keyboard()` with modifier state (`Ctrl`/`Alt`/`Super`). If the returned `tpp_event_batch_t` is non-empty (emitting `TPP_EVENT_SCROLL_STOP` with `TPP_SCROLL_STOP_CANCELLED`), schedule dispatch so momentum never enters `Ctrl+scroll` zoom.
    * Pointer/keyboard focus change or surface unmap: call `tpp_notify_focus_changed()` synchronously to cancel C engine momentum, then defer Wayland `axis_stop` dispatch to the next event-loop turn (for example an idle callback) so the hook never re-enters compositor pointer dispatch while seat or keyboard locks are held.
 4. **Tick once per VBlank right before sending Wayland frame callbacks.** On the output containing the pointer, call `tpp_tick_vsync(target_present_ns, now_ns)` and dispatch `out` immediately before sending `wl_surface::frame` callbacks to clients. Clients receive one resampled `wl_pointer::frame` in the same socket flush as their frame callback, eliminating compositor boundary races across 60 Hz, 144 Hz, and VRR. Add a fallback timer at the output's refresh period in case DPMS or mirroring suppresses frame callbacks.
 
@@ -309,10 +324,11 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
 
 3. **Dispatch via `InputEvent<TppBackend>` (`src/backend/kms/touchpad_physics.rs`, `src/input/mod.rs`, `src/wayland/handlers/seat.rs`):**
    Implementing Smithay's `InputBackend` for `TppBackend` directly inside `cosmic-comp` keeps `touchpadphysics` decoupled from pinned Smithay revisions while letting `cosmic-comp`'s existing `PointerMotion`, `PointerButton`, `PointerAxis`, `GestureSwipe*`, and `GestureHold*` handlers run unchanged:
-   * `PointerAxisEvent::source()` returns `AxisSource::Finger`.
-   * Because Smithay's `PointerAxisEvent::amount(Axis) -> Option<f64>` uses `Some(0.0)` as an in-band sentinel for `axis_stop`, non-zero `scroll_dx`/`scroll_dy` deltas and `scroll_stop_x`/`scroll_stop_y` flags are emitted as two separate `PointerAxis` events when both appear on a final momentum tick.
-   * Each `axis_stop` is followed by `GestureHoldBegin` + `GestureHoldEnd(cancelled = true)` (`zwp_pointer_gesture_hold_v1`) so Firefox APZ and GTK4 abort toolkit flings when braking mid-glide.
-   * `InputEvent::Keyboard`, pointer focus crossings, and `SeatHandler::focus_changed` cancel momentum synchronously in the C engine and defer `dispatch_tpp_actions()` via `event_loop_handle.insert_idle(...)`, avoiding a self-deadlock on Smithay's non-reentrant `KeyboardInternal` mutex held during `SeatHandler::focus_changed`.
+   * `dispatch_tpp_events()` iterates `for ev in batch` and matches each `touchpadphysics::Event` in order, requiring no shadow `gesture_active` flag because the engine guarantees strict `GestureSwipeBegin` / `GestureSwipeEnd` pairing (including on `reset()`).
+   * `PointerAxisEvent::source()` returns `AxisSource::Finger`. Because `Event::Scroll` and `Event::ScrollStop` are distinct ordered events, non-zero scroll deltas and Smithay's `Some(0.0)` `axis_stop` sentinel naturally dispatch as separate `PointerAxis` events in the exact order emitted.
+   * Each `Event::ScrollStop` is followed by `GestureHoldBegin` + `GestureHoldEnd(cancelled = true)` (`zwp_pointer_gesture_hold_v1`) so Firefox APZ and GTK4 abort toolkit flings when braking mid-glide.
+   * `InputEvent::Keyboard`, pointer focus crossings, and `SeatHandler::focus_changed` cancel momentum synchronously in the C engine and defer `dispatch_tpp_events()` via `event_loop_handle.insert_idle(...)`, avoiding a self-deadlock on Smithay's non-reentrant `KeyboardInternal` mutex held during `SeatHandler::focus_changed`.
+   * Cleanup batches returned by `set_config()` and `reset()` are dispatched on config changes, device detach, and `SYN_DROPPED` (and ignored across VT pause/resume).
 
 ### Mapping to other Wayland compositors
 
@@ -338,7 +354,7 @@ Across 52 synchronized telemetry sessions pairing raw physical millimeter finger
 
 ## 6. Known tradeoffs and boundaries
 
-* **Toolkit kinetic scrolling and overscroll rubber-banding during OS momentum.** Today's Wayland `wl_pointer` has `axis_source(FINGER)` and `axis_stop` with no `momentum_phase`. Holding `axis_stop` until momentum decays prevents double-coasting on natural stops, and emitting a cancelled `zwp_pointer_gesture_hold_v1` after `axis_stop` prevents Firefox APZ and GTK4 from launching their own fling when braking mid-glide. That workaround carries two known trade-offs: clients that listen to 2-finger hold gestures for application UI see synthetic cancelled holds after scroll stops, and OS momentum coasting into a document edge still looks to Firefox and GTK4 like fingers pulling elastic overscroll rather than inertia bouncing back. `tpp_actions_t` separates `scroll_phase` and `momentum_phase` so compositors can drop the `hold` workaround once Wayland adopts an explicit `momentum_phase` extension.
+* **Toolkit kinetic scrolling and overscroll rubber-banding during OS momentum.** Today's Wayland `wl_pointer` has `axis_source(FINGER)` and `axis_stop` with no `momentum_phase`. Holding `axis_stop` until momentum decays prevents double-coasting on natural stops, and emitting a cancelled `zwp_pointer_gesture_hold_v1` after `axis_stop` prevents Firefox APZ and GTK4 from launching their own fling when braking mid-glide. That workaround carries two known trade-offs: clients that listen to 2-finger hold gestures for application UI see synthetic cancelled holds after scroll stops, and OS momentum coasting into a document edge still looks to Firefox and GTK4 like fingers pulling elastic overscroll rather than inertia bouncing back. `tpp_event_scroll_t` separates `scroll_phase` and `momentum_phase`, and `tpp_event_scroll_stop_t` carries `tpp_scroll_stop_reason_t`, so compositors can drop the `hold` workaround once Wayland adopts an explicit `momentum_phase` extension.
 * **Multi-monitor mixed refresh rates.** When the pointer crosses between displays at different refresh rates (such as `60 Hz` and `144 Hz` / VRR), the compositor ticks `tpp_tick_vsync()` from whichever output currently holds the pointer. Because both the resampler and the sub-stepped midpoint momentum integrator are continuous-time, changing tick rates mid-session preserves scroll distance within `0.28%`.
-* **2-finger pinch parity.** The initial core emits 3/4-finger swipe centroid deltas (`gesture_dx_mm`, `gesture_dy_mm`), and will add 2-finger pinch scale and rotation (`zwp_pointer_gesture_pinch_v1`) for full `libinput` gesture parity.
+* **2-finger pinch parity.** The initial core emits 3/4-finger swipe centroid deltas (`gesture_swipe_update.dx_mm`, `gesture_swipe_update.dy_mm`), and will add 2-finger pinch scale and rotation (`zwp_pointer_gesture_pinch_v1`) for full `libinput` gesture parity.
 * **Touchpads without contact-size telemetry.** Many I2C touchpads omit `ABS_MT_TOUCH_MAJOR` and `ABS_MT_PRESSURE`. The core runs cleanly with `contact.size == 0.0` (relying on edge zones, pair span guards, and velocity rules), and uses normalized contact sizes automatically when hardware provides them.
