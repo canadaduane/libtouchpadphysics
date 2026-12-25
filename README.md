@@ -24,11 +24,17 @@ make
 ## Run tests
 
 ```bash
-# Run all Meson unit, ABI, zero-syscall, FSM conformance, and engine contract tests
+# Run all Meson C11 unit, ABI, FSM conformance, engine contract, and zero-syscall tests
 meson test -C build -v
 
+# Run C11 tests under AddressSanitizer and UndefinedBehaviorSanitizer
+meson setup build-san -Db_sanitize=address,undefined
+meson test -C build-san -v
+
 # Optional: replay recorded macOS telemetry traces against src/physics_model.c
-python3 tests/test_fsm_and_rates.py --lib build/libtpp_model_test.so --traces-dir ../touchpad-quest/data
+meson configure build -Dtrace_replay=true
+meson compile -C build
+python3 tools/replay_traces.py --lib build/libtpp_model_test.so --traces-dir ../touchpad-quest/data
 
 # Run Rust workspace tests (compiles bundled C11 sources via cc)
 cargo test --manifest-path bindings/rust/Cargo.toml --workspace

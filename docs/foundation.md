@@ -37,11 +37,15 @@ libtouchpadphysics/
       touchpadphysics-sys/        # Compiles bundled C11 sources via cc crate (zero system deps)
       touchpadphysics/            # Safe, Smithay-free Rust API wrapping touchpadphysics-sys
   tests/
-    check_zero_syscalls.py        # Verifies libtouchpadphysics.so has zero OS syscalls and only tpp_* exports
-    test_fsm_and_rates.py         # Self-contained FSM & 40-240 Hz / VRR invariance (+ optional --traces-dir)
-    test_engine.py                # VSync resampling, tap/tap-drag, DWT, modifier/focus cancel, axis_stop
+    tpp_test.h                    # Minimal dependency-free C11 test macros and contact helper
     test_evdev_decoder.c          # Slot tracking, Y-flip, SYN_DROPPED resync, ABI layout asserts
+    test_physics_model.c          # FSMs 1-5 unit tests and synthetic 40-240 Hz / VRR invariance
+    test_engine.c                 # VSync resampling, tap/tap-drag, DWT, modifier/focus cancel, axis_stop
+    check_zero_syscalls.py        # Verifies libtouchpadphysics.so has zero OS syscalls and only tpp_* exports
+  tools/
+    replay_traces.py              # Optional recorded macOS JSONL trace replay (-Dtrace_replay=true)
   meson.build                     # Primary build, pkg-config metadata, and test suite
+  meson_options.txt               # Opt-in build options (-Dtrace_replay)
   Makefile                        # Minimal fallback bare-C build
   docs/
     foundation.md                 # Architecture, C11 contract, compositor integration guide
@@ -138,9 +142,18 @@ typedef struct {
     bool disable_while_typing;   // Default true; suppresses new touches while typing without interrupting active drags
 } tpp_config_t;
 
+typedef enum {
+    TPP_CONTACT_NOT_TOUCHING = 0,
+    TPP_CONTACT_START_IN_RANGE = 1,
+    TPP_CONTACT_HOVER = 2,
+    TPP_CONTACT_MAKE_TOUCH = 3,
+    TPP_CONTACT_TOUCHING = 4,
+    TPP_CONTACT_BREAK_TOUCH = 5
+} tpp_contact_state_t;
+
 typedef struct {
     int32_t id;                  // Unique per finger touch until lift-off
-    int32_t state;               // 1=StartInRange, 2=Hover, 3=MakeTouch, 4=Touching, 5=BreakTouch
+    int32_t state;               // tpp_contact_state_t value; emit MAKE_TOUCH on first touch frame, then TOUCHING
     double x_mm;                 // Distance from left edge
     double y_mm;                 // Distance from bottom edge
     double size;                 // Normalized contact area; pass 0.0 when hardware does not report size
@@ -214,7 +227,7 @@ bool tpp_push_contacts(tpp_engine_t *eng,
                        uint64_t t_ns,
                        uint64_t hw_t_ns,
                        const tpp_contact_t *contacts,
-                       int n_contacts);
+                       int32_t n_contacts);
 
 // Processes a physical clickpad button press or release immediately, without waiting for VBlank.
 // Flushes the latest pushed contacts so clickfinger routing sees current fingers.

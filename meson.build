@@ -15,12 +15,17 @@ cc = meson.get_compiler('c')
 m_dep = cc.find_library('m', required : false)
 
 inc_dir = include_directories('include')
+src_dir = include_directories('src')
 
-c_args = [
+warn_args = [
   '-Wall',
   '-Wextra',
   '-Werror',
+]
+
+lib_c_args = warn_args + [
   '-fvisibility=hidden',
+  '-DTPP_BUILDING_SHARED',
 ]
 
 lib_sources = files(
@@ -35,7 +40,7 @@ libtouchpadphysics = both_libraries(
   'touchpadphysics',
   lib_sources,
   include_directories : inc_dir,
-  c_args : c_args + ['-DTPP_BUILDING_SHARED'],
+  c_args : lib_c_args,
   dependencies : [m_dep],
   version : meson.project_version(),
   soversion : '0',
@@ -62,51 +67,54 @@ libtouchpadphysics_dep = declare_dependency(
   link_with : libtouchpadphysics.get_shared_lib(),
 )
 
-# Test-only shared module exposing internal physics_model entry points for FSM conformance tests.
-tpp_model_test_lib = shared_library(
-  'tpp_model_test',
-  files('src/physics_model.c'),
-  include_directories : inc_dir,
-  c_args : c_args + ['-DTPP_TEST_API=__attribute__((visibility("default")))'],
-  dependencies : [m_dep],
-  install : false,
-)
-
 test_evdev_decoder = executable(
   'test_evdev_decoder',
   files('tests/test_evdev_decoder.c'),
   include_directories : inc_dir,
-  c_args : ['-Wall', '-Wextra', '-Werror'],
+  c_args : warn_args,
   link_with : libtouchpadphysics.get_shared_lib(),
   dependencies : [m_dep],
 )
 test('evdev_decoder_and_abi', test_evdev_decoder)
 
-python3 = find_program('python3', required : true)
-
-test(
-  'zero_syscalls',
-  python3,
-  args : [
-    files('tests/check_zero_syscalls.py'),
-    libtouchpadphysics.get_shared_lib().full_path(),
-  ],
+test_physics_model = executable(
+  'test_physics_model',
+  files('tests/test_physics_model.c', 'src/physics_model.c'),
+  include_directories : [inc_dir, src_dir],
+  c_args : warn_args,
+  dependencies : [m_dep],
 )
+test('physics_model_and_rates', test_physics_model)
 
-test(
-  'fsm_and_rates',
-  python3,
-  args : [
-    files('tests/test_fsm_and_rates.py'),
-    '--lib', tpp_model_test_lib.full_path(),
-  ],
+test_engine = executable(
+  'test_engine',
+  files('tests/test_engine.c'),
+  include_directories : inc_dir,
+  c_args : warn_args,
+  link_with : libtouchpadphysics.get_shared_lib(),
+  dependencies : [m_dep],
 )
+test('engine_wayland_contract', test_engine)
 
-test(
-  'engine_wayland_contract',
-  python3,
-  args : [
-    files('tests/test_engine.py'),
-    '--lib', libtouchpadphysics.get_shared_lib().full_path(),
-  ],
-)
+if get_option('b_sanitize') == 'none'
+  python3 = find_program('python3', required : true)
+  test(
+    'zero_syscalls',
+    python3,
+    args : [
+      files('tests/check_zero_syscalls.py'),
+      libtouchpadphysics.get_shared_lib().full_path(),
+    ],
+  )
+endif
+
+if get_option('trace_replay')
+  shared_library(
+    'tpp_model_test',
+    files('src/physics_model.c'),
+    include_directories : inc_dir,
+    c_args : warn_args,
+    dependencies : [m_dep],
+    install : false,
+  )
+endif

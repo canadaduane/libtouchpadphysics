@@ -1,0 +1,827 @@
+/* Conformance suite for src/physics_model.c:
+ * 1. All 9 state-machine unit tests covering FSMs 1 through 5 and edge guards.
+ * 2. Synthetic 40 to 240 Hz sensor-rate and 60 to 240 Hz / VRR display-rate invariance checks.
+ */
+
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "physics_model_internal.h"
+#include "tpp_test.h"
+
+static void init_model_macos(tpp_model_t *m) {
+    tpp_params_t p;
+    tpp_params_default(&p);
+    p.scroll_quantize_integers = true;
+    tpp_model_init(m, &p);
+}
+
+static tpp_model_output_t feed(tpp_model_t *m,
+                               uint64_t t_ns,
+                               uint64_t hw_ns,
+                               const tpp_contact_t *cs,
+                               int n) {
+    tpp_model_output_t out;
+    tpp_model_feed_frame_hw(m, t_ns, hw_ns, cs, n, &out);
+    return out;
+}
+
+static tpp_model_output_t step_mom(tpp_model_t *m, uint64_t now_ns) {
+    tpp_model_output_t out;
+    tpp_model_step_momentum(m, now_ns, &out);
+    return out;
+}
+
+static double rng_uniform(uint64_t *state, double lo, double hi) {
+    uint64_t z = (*state += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    z = z ^ (z >> 31);
+    double u = (double)(z >> 11) * (1.0 / 9007199254740992.0);
+    return lo + u * (hi - lo);
+}
+
+/* ============================================================================
+ * Part 1: State-machine unit tests
+ * ============================================================================ */
+
+static void test_contact_palm_and_inward_escape(void) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t = 100000000ULL;
+
+    tpp_contact_t c0 = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 70.0, 50.0, 2.2);
+    tpp_model_output_t out = feed(&m, t, t, &c0, 1);
+    TPP_CHECK(out.ptr_dx_pt == 0.0 && out.ptr_dy_pt == 0.0);
+
+    for (int k = 1; k < 10; k++) {
+        tpp_contact_t c = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 70.0 + k * 2.0, 50.0, 0.8);
+        out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK(out.ptr_dx_pt == 0.0);
+    }
+
+    feed(&m, t + 10ULL * dt, t + 10ULL * dt, NULL, 0);
+
+    uint64_t t2 = t + 20ULL * dt;
+    for (int k = 0; k < 5; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(2, st, 5.0 + k * 1.2, 50.0, 0.7);
+        out = feed(&m, t2 + (uint64_t)k * dt, t2 + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK(out.ptr_dx_pt == 0.0);
+    }
+
+    double moved = 0.0;
+    for (int k = 5; k < 16; k++) {
+        tpp_contact_t c = tpp_make_contact(2, TPP_CONTACT_TOUCHING, 13.0 + (k - 5) * 1.5, 50.0, 0.7);
+        out = feed(&m, t2 + (uint64_t)k * dt, t2 + (uint64_t)k * dt, &c, 1);
+        moved += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(moved > 20.0);
+}
+
+static void test_scroll_lockout_and_reentry(void) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t = 1000000000ULL;
+
+    bool saw_may_begin = false;
+    bool saw_began = false;
+    bool saw_changed = false;
+    double tot_scroll = 0.0;
+
+    for (int k = 0; k < 10; k++) {
+        double y = 30.0 + k * 0.8;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(10, st, 60.0, y, 0.6),
+            tpp_make_contact(11, st, 78.0, y, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        if (out.scroll_phase == TPP_PHASE_MAY_BEGIN) saw_may_begin = true;
+        if (out.scroll_phase == TPP_PHASE_BEGAN) saw_began = true;
+        if (out.scroll_phase == TPP_PHASE_CHANGED) saw_changed = true;
+        tot_scroll += fabs(out.scroll_dy_pt);
+    }
+    TPP_CHECK(saw_may_begin && saw_began && saw_changed);
+    TPP_CHECK(tot_scroll > 10.0);
+
+    tpp_contact_t c_end = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 60.0, 40.0, 0.6);
+    tpp_model_output_t out_end = feed(&m, t + 10ULL * dt, t + 10ULL * dt, &c_end, 1);
+    TPP_CHECK_EQ_I64(out_end.scroll_phase, TPP_PHASE_ENDED);
+    TPP_CHECK(out_end.ptr_dx_pt == 0.0 && out_end.ptr_dy_pt == 0.0);
+
+    for (int k = 11; k < 18; k++) {
+        tpp_contact_t c = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 60.0 + (k - 10) * 2.0, 40.0, 0.6);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK(out.ptr_dx_pt == 0.0 && out.ptr_dy_pt == 0.0);
+    }
+
+    double reentry_scroll = 0.0;
+    for (int k = 18; k < 28; k++) {
+        double y = 40.0 + (k - 18) * 1.0;
+        tpp_contact_state_t st2 = (k == 18) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(10, TPP_CONTACT_TOUCHING, 74.0, y, 0.6),
+            tpp_make_contact(12, st2, 90.0, y, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        reentry_scroll += fabs(out.scroll_dy_pt);
+    }
+    TPP_CHECK(reentry_scroll > 10.0);
+}
+
+static void test_pointer_bloom_and_click_lock(void) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t = 2000000000ULL;
+
+    for (int k = 0; k < 6; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(1, st, 70.0 + k * 0.22, 50.0, 0.30 + k * 0.08);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK(out.ptr_dx_pt == 0.0);
+    }
+
+    uint64_t t_clk = t + 6ULL * dt;
+    tpp_model_notify_click(&m, t_clk, true);
+    for (int k = 1; k < 5; k++) {
+        tpp_contact_t c = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 71.1 + k * 0.45, 50.0, 0.70);
+        tpp_model_output_t out = feed(&m, t_clk + (uint64_t)k * dt, t_clk + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK(out.ptr_dx_pt == 0.0);
+    }
+
+    double drag_moved = 0.0;
+    for (int k = 5; k < 14; k++) {
+        tpp_contact_t c = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 71.1 + k * 0.60, 50.0, 0.70);
+        tpp_model_output_t out = feed(&m, t_clk + (uint64_t)k * dt, t_clk + (uint64_t)k * dt, &c, 1);
+        drag_moved += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(drag_moved > 5.0);
+    tpp_model_notify_click(&m, t_clk + 14ULL * dt, false);
+}
+
+static void test_bezel_quarantine_and_momentum_lifecycle(void) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t = 3000000000ULL;
+
+    for (int k = 0; k < 15; k++) {
+        double y = 0.7 + k * 0.5;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(20, st, 60.0, y, 0.5),
+            tpp_make_contact(21, st, 78.0, y, 0.5),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK(out.scroll_dy_pt == 0.0);
+        TPP_CHECK_EQ_I64(out.scroll_phase, TPP_PHASE_MAY_BEGIN);
+    }
+
+    tpp_contact_t cs_b[2] = {
+        tpp_make_contact(20, TPP_CONTACT_TOUCHING, 60.0, 8.7, 0.5),
+        tpp_make_contact(21, TPP_CONTACT_TOUCHING, 78.0, 8.7, 0.5),
+    };
+    tpp_model_output_t out_b = feed(&m, t + 16ULL * dt, t + 16ULL * dt, cs_b, 2);
+    TPP_CHECK_EQ_I64(out_b.scroll_phase, TPP_PHASE_BEGAN);
+    TPP_CHECK(out_b.scroll_dy_pt == 0.0);
+
+    for (int k = 17; k < 23; k++) {
+        double y = 8.7 + (k - 16) * 2.0;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(20, TPP_CONTACT_TOUCHING, 60.0, y, 0.5),
+            tpp_make_contact(21, TPP_CONTACT_TOUCHING, 78.0, y, 0.5),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK_EQ_I64(out.scroll_phase, TPP_PHASE_CHANGED);
+    }
+
+    uint64_t t_lift = t + 23ULL * dt;
+    tpp_model_output_t out_lift = feed(&m, t_lift, t_lift, NULL, 0);
+    TPP_CHECK_EQ_I64(out_lift.scroll_phase, TPP_PHASE_ENDED);
+    TPP_CHECK(out_lift.in_momentum && out_lift.momentum_speed_pt_s > 1000.0);
+
+    tpp_model_output_t out_m1 = step_mom(&m, t_lift + 8333333ULL);
+    TPP_CHECK_EQ_I64(out_m1.momentum_phase, TPP_PHASE_BEGAN);
+    TPP_CHECK(out_m1.in_momentum);
+
+    tpp_model_output_t out_m2 = step_mom(&m, t_lift + 16666666ULL);
+    TPP_CHECK_EQ_I64(out_m2.momentum_phase, TPP_PHASE_CHANGED);
+    TPP_CHECK(out_m2.in_momentum);
+
+    tpp_contact_t c_bounce = tpp_make_contact(25, TPP_CONTACT_MAKE_TOUCH, 70.0, 50.0, 0.5);
+    tpp_model_output_t out_bounce = feed(&m, t_lift + 24000000ULL, t_lift + 24000000ULL, &c_bounce, 1);
+    TPP_CHECK(out_bounce.in_momentum);
+
+    tpp_contact_t c_cancel = tpp_make_contact(26, TPP_CONTACT_MAKE_TOUCH, 70.0, 50.0, 0.5);
+    tpp_model_output_t out_cancel = feed(&m, t_lift + 80000000ULL, t_lift + 80000000ULL, &c_cancel, 1);
+    TPP_CHECK(!out_cancel.in_momentum);
+    TPP_CHECK_EQ_I64(out_cancel.momentum_phase, TPP_PHASE_CANCELLED);
+
+    feed(&m, t_lift + 100000000ULL, t_lift + 100000000ULL, NULL, 0);
+    uint64_t t3 = t_lift + 200000000ULL;
+    for (int k = 0; k < 10; k++) {
+        double y = 30.0 + k * 1.2;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(30, st, 60.0, y, 0.5),
+            tpp_make_contact(31, st, 78.0, y, 0.5),
+        };
+        feed(&m, t3 + (uint64_t)k * dt, t3 + (uint64_t)k * dt, cs, 2);
+    }
+    uint64_t t_l2 = t3 + 10ULL * dt;
+    feed(&m, t_l2, t_l2, NULL, 0);
+
+    bool saw_ended = false;
+    for (int step = 1; step < 200; step++) {
+        tpp_model_output_t out = step_mom(&m, t_l2 + (uint64_t)step * 8333333ULL);
+        if (out.momentum_phase == TPP_PHASE_ENDED) {
+            saw_ended = true;
+            TPP_CHECK(!out.in_momentum);
+            break;
+        }
+    }
+    TPP_CHECK(saw_ended);
+}
+
+static void test_three_finger_gesture_and_span_guard(void) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t = 5000000000ULL;
+
+    double moved = 0.0;
+    for (int k = 0; k < 10; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 8.0, 20.0, 0.8),
+            tpp_make_contact(2, st, 103.0 + k * 1.2, 50.0, 0.7),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK(out.scroll_dy_pt == 0.0);
+        moved += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(moved > 15.0);
+
+    feed(&m, t + 12ULL * dt, t + 12ULL * dt, NULL, 0);
+    uint64_t t2 = t + 20ULL * dt;
+    tpp_contact_t g0[3] = {
+        tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6),
+        tpp_make_contact(4, TPP_CONTACT_MAKE_TOUCH, 68.0, 40.0, 0.6),
+        tpp_make_contact(5, TPP_CONTACT_MAKE_TOUCH, 86.0, 40.0, 0.6),
+    };
+    feed(&m, t2, t2, g0, 3);
+
+    tpp_contact_t g1[3] = {
+        tpp_make_contact(3, TPP_CONTACT_TOUCHING, 52.0, 43.0, 0.6),
+        tpp_make_contact(4, TPP_CONTACT_TOUCHING, 70.0, 43.0, 0.6),
+        tpp_make_contact(5, TPP_CONTACT_TOUCHING, 88.0, 43.0, 0.6),
+    };
+    tpp_model_output_t out_g = feed(&m, t2 + dt, t2 + dt, g1, 3);
+    TPP_CHECK_EQ_I64(out_g.gesture_fingers, 3);
+    TPP_CHECK_NEAR(out_g.gesture_dx_mm, 2.0, 1e-6);
+    TPP_CHECK_NEAR(out_g.gesture_dy_mm, -3.0, 1e-6);
+    TPP_CHECK(out_g.ptr_dx_pt == 0.0 && out_g.scroll_dy_pt == 0.0);
+}
+
+typedef struct {
+    double first_act;
+    double launch_v;
+} reversal_result_t;
+
+static reversal_result_t run_reversal_pair(int second_dir, uint64_t pause_after_cancel_ms) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t = 1000000000ULL;
+
+    for (int k = 0; k < 10; k++) {
+        double y = 30.0 + k * 2.0;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 60.0, y, 0.6),
+            tpp_make_contact(2, st, 78.0, y, 0.6),
+        };
+        feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+    }
+
+    uint64_t t_lift1 = t + 10ULL * dt;
+    tpp_model_output_t out_l1 = feed(&m, t_lift1, t_lift1, NULL, 0);
+    TPP_CHECK(out_l1.in_momentum && out_l1.momentum_speed_pt_s > 1000.0);
+    step_mom(&m, t_lift1 + 25000000ULL);
+
+    uint64_t t2 = t_lift1 + 60000000ULL;
+    if (pause_after_cancel_ms > 0) {
+        tpp_contact_t cs_c[2] = {
+            tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 60.0, 50.0, 0.6),
+            tpp_make_contact(4, TPP_CONTACT_MAKE_TOUCH, 78.0, 50.0, 0.6),
+        };
+        feed(&m, t2, t2, cs_c, 2);
+        feed(&m, t2 + dt, t2 + dt, NULL, 0);
+        t2 += pause_after_cancel_ms * 1000000ULL;
+    }
+
+    double first_act = 0.0;
+    for (int k = 0; k < 8; k++) {
+        double y = 50.0 + (double)second_dir * k * 2.0;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(5, st, 60.0, y, 0.6),
+            tpp_make_contact(6, st, 78.0, y, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t2 + (uint64_t)k * dt, t2 + (uint64_t)k * dt, cs, 2);
+        if (first_act == 0.0 && out.scroll_dy_pt != 0.0) {
+            first_act = fabs(out.scroll_dy_pt);
+        }
+    }
+    uint64_t t_lift2 = t2 + 8ULL * dt;
+    tpp_model_output_t out_l2 = feed(&m, t_lift2, t_lift2, NULL, 0);
+
+    reversal_result_t r = { first_act, out_l2.momentum_speed_pt_s };
+    return r;
+}
+
+static void test_scroll_reversal_damping(void) {
+    reversal_result_t same = run_reversal_pair(+1, 0);
+    reversal_result_t opp = run_reversal_pair(-1, 0);
+    reversal_result_t expired = run_reversal_pair(-1, 600);
+
+    TPP_CHECK(opp.first_act < same.first_act);
+    TPP_CHECK_NEAR(opp.launch_v / same.launch_v, 0.93, 0.005);
+    TPP_CHECK_NEAR(expired.launch_v / same.launch_v, 1.0, 0.005);
+    TPP_CHECK_NEAR(expired.first_act, same.first_act, 1e-9);
+}
+
+typedef struct {
+    double dur_s;
+    double speed_mm_s;
+} drag_segment_t;
+
+static double run_drag_profile(double sensor_hz, const drag_segment_t *segs, int n_segs) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    uint64_t dt_ns = (uint64_t)llround(1e9 / sensor_hz);
+    double dt_s = 1.0 / sensor_hz;
+    uint64_t t = 1000000000ULL;
+    double y = 15.0;
+    uint64_t k = 0;
+
+    tpp_contact_t c0[2] = {
+        tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, y, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 78.0, y, 0.6),
+    };
+    feed(&m, t, t, c0, 2);
+
+    for (int s = 0; s < n_segs; s++) {
+        int n_steps = (int)llround(segs[s].dur_s * sensor_hz);
+        if (n_steps < 1) n_steps = 1;
+        for (int i = 0; i < n_steps; i++) {
+            k++;
+            y += segs[s].speed_mm_s * dt_s;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, TPP_CONTACT_TOUCHING, 60.0, y, 0.6),
+                tpp_make_contact(2, TPP_CONTACT_TOUCHING, 78.0, y, 0.6),
+            };
+            feed(&m, t + k * dt_ns, t + k * dt_ns, cs, 2);
+        }
+    }
+
+    uint64_t t_lift = t + (k + 1) * dt_ns;
+    tpp_model_output_t out_l = feed(&m, t_lift, t_lift, NULL, 0);
+    return out_l.momentum_speed_pt_s;
+}
+
+static void test_sustained_drag_launch_blend(void) {
+    const drag_segment_t quick[1] = { { 0.100, 160.0 } };
+    const drag_segment_t steady[1] = { { 0.450, 160.0 } };
+    const drag_segment_t surge[2] = { { 0.400, 25.0 }, { 0.050, 160.0 } };
+    const drag_segment_t rest[2] = { { 0.450, 0.0 }, { 0.050, 160.0 } };
+
+    double quick_v = run_drag_profile(120.0, quick, 1);
+    double steady_v = run_drag_profile(120.0, steady, 1);
+    TPP_CHECK(quick_v > 1000.0);
+    TPP_CHECK_NEAR(steady_v / quick_v, 1.0, 0.01);
+
+    double surge_v_120 = run_drag_profile(120.0, surge, 2);
+    double rest_v_120 = run_drag_profile(120.0, rest, 2);
+    TPP_CHECK((surge_v_120 / quick_v) > 0.45 && (surge_v_120 / quick_v) < 0.80);
+    TPP_CHECK((rest_v_120 / quick_v) > 0.35 && (rest_v_120 / quick_v) < 0.75);
+
+    const double rates[2] = { 60.0, 240.0 };
+    for (int i = 0; i < 2; i++) {
+        double steady_hz = run_drag_profile(rates[i], steady, 1);
+        double surge_hz = run_drag_profile(rates[i], surge, 2);
+        double rest_hz = run_drag_profile(rates[i], rest, 2);
+        TPP_CHECK_NEAR(steady_hz / steady_v, 1.0, 0.005);
+        TPP_CHECK_NEAR(surge_hz / surge_v_120, 1.0, 0.01);
+        TPP_CHECK_NEAR(rest_hz / rest_v_120, 1.0, 0.01);
+    }
+}
+
+static tpp_model_output_t run_breaktouch_exit(const tpp_contact_t *exit_cs, int n_exit) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    const uint64_t dt = 8000000ULL;
+    const uint64_t ts = 2000000000ULL;
+
+    for (int k = 0; k < 10; k++) {
+        double yk = 30.0 + k * 1.5;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(10, st, 60.0, yk, 0.6),
+            tpp_make_contact(11, st, 78.0, yk, 0.6),
+        };
+        feed(&m, ts + (uint64_t)k * dt, ts + (uint64_t)k * dt, cs, 2);
+    }
+    return feed(&m, ts + 10ULL * dt, ts + 10ULL * dt, exit_cs, n_exit);
+}
+
+static void test_scroll_deadband_and_breaktouch(void) {
+    const uint64_t dt = 8000000ULL;
+
+    tpp_model_t m;
+    init_model_macos(&m);
+    const uint64_t t = 1000000000ULL;
+    double y = 30.0;
+
+    for (int k = 0; k < 10; k++) {
+        y = 30.0 + k * 0.8;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 60.0, y, 0.6),
+            tpp_make_contact(2, st, 78.0, y, 0.6),
+        };
+        feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+    }
+
+    for (int j = 1; j < 4; j++) {
+        double y_rev = y - j * 0.10;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, TPP_CONTACT_TOUCHING, 60.0, y_rev, 0.6),
+            tpp_make_contact(2, TPP_CONTACT_TOUCHING, 78.0, y_rev, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)(9 + j) * dt, t + (uint64_t)(9 + j) * dt, cs, 2);
+        TPP_CHECK(out.scroll_dy_pt == 0.0);
+    }
+
+    double rev_out = 0.0;
+    for (int j = 4; j < 9; j++) {
+        double y_rev = y - j * 0.15;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, TPP_CONTACT_TOUCHING, 60.0, y_rev, 0.6),
+            tpp_make_contact(2, TPP_CONTACT_TOUCHING, 78.0, y_rev, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)(9 + j) * dt, t + (uint64_t)(9 + j) * dt, cs, 2);
+        rev_out += out.scroll_dy_pt;
+    }
+    TPP_CHECK(rev_out > 2.0);
+
+    tpp_contact_t s5_ok[2] = {
+        tpp_make_contact(10, TPP_CONTACT_TOUCHING, 60.0, 45.0, 0.25),
+        tpp_make_contact(11, TPP_CONTACT_BREAK_TOUCH, 78.0, 45.0, 0.14),
+    };
+    tpp_contact_t s5_tiny[2] = {
+        tpp_make_contact(10, TPP_CONTACT_TOUCHING, 60.0, 45.0, 0.25),
+        tpp_make_contact(11, TPP_CONTACT_BREAK_TOUCH, 78.0, 45.0, 0.08),
+    };
+    tpp_contact_t s5_nosize[2] = {
+        tpp_make_contact(10, TPP_CONTACT_TOUCHING, 60.0, 45.0, 0.0),
+        tpp_make_contact(11, TPP_CONTACT_BREAK_TOUCH, 78.0, 45.0, 0.0),
+    };
+
+    tpp_model_output_t out_empty = run_breaktouch_exit(NULL, 0);
+    tpp_model_output_t out_s5_ok = run_breaktouch_exit(s5_ok, 2);
+    tpp_model_output_t out_s5_tiny = run_breaktouch_exit(s5_tiny, 2);
+    tpp_model_output_t out_s5_nosize = run_breaktouch_exit(s5_nosize, 2);
+
+    TPP_CHECK_EQ_I64(out_s5_ok.scroll_phase, TPP_PHASE_ENDED);
+    TPP_CHECK(fabs(out_s5_ok.scroll_dy_pt) >= 5.0);
+    TPP_CHECK(out_s5_tiny.scroll_dy_pt == 0.0);
+    TPP_CHECK(out_s5_nosize.scroll_dy_pt == 0.0);
+    TPP_CHECK_NEAR(out_s5_ok.momentum_speed_pt_s, out_empty.momentum_speed_pt_s, 1e-6);
+}
+
+static void test_review_bug_regressions(void) {
+    const uint64_t dt = 8000000ULL;
+    tpp_model_t m;
+
+    /* 1. Releasing click while click-locked keeps anchor so cursor does not jump. */
+    init_model_macos(&m);
+    uint64_t t = 1000000000ULL;
+    tpp_contact_t c = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 70.0, 50.0, 0.6);
+    feed(&m, t, t, &c, 1);
+    tpp_model_notify_click(&m, t + dt, true);
+    c = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 71.8, 50.0, 0.6);
+    feed(&m, t + 2ULL * dt, t + 2ULL * dt, &c, 1);
+    tpp_model_notify_click(&m, t + 3ULL * dt, false);
+    tpp_model_output_t out_up = feed(&m, t + 4ULL * dt, t + 4ULL * dt, &c, 1);
+    TPP_CHECK(out_up.ptr_dx_pt == 0.0 && out_up.ptr_dy_pt == 0.0);
+
+    /* 2. Sub-millisecond bursts accumulate to >= 1 ms instead of stalling pointer. */
+    init_model_macos(&m);
+    t = 2000000000ULL;
+    double moved = 0.0;
+    for (int k = 0; k < 120; k++) {
+        uint64_t tk = t + (uint64_t)k * 400000ULL;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        c = tpp_make_contact(1, st, 40.0 + k * 0.1, 50.0, 0.6);
+        tpp_model_output_t out = feed(&m, tk, tk, &c, 1);
+        moved += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(moved > 20.0);
+
+    /* 3. Stationary pause (> 80 ms) before lift suppresses momentum launch. */
+    init_model_macos(&m);
+    t = 3000000000ULL;
+    for (int k = 0; k < 10; k++) {
+        double y = 30.0 + k * 1.5;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 60.0, y, 0.6),
+            tpp_make_contact(2, st, 78.0, y, 0.6),
+        };
+        feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+    }
+    uint64_t t_pause_lift = t + 9ULL * dt + 200000000ULL;
+    tpp_model_output_t out_pl = feed(&m, t_pause_lift, t_pause_lift, NULL, 0);
+    TPP_CHECK(!out_pl.in_momentum);
+
+    /* 4. Lifting during scroll holdoff emits TPP_PHASE_CANCELLED. */
+    init_model_macos(&m);
+    t = 4000000000ULL;
+    tpp_contact_t cs_mb[2] = {
+        tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 78.0, 40.0, 0.6),
+    };
+    tpp_model_output_t out_mb = feed(&m, t, t, cs_mb, 2);
+    TPP_CHECK_EQ_I64(out_mb.scroll_phase, TPP_PHASE_MAY_BEGIN);
+    tpp_model_output_t out_hc = feed(&m, t + dt, t + dt, NULL, 0);
+    TPP_CHECK_EQ_I64(out_hc.scroll_phase, TPP_PHASE_CANCELLED);
+
+    /* 5. Hover contacts cannot crowd out an active touch past TPP_MAX_CONTACTS. */
+    init_model_macos(&m);
+    t = 5000000000ULL;
+    moved = 0.0;
+    for (int k = 0; k < 10; k++) {
+        tpp_contact_t cs[11];
+        for (int h = 0; h < 10; h++) {
+            cs[h] = tpp_make_contact(100 + h, TPP_CONTACT_HOVER, 5.0, 10.0 + h * 5.0, 0.5);
+        }
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        cs[10] = tpp_make_contact(200, st, 110.0 + k * 1.5, 60.0, 0.6);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 11);
+        moved += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(moved > 20.0);
+
+    /* 6. Palm-locked contact does not pair-exempt an edge finger or freeze pointer on hover. */
+    init_model_macos(&m);
+    t = 6000000000ULL;
+    c = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 20.0, 50.0, 2.2);
+    feed(&m, t, t, &c, 1);
+    for (int k = 1; k < 8; k++) {
+        tpp_contact_state_t st = (k == 1) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, TPP_CONTACT_TOUCHING, 20.0, 50.0, 0.8),
+            tpp_make_contact(2, st, 5.0, 50.0 + k * 2.0, 0.7),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK(out.ptr_dx_pt == 0.0 && out.ptr_dy_pt == 0.0);
+    }
+    moved = 0.0;
+    for (int k = 8; k < 18; k++) {
+        tpp_contact_state_t st = (k == 8) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, TPP_CONTACT_HOVER, 50.0, 50.0, 0.8),
+            tpp_make_contact(3, st, 70.0 + (k - 8) * 1.5, 50.0, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        moved += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(moved > 15.0);
+
+    /* 7. Scroll lockout persists across a brief hover bounce. */
+    init_model_macos(&m);
+    t = 7000000000ULL;
+    for (int k = 0; k < 8; k++) {
+        double y = 30.0 + k * 1.0;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(10, st, 60.0, y, 0.6),
+            tpp_make_contact(11, st, 78.0, y, 0.6),
+        };
+        feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+    }
+    c = tpp_make_contact(10, TPP_CONTACT_HOVER, 60.0, 38.0, 0.6);
+    feed(&m, t + 8ULL * dt, t + 8ULL * dt, &c, 1);
+    for (int k = 9; k < 15; k++) {
+        c = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 60.0 + (k - 8) * 2.0, 38.0, 0.6);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK(out.ptr_dx_pt == 0.0);
+    }
+
+    /* 8. Swapping one scroll contact ID mid-scroll re-anchors without a jump. */
+    init_model_macos(&m);
+    t = 8000000000ULL;
+    for (int k = 0; k < 8; k++) {
+        double y = 30.0 + k * 0.8;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 60.0, y, 0.6),
+            tpp_make_contact(2, st, 78.0, y, 0.6),
+        };
+        feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+    }
+    tpp_contact_t cs_swap[2] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 60.0, 36.4, 0.6),
+        tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 78.0, 66.4, 0.6),
+    };
+    tpp_model_output_t out_swap = feed(&m, t + 8ULL * dt, t + 8ULL * dt, cs_swap, 2);
+    TPP_CHECK(out_swap.scroll_dy_pt == 0.0 && out_swap.scroll_dx_pt == 0.0);
+
+    /* 9. Cancelling momentum before BEGAN emits TPP_PHASE_NONE. */
+    init_model_macos(&m);
+    t = 9000000000ULL;
+    for (int k = 0; k < 10; k++) {
+        double y = 30.0 + k * 2.0;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 60.0, y, 0.6),
+            tpp_make_contact(2, st, 78.0, y, 0.6),
+        };
+        feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+    }
+    tpp_model_output_t out_launch = feed(&m, t + 10ULL * dt, t + 10ULL * dt, NULL, 0);
+    TPP_CHECK(out_launch.in_momentum);
+    tpp_contact_t cs_ec[2] = {
+        tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.6),
+        tpp_make_contact(4, TPP_CONTACT_MAKE_TOUCH, 78.0, 40.0, 0.6),
+    };
+    tpp_model_output_t out_ec = feed(&m, t + 11ULL * dt, t + 11ULL * dt, cs_ec, 2);
+    TPP_CHECK(!out_ec.in_momentum);
+    TPP_CHECK_EQ_I64(out_ec.momentum_phase, TPP_PHASE_NONE);
+
+    /* 10. NaN / Inf contact coordinates and sizes are sanitized without poisoning outputs. */
+    init_model_macos(&m);
+    t = 10000000000ULL;
+    moved = 0.0;
+    for (int k = 0; k < 10; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(99, TPP_CONTACT_TOUCHING, NAN, INFINITY, NAN),
+            tpp_make_contact(1, st, 70.0 + k * 1.5, 50.0, NAN),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK(isfinite(out.ptr_dx_pt) && isfinite(out.ptr_dy_pt));
+        moved += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(moved > 15.0);
+
+    /* 11. Explicit tpp_model_cancel_momentum stops coasting and emits CANCELLED. */
+    init_model_macos(&m);
+    t = 11000000000ULL;
+    TPP_CHECK(!tpp_model_in_momentum(&m));
+    for (int k = 0; k < 10; k++) {
+        double y = 30.0 + k * 2.0;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 60.0, y, 0.6),
+            tpp_make_contact(2, st, 78.0, y, 0.6),
+        };
+        feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+    }
+    uint64_t t_lift = t + 10ULL * dt;
+    feed(&m, t_lift, t_lift, NULL, 0);
+    TPP_CHECK(tpp_model_in_momentum(&m));
+    tpp_model_output_t out_m = step_mom(&m, t_lift + 8333333ULL);
+    TPP_CHECK_EQ_I64(out_m.momentum_phase, TPP_PHASE_BEGAN);
+    tpp_model_output_t out_c;
+    tpp_model_cancel_momentum(&m, &out_c);
+    TPP_CHECK(!tpp_model_in_momentum(&m));
+    TPP_CHECK_EQ_I64(out_c.momentum_phase, TPP_PHASE_CANCELLED);
+    tpp_model_output_t out_after = step_mom(&m, t_lift + 16666666ULL);
+    TPP_CHECK(!out_after.in_momentum && out_after.scroll_dy_pt == 0.0);
+}
+
+/* ============================================================================
+ * Part 2: Synthetic multi-rate invariance checks
+ * ============================================================================ */
+
+typedef struct {
+    double active_scroll;
+    double launch_v;
+    double mom_scroll;
+} synth_flick_result_t;
+
+static synth_flick_result_t synth_flick(double sensor_hz, double display_hz, bool vrr) {
+    uint64_t rng = 7ULL;
+    tpp_model_t m;
+    init_model_macos(&m);
+
+    const double dur_s = 0.120;
+    const double v_mm_s = 180.0;
+    uint64_t dt_ns = (uint64_t)llround(1e9 / sensor_hz);
+    uint64_t t = 1000000000ULL;
+    int n_steps = (int)llround(dur_s * sensor_hz);
+    double act = 0.0;
+
+    for (int k = 0; k <= n_steps; k++) {
+        double y = 20.0 + v_mm_s * ((double)k / sensor_hz);
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 60.0, y, 0.6),
+            tpp_make_contact(2, st, 78.0, y, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt_ns, t + (uint64_t)k * dt_ns, cs, 2);
+        act += fabs(out.scroll_dy_pt);
+    }
+
+    uint64_t t_lift = t + (uint64_t)(n_steps + 1) * dt_ns;
+    tpp_model_output_t out_l = feed(&m, t_lift, t_lift, NULL, 0);
+
+    double mom = 0.0;
+    uint64_t now_ns = t_lift;
+    for (int step = 0; step < 1000; step++) {
+        uint64_t dt_d = vrr
+            ? (uint64_t)(1e9 / rng_uniform(&rng, 48.0, 144.0))
+            : (uint64_t)llround(1e9 / display_hz);
+        now_ns += dt_d;
+        tpp_model_output_t out = step_mom(&m, now_ns);
+        mom += fabs(out.scroll_dy_pt);
+        if (!out.in_momentum) break;
+    }
+
+    synth_flick_result_t r = { act, out_l.momentum_speed_pt_s, mom };
+    return r;
+}
+
+static double synth_pointer(double sensor_hz) {
+    tpp_model_t m;
+    init_model_macos(&m);
+
+    const double dur_s = 0.200;
+    const double v_mm_s = 120.0;
+    uint64_t dt_ns = (uint64_t)llround(1e9 / sensor_hz);
+    uint64_t t = 1000000000ULL;
+    int n_steps = (int)llround(dur_s * sensor_hz);
+    double tot = 0.0;
+
+    for (int k = 0; k <= n_steps; k++) {
+        double x = 40.0 + v_mm_s * ((double)k / sensor_hz);
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(1, st, x, 50.0, 0.6);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt_ns, t + (uint64_t)k * dt_ns, &c, 1);
+        tot += fabs(out.ptr_dx_pt);
+    }
+    return tot;
+}
+
+static void test_synthetic_rate_invariance(void) {
+    synth_flick_result_t base = synth_flick(125.0, 120.0, false);
+    double bp = synth_pointer(125.0);
+
+    const double sensor_rates[6] = { 40.0, 60.0, 90.0, 125.0, 144.0, 240.0 };
+    for (int i = 0; i < 6; i++) {
+        synth_flick_result_t r = synth_flick(sensor_rates[i], 120.0, false);
+        double p = synth_pointer(sensor_rates[i]);
+        TPP_CHECK_NEAR(r.launch_v / base.launch_v, 1.0, 0.005);
+        TPP_CHECK_NEAR(r.mom_scroll / base.mom_scroll, 1.0, 0.005);
+        TPP_CHECK_NEAR(p / bp, 1.0, 0.055);
+    }
+
+    const struct {
+        double hz;
+        bool vrr;
+    } display_modes[6] = {
+        { 60.0, false },
+        { 90.0, false },
+        { 120.0, false },
+        { 144.0, false },
+        { 240.0, false },
+        { 120.0, true },
+    };
+    for (int i = 0; i < 6; i++) {
+        synth_flick_result_t r = synth_flick(125.0, display_modes[i].hz, display_modes[i].vrr);
+        double drift_pct = fabs(r.mom_scroll / base.mom_scroll - 1.0) * 100.0;
+        TPP_CHECK(drift_pct < 0.5);
+    }
+}
+
+int main(void) {
+    TPP_RUN_TEST(test_contact_palm_and_inward_escape);
+    TPP_RUN_TEST(test_scroll_lockout_and_reentry);
+    TPP_RUN_TEST(test_pointer_bloom_and_click_lock);
+    TPP_RUN_TEST(test_bezel_quarantine_and_momentum_lifecycle);
+    TPP_RUN_TEST(test_three_finger_gesture_and_span_guard);
+    TPP_RUN_TEST(test_scroll_reversal_damping);
+    TPP_RUN_TEST(test_sustained_drag_launch_blend);
+    TPP_RUN_TEST(test_scroll_deadband_and_breaktouch);
+    TPP_RUN_TEST(test_review_bug_regressions);
+    TPP_RUN_TEST(test_synthetic_rate_invariance);
+    return tpp_test_finish();
+}

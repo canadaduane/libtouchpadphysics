@@ -177,7 +177,7 @@ static tpp_vec2_t emit_scroll_delta(bool quantize_integers, tpp_vec2_t *rem, tpp
  * Defaults and initialization
  * ============================================================================ */
 
-void tpp_model_params_default_macos(tpp_params_t *p) {
+static void tpp_model_params_default_macos(tpp_params_t *p) {
     if (!p) return;
     memset(p, 0, sizeof(*p));
 
@@ -275,6 +275,10 @@ void tpp_params_default(tpp_params_t *params) {
 
 size_t tpp_model_sizeof(void) {
     return sizeof(tpp_model_t);
+}
+
+size_t tpp_model_output_sizeof(void) {
+    return sizeof(tpp_model_output_t);
 }
 
 void tpp_model_init(tpp_model_t *m, const tpp_params_t *p) {
@@ -1055,14 +1059,6 @@ void tpp_model_notify_click(tpp_model_t *m, uint64_t t_ns, bool is_down) {
             m->ptr.anchor_mm = m->ptr.prev_pos_mm;
         }
     }
-}
-
-void tpp_model_feed_frame(tpp_model_t *m,
-                          uint64_t t_ns,
-                          const tpp_contact_t *contacts,
-                          int n_contacts,
-                          tpp_model_output_t *out) {
-    tpp_model_feed_frame_hw(m, t_ns, t_ns, contacts, n_contacts, out);
 }
 
 void tpp_model_feed_frame_hw(tpp_model_t *m,

@@ -1,0 +1,6 @@
+option(
+  'trace_replay',
+  type : 'boolean',
+  value : false,
+  description : 'Build libtpp_model_test.so for tools/replay_traces.py',
+)

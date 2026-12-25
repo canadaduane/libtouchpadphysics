@@ -11,10 +11,6 @@
 extern "C" {
 #endif
 
-#ifndef TPP_TEST_API
-#  define TPP_TEST_API
-#endif
-
 static inline bool tpp_contact_is_touching(int32_t state) {
     return state == TPP_CONTACT_MAKE_TOUCH || state == TPP_CONTACT_TOUCHING;
 }
@@ -156,27 +152,23 @@ typedef struct {
     tpp_momentum_fsm_t mom;
 } tpp_model_t;
 
-TPP_TEST_API void tpp_model_params_default_macos(tpp_params_t *p);
-TPP_TEST_API size_t tpp_model_sizeof(void);
-TPP_TEST_API void tpp_model_init(tpp_model_t *m, const tpp_params_t *p);
+/* FFI size helpers used by optional tools/replay_traces.py. */
+size_t tpp_model_sizeof(void);
+size_t tpp_model_output_sizeof(void);
 
-TPP_TEST_API void tpp_model_feed_frame(tpp_model_t *m,
-                                       uint64_t t_ns,
-                                       const tpp_contact_t *contacts,
-                                       int n_contacts,
-                                       tpp_model_output_t *out);
+void tpp_model_init(tpp_model_t *m, const tpp_params_t *p);
 
-TPP_TEST_API void tpp_model_feed_frame_hw(tpp_model_t *m,
-                                          uint64_t t_ns,
-                                          uint64_t hw_t_ns,
-                                          const tpp_contact_t *contacts,
-                                          int n_contacts,
-                                          tpp_model_output_t *out);
+void tpp_model_feed_frame_hw(tpp_model_t *m,
+                             uint64_t t_ns,
+                             uint64_t hw_t_ns,
+                             const tpp_contact_t *contacts,
+                             int n_contacts,
+                             tpp_model_output_t *out);
 
-TPP_TEST_API void tpp_model_notify_click(tpp_model_t *m, uint64_t t_ns, bool is_down);
-TPP_TEST_API void tpp_model_step_momentum(tpp_model_t *m, uint64_t now_ns, tpp_model_output_t *out);
-TPP_TEST_API void tpp_model_cancel_momentum(tpp_model_t *m, tpp_model_output_t *out);
-TPP_TEST_API bool tpp_model_in_momentum(const tpp_model_t *m);
+void tpp_model_notify_click(tpp_model_t *m, uint64_t t_ns, bool is_down);
+void tpp_model_step_momentum(tpp_model_t *m, uint64_t now_ns, tpp_model_output_t *out);
+void tpp_model_cancel_momentum(tpp_model_t *m, tpp_model_output_t *out);
+bool tpp_model_in_momentum(const tpp_model_t *m);
 
 #ifdef __cplusplus
 }
