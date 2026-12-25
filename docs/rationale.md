@@ -57,6 +57,14 @@ Live measurements across `vsync-watch`, Zed (GPUI), and Firefox (Gecko + GTK3) e
 
 Because global scaling in `CONTINUOUS` mode cannot simultaneously satisfy Zed (`1x`) and Firefox (`6x` to `10x`), and `WHEEL` mode breaks standstill micro-scrolls and 2D circular panning inside `libinput`, native compositor emission of `WL_POINTER_AXIS_SOURCE_FINGER` is the only path that works across the whole desktop without per-app workarounds.
 
+### Finding C: Live `cosmic-comp` KMS verification of `WL_POINTER_AXIS_SOURCE_FINGER`
+
+Integrating `libtouchpadphysics` into `cosmic-comp` on the same `PIXA3854` (`141.2 Hz`) + `60 Hz` `eDP-1` hardware confirmed all three predictions:
+
+* **VSync delivery (`vsync-watch`):** `92.9%` (`394/424`) single-event delivery on non-dropped `16.7 ms` frames (`0` discrete wheel events, `0` `4+ev` bursts), `293` simultaneous 2D panning frames with sub-pixel reversals down to `0.098 px`, and smooth per-VSync momentum decay (`8.4%` median relative delta matching `tau = 0.204 s` at `60 Hz`).
+* **Cross-app parity:** Firefox (with default `about:config`), Zed, and WezTerm all received `1:1` pixel scrolling and shared inertial coasting with no per-app multipliers.
+* **Mid-glide braking protocol gap:** Stopping high-speed OS momentum with two fingers and sending `wl_pointer::axis_stop` caused Firefox APZ to read `axis_stop` after high-velocity `SOURCE_FINGER` deltas as a fast lift-off and launch its own kinetic fling. Following `axis_stop` with a cancelled `zwp_pointer_gesture_hold_v1` (`begin` + `end(cancelled = true)`) restored instant two-finger braking in both Firefox and Zed, at the trade-off of emitting synthetic cancelled holds until Wayland adds an explicit `momentum_phase` event.
+
 ---
 
 ## 4. Why a strict C11 core with bundled Rust bindings?

@@ -37,9 +37,12 @@ libtouchpadphysics/
       touchpadphysics-sys/        # Compiles bundled C11 sources via cc crate (zero system deps)
       touchpadphysics/            # Safe, Smithay-free Rust API wrapping touchpadphysics-sys
   tests/
+    check_zero_syscalls.py        # Verifies libtouchpadphysics.so has zero OS syscalls and only tpp_* exports
     test_fsm_and_rates.py         # Self-contained FSM & 40-240 Hz / VRR invariance (+ optional --traces-dir)
-    test_engine.py                # VSync resampling, tap/clickfinger, modifier/focus cancel, axis_stop
+    test_engine.py                # VSync resampling, tap/tap-drag, DWT, modifier/focus cancel, axis_stop
     test_evdev_decoder.c          # Slot tracking, Y-flip, SYN_DROPPED resync, ABI layout asserts
+  meson.build                     # Primary build, pkg-config metadata, and test suite
+  Makefile                        # Minimal fallback bare-C build
   docs/
     foundation.md                 # Architecture, C11 contract, compositor integration guide
     rationale.md                  # Ecosystem tradeoffs, empirical uinput evidence, language choice
@@ -95,8 +98,9 @@ To deliver consistent inertia to clients without built-in kinetic scrolling whil
 1. While active fingers move, `scroll_phase` is `BEGAN`/`CHANGED` and `scroll_stop_x` / `scroll_stop_y` are `false`. The engine tracks which axes actually emitted non-zero scroll deltas during the gesture.
 2. When fingers lift fast enough to launch momentum, `scroll_phase` becomes `ENDED`, `momentum_phase` becomes `BEGAN`, and **`scroll_stop_x` / `scroll_stop_y` stay `false`**.
 3. On subsequent VSync ticks, `libtouchpadphysics` streams decaying `SOURCE_FINGER` deltas (`momentum_phase = CHANGED`) until speed falls below `momentum_stop_pt_s` or a cancel arrives (finger touchdown, modifier press, or focus change).
-4. On the final frame (`momentum_phase = ENDED` or `CANCELLED`, or active scroll ending with no momentum), **`scroll_stop_x` and/or `scroll_stop_y` become `true` only for the axes that actually scrolled**. Because velocity has decayed near zero by the time `wl_pointer::axis_stop` arrives, Firefox and GTK4 do not double-coast, and vertical-only scrolls never emit spurious horizontal stop events.
-5. `scroll_phase` and `momentum_phase` are exposed separately in `tpp_actions_t` so compositors can forward them directly if Wayland adopts an explicit `wl_pointer` momentum-phase extension in the future.
+4. On the final frame (`momentum_phase = ENDED` or `CANCELLED`, or active scroll ending with no momentum), **`scroll_stop_x` and/or `scroll_stop_y` become `true` only for the axes that actually scrolled**. A final frame can carry both a non-zero partial delta (`scroll_dx`/`scroll_dy`) and `scroll_stop_x`/`scroll_stop_y = true`; compositors must emit the delta first and then `wl_pointer::axis_stop`. Because velocity has decayed near zero by the time `axis_stop` arrives on a natural stop, Firefox and GTK4 do not double-coast, and vertical-only scrolls never emit spurious horizontal stop events.
+5. When momentum stops at high velocity (such as two-finger braking mid-glide, pressing `Ctrl`, changing focus, or lifting below `momentum_min_raw_mm_s`), sending `wl_pointer::axis_stop` alone causes clients with rolling velocity trackers (Firefox APZ and GTK4) to interpret the stop as a fast finger lift-off and launch their own kinetic fling. Following `axis_stop` with a cancelled `zwp_pointer_gesture_hold_v1` (`begin` + `end(cancelled = true)`) aborts that toolkit fling on unmodified Firefox and GTK4 today; see Section 6 for the trade-offs.
+6. `scroll_phase` and `momentum_phase` are exposed separately in `tpp_actions_t` so compositors can forward them directly if Wayland adopts an explicit `wl_pointer` momentum-phase extension in the future.
 
 ---
 
@@ -190,12 +194,15 @@ typedef struct {
 
 // Lifecycle and configuration
 void tpp_config_default(tpp_config_t *cfg);
+void tpp_params_default(tpp_params_t *params);
 
 // Returns NULL if dev is NULL or width_mm/height_mm <= 0.
 // Passing cfg == NULL applies tpp_config_default().
 tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg);
 void tpp_engine_destroy(tpp_engine_t *eng);
 void tpp_engine_set_config(tpp_engine_t *eng, const tpp_config_t *cfg);
+void tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out);
+void tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params);
 
 // Clears active contacts and momentum; call on VT switch, suspend, or SYN_DROPPED.
 void tpp_engine_reset(tpp_engine_t *eng);
@@ -243,8 +250,8 @@ bool tpp_need_vsync_tick(const tpp_engine_t *eng);
 ### Pure `evdev` decoder (`<touchpadphysics-evdev.h>` + `<touchpadphysics-evdev-linux.h>`)
 
 Compositors that do not already decode raw `ABS_MT_*` streams can use the companion decoder without pulling in `libevdev`:
-* `<touchpadphysics-evdev.h>` (`src/evdev_decoder.c`): pure, OS-independent state machine (`tpp_evdev_decoder_feed`, `tpp_evdev_decoder_sync_slot` for `SYN_DROPPED` recovery) that handles MT slot tracking, Y-axis inversion, hover-to-touch transitions, and `MT_TOOL_PALM` detection with zero syscalls.
-* `<touchpadphysics-evdev-linux.h>`: header-only `static inline int tpp_evdev_caps_from_fd(int fd, ...)` helper that reads `EVIOCGABS` / `EVIOCGBIT` / `EVIOCGPROP` from an fd the compositor opened via `logind`/`seatd`, keeping `libtouchpadphysics.so` strictly syscall-free.
+* `<touchpadphysics-evdev.h>` (`src/evdev_decoder.c`): pure, OS-independent state machine (`tpp_evdev_decoder_feed`, `tpp_evdev_decoder_sync_slot`, `tpp_evdev_decoder_set_current_slot`, `tpp_evdev_caps_to_device_info`) that handles MT slot tracking, Y-axis inversion, hover-to-touch transitions, and `MT_TOOL_PALM` detection with zero syscalls.
+* `<touchpadphysics-evdev-linux.h>`: header-only `static inline` helpers (`tpp_evdev_caps_from_fd`, `tpp_evdev_sync_from_fd`, `tpp_evdev_set_monotonic_clock`) that read `EVIOCGABS` / `EVIOCGBIT` / `EVIOCGPROP` / `EVIOCGMTSLOTS` and set `CLOCK_MONOTONIC` on an fd the compositor opened via `logind`/`seatd`, keeping `libtouchpadphysics.so` strictly syscall-free.
 
 ---
 
@@ -254,11 +261,11 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
 
 ### Four-step recipe
 
-1. **Claim touchpads without replacing `libinput`.** When `libinput` (or `udev`) discovers a touchpad, mute only that device inside `libinput` (`SendEventsMode::DISABLED`) and open `/dev/input/<sysname>` read-only via the compositor's existing `logind`/`seatd` session. Mice, keyboards, trackpoints, and tablets remain on `libinput`. Toggling the engine off in settings closes the `evdev` fd and re-enables `libinput` live.
+1. **Claim touchpads without replacing `libinput`.** When `libinput` (or `udev`) discovers a touchpad, mute that device inside `libinput` (`SendEventsMode::DISABLED`) **before** calling `logind`/`seatd` `open()` on `/dev/input/<sysname>`. `systemd-logind`'s `TakeDevice(major, minor)` allows only one active handle per session, so `libinput` must close its fd via `close_restricted()` before the compositor opens the same devnode; if opening or probing fails, re-enable `SendEventsMode::ENABLED` to fall back to `libinput`. Mice, keyboards, trackpoints, and tablets remain on `libinput`.
 2. **Feed raw `evdev` frames on the main input loop.** On `SYN_REPORT`, decode `ABS_MT_*` slots into `tpp_contact_t[]` and call `tpp_push_contacts()` (before `tpp_push_button()` when both arrive in the same `SYN_REPORT`). If `need_vsync_tick` turns `true`, schedule a frame tick on the output currently holding the pointer cursor. Physical `BTN_LEFT`/`BTN_RIGHT`/`BTN_MIDDLE` events dispatch immediately via `tpp_push_button()`.
-3. **Wire two context hooks.**
-   * Keyboard handler: call `tpp_notify_keyboard()` with modifier state (`Ctrl`/`Alt`/`Super`). If `out.scroll_stop_x` or `out.scroll_stop_y` is `true`, dispatch the per-axis stop event immediately so momentum never enters `Ctrl+scroll` zoom.
-   * Pointer focus change / surface unmap: call `tpp_notify_focus_changed()` and emit `axis_stop` to the previous focused surface on any axis flagged `true`.
+3. **Wire two context hooks (and avoid re-entrant lock dispatch).**
+   * Keyboard handler: call `tpp_notify_keyboard()` with modifier state (`Ctrl`/`Alt`/`Super`). If `out.scroll_stop_x` or `out.scroll_stop_y` is `true`, schedule the per-axis stop event so momentum never enters `Ctrl+scroll` zoom.
+   * Pointer/keyboard focus change or surface unmap: call `tpp_notify_focus_changed()` synchronously to cancel C engine momentum, then defer Wayland `axis_stop` dispatch to the next event-loop turn (for example an idle callback) so the hook never re-enters compositor pointer dispatch while seat or keyboard locks are held.
 4. **Tick once per VBlank right before sending Wayland frame callbacks.** On the output containing the pointer, call `tpp_tick_vsync(target_present_ns, now_ns)` and dispatch `out` immediately before sending `wl_surface::frame` callbacks to clients. Clients receive one resampled `wl_pointer::frame` in the same socket flush as their frame callback, eliminating compositor boundary races across 60 Hz, 144 Hz, and VRR. Add a fallback timer at the output's refresh period in case DPMS or mirroring suppresses frame callbacks.
 
 ### Concrete walkthrough: `cosmic-comp` (Smithay)
@@ -268,35 +275,31 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
 1. **Device claim (`src/backend/kms/mod.rs` inside `init_libinput`):**
    ```rust
    if let InputEvent::DeviceAdded { device } = &mut event {
-       if device.config_tap_finger_count() > 0 && state.common.config.use_touchpad_physics() {
-           let _ = device.config_send_events_set_mode(SendEventsMode::DISABLED);
-           let devnode = Path::new("/dev/input").join(device.sysname());
-           state.attach_tpp_device(&devnode, &device); // opens via LibSeatSession::open()
-           return; // do not register the muted libinput device on the seat
+       if state.attach_tpp_device(device) {
+           return; // claimed under COSMIC_TOUCHPAD_ENGINE=tpp; muted libinput handle stays off the seat
        }
    }
    ```
-   Guard `src/config/input_config.rs::update_device()` so reloading COSMIC Settings updates `tpp_engine_set_config()` instead of unmuting the `libinput` handle. Cleanly detach the `calloop` source and close the fd on `InputEvent::DeviceRemoved`, and on `pause_session()` / `resume_session()` call `tpp_engine_reset()` and reopen the `evdev` fd alongside `libinput.resume()`.
+   Guard `src/config/mod.rs::update_input()` so reloading COSMIC Settings updates `Engine::set_config()` instead of unmuting the `libinput` handle. Mute via `SendEventsMode::DISABLED` before calling `LibSeatSession::open()`, close the fd via `LibSeatSession::close()` on `InputEvent::DeviceRemoved` or `pause_session()`, and remove any prior `calloop` token for that `sysname` if `libinput.resume()` re-emits `DeviceAdded` on VT switch.
 
 2. **VSync tick right before `send_frames` (`src/backend/kms/surface/mod.rs`):**
-   `cosmic-comp` renders on per-output threads and sends `SurfaceCommand::SendFrames` back to the main `calloop` thread right before flushing `wl_surface::frame` callbacks. Extending `SendFrames` to include `present_time: Time<Monotonic>` from `surface_thread`'s `self.timings` gives the main thread the real presentation timestamp:
+   `cosmic-comp` renders on per-output threads and sends `SurfaceCommand::SendFrames` back to the main `calloop` thread right before flushing `wl_surface::frame` callbacks. Extending `SendFrames` to include `present_time: Time<Monotonic>` from `surface_thread`'s `self.timings` gives the main thread the real presentation timestamp. Because `SurfaceThreadState` intentionally sends `SendFrames` twice per refresh with the same `sequence` (after `redraw()` submission and again on `on_vblank()`), `tick_touchpad_physics_for_output()` deduplicates by `sequence` just like `Common::send_frames()`:
    ```rust
    Event::Msg(SurfaceCommand::SendFrames { sequence, present_time }) => {
        if output_clone.mirroring().is_some() {
            return;
        }
-       if state.active_pointer_output().as_ref() == Some(&output_clone) {
-           state.tick_touchpad_physics(&output_clone, present_time); // emits InputEvent<TppBackend> if need_vsync_tick
-       }
+       state.tick_touchpad_physics_for_output(&output_clone, sequence, present_time);
        state.common.send_frames(&output_clone, Some(sequence));
    }
    ```
 
-3. **Dispatch via `InputEvent<TppBackend>` (`src/backend/kms/touchpad_physics.rs` and `src/input/mod.rs`):**
-   Implementing Smithay's `InputBackend` for `TppBackend` directly inside `cosmic-comp` keeps `touchpadphysics` decoupled from pinned Smithay revisions while letting `cosmic-comp`'s existing `PointerMotion`, `PointerButton`, `PointerAxis`, and `GestureSwipe*` handlers run unchanged:
+3. **Dispatch via `InputEvent<TppBackend>` (`src/backend/kms/touchpad_physics.rs`, `src/input/mod.rs`, `src/wayland/handlers/seat.rs`):**
+   Implementing Smithay's `InputBackend` for `TppBackend` directly inside `cosmic-comp` keeps `touchpadphysics` decoupled from pinned Smithay revisions while letting `cosmic-comp`'s existing `PointerMotion`, `PointerButton`, `PointerAxis`, `GestureSwipe*`, and `GestureHold*` handlers run unchanged:
    * `PointerAxisEvent::source()` returns `AxisSource::Finger`.
-   * `PointerAxisEvent::amount(Axis::Horizontal)` returns `Some(scroll_dx)` when non-zero, `Some(0.0)` when `scroll_stop_x == true` (which `src/input/mod.rs` already maps to `frame.stop(Axis::Horizontal)`), and `None` otherwise (and symmetrically for `Axis::Vertical` and `scroll_stop_y`).
-   * `src/input/mod.rs`'s `InputEvent::Keyboard` and pointer focus updates call `tpp_notify_keyboard()` and `tpp_notify_focus_changed()`.
+   * Because Smithay's `PointerAxisEvent::amount(Axis) -> Option<f64>` uses `Some(0.0)` as an in-band sentinel for `axis_stop`, non-zero `scroll_dx`/`scroll_dy` deltas and `scroll_stop_x`/`scroll_stop_y` flags are emitted as two separate `PointerAxis` events when both appear on a final momentum tick.
+   * Each `axis_stop` is followed by `GestureHoldBegin` + `GestureHoldEnd(cancelled = true)` (`zwp_pointer_gesture_hold_v1`) so Firefox APZ and GTK4 abort toolkit flings when braking mid-glide.
+   * `InputEvent::Keyboard`, pointer focus crossings, and `SeatHandler::focus_changed` cancel momentum synchronously in the C engine and defer `dispatch_tpp_actions()` via `event_loop_handle.insert_idle(...)`, avoiding a self-deadlock on Smithay's non-reentrant `KeyboardInternal` mutex held during `SeatHandler::focus_changed`.
 
 ### Mapping to other Wayland compositors
 
@@ -322,7 +325,7 @@ Across 52 synchronized telemetry sessions pairing raw physical millimeter finger
 
 ## 6. Known tradeoffs and boundaries
 
-* **Overscroll rubber-banding during OS momentum.** Holding `wl_pointer::axis_stop` until momentum ends prevents double-coasting on today's Wayland, but while OS momentum coasts into a document edge, GTK4 and Firefox treat incoming deltas as fingers still touching rather than inertia bouncing back. `tpp_actions_t` already separates `scroll_phase` and `momentum_phase` so compositors can forward an explicit `momentum_phase` event if Wayland adopts one later.
+* **Toolkit kinetic scrolling and overscroll rubber-banding during OS momentum.** Today's Wayland `wl_pointer` has `axis_source(FINGER)` and `axis_stop` with no `momentum_phase`. Holding `axis_stop` until momentum decays prevents double-coasting on natural stops, and emitting a cancelled `zwp_pointer_gesture_hold_v1` after `axis_stop` prevents Firefox APZ and GTK4 from launching their own fling when braking mid-glide. That workaround carries two known trade-offs: clients that listen to 2-finger hold gestures for application UI see synthetic cancelled holds after scroll stops, and OS momentum coasting into a document edge still looks to Firefox and GTK4 like fingers pulling elastic overscroll rather than inertia bouncing back. `tpp_actions_t` separates `scroll_phase` and `momentum_phase` so compositors can drop the `hold` workaround once Wayland adopts an explicit `momentum_phase` extension.
 * **Multi-monitor mixed refresh rates.** When the pointer crosses between displays at different refresh rates (such as `60 Hz` and `144 Hz` / VRR), the compositor ticks `tpp_tick_vsync()` from whichever output currently holds the pointer. Because both the resampler and the sub-stepped midpoint momentum integrator are continuous-time, changing tick rates mid-session preserves scroll distance within `0.28%`.
 * **2-finger pinch parity.** The initial core emits 3/4-finger swipe centroid deltas (`gesture_dx_mm`, `gesture_dy_mm`), and will add 2-finger pinch scale and rotation (`zwp_pointer_gesture_pinch_v1`) for full `libinput` gesture parity.
 * **Touchpads without contact-size telemetry.** Many I2C touchpads omit `ABS_MT_TOUCH_MAJOR` and `ABS_MT_PRESSURE`. The core runs cleanly with `contact.size == 0.0` (relying on edge zones, pair span guards, and velocity rules), and uses normalized contact sizes automatically when hardware provides them.

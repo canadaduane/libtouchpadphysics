@@ -1,0 +1,103 @@
+# libtouchpadphysics
+
+`libtouchpadphysics` is a zero-syscall C11 library (`-ltouchpadphysics`, linking only `libm`) that converts raw multitouch touchpad frames into rate-independent pointer motion, two-finger scrolling, inertial scroll momentum, tap-to-click, tap-and-drag, palm-safe clickfinger buttons, and multi-finger gestures for Wayland compositors.
+
+It opens no devices, spawns no threads, and owns no event loop. A compositor feeds raw contacts, display VSync presentation timestamps, and keyboard or focus notifications in, and dispatches fractional pixel deltas using `WL_POINTER_AXIS_SOURCE_FINGER` and per-axis `wl_pointer::axis_stop`.
+
+## Build and install (Meson)
+
+```bash
+meson setup build
+meson compile -C build
+meson test -C build
+sudo meson install -C build
+```
+
+This builds `libtouchpadphysics.so` and `libtouchpadphysics.a` (`-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`), installs `<touchpadphysics.h>`, `<touchpadphysics-evdev.h>`, and `<touchpadphysics-evdev-linux.h>`, and generates `touchpadphysics.pc` for `pkg-config`.
+
+For environments without Meson, a fallback `Makefile` builds the shared and static libraries directly:
+
+```bash
+make
+```
+
+## Run tests
+
+```bash
+# Run all Meson unit, ABI, zero-syscall, FSM conformance, and engine contract tests
+meson test -C build -v
+
+# Optional: replay recorded macOS telemetry traces against src/physics_model.c
+python3 tests/test_fsm_and_rates.py --lib build/libtpp_model_test.so --traces-dir ../touchpad-quest/data
+
+# Run Rust workspace tests (compiles bundled C11 sources via cc)
+cargo test --manifest-path bindings/rust/Cargo.toml --workspace
+```
+
+## Minimal C11 usage
+
+```c
+#include <touchpadphysics.h>
+#include <touchpadphysics-evdev.h>
+#include <touchpadphysics-evdev-linux.h>
+
+/* 1. Probe touchpad capabilities from a compositor-opened evdev fd. */
+tpp_evdev_caps_t caps;
+tpp_device_info_t dev;
+if (tpp_evdev_caps_from_fd(fd, &caps, &dev) < 0) {
+    return;
+}
+tpp_evdev_set_monotonic_clock(fd);
+
+tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+tpp_evdev_sync_from_fd(fd, &caps, dec);
+
+tpp_config_t cfg;
+tpp_config_default(&cfg);
+tpp_engine_t *eng = tpp_engine_create(&dev, &cfg);
+
+/* 2. On each input_event from the evdev fd: */
+tpp_evdev_frame_t frame;
+if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame)) {
+    bool arm_vsync = tpp_push_contacts(eng, now_ns, frame.hw_t_ns, frame.contacts, frame.n_contacts);
+    for (int i = 0; i < frame.n_buttons; i++) {
+        tpp_actions_t act;
+        tpp_push_button(eng, frame.buttons[i].t_ns, frame.buttons[i].code, frame.buttons[i].down, &act);
+        /* Dispatch act.btn_code / act.btn_action immediately. */
+    }
+    if (arm_vsync) {
+        /* Schedule next output VBlank tick. */
+    }
+}
+
+/* 3. Once per VBlank right before sending wl_surface::frame callbacks: */
+if (tpp_need_vsync_tick(eng)) {
+    tpp_actions_t act;
+    tpp_tick_vsync(eng, target_present_ns, now_ns, &act);
+    /* Dispatch act.ptr_dx/dy, act.scroll_dx/dy (WL_POINTER_AXIS_SOURCE_FINGER),
+       act.scroll_stop_x/y, act.btn_code/action, and act.gesture_*. */
+}
+```
+
+## Rust crate usage
+
+`bindings/rust/touchpadphysics` compiles the bundled C11 core via the `cc` crate with no external system library or Smithay dependencies:
+
+```toml
+[dependencies]
+touchpadphysics = { path = "../libtouchpadphysics/bindings/rust/touchpadphysics" }
+```
+
+```rust
+use touchpadphysics::{Config, Engine, EvdevDecoder, evdev_caps_from_fd};
+
+let (caps, dev) = evdev_caps_from_fd(fd)?;
+let mut decoder = EvdevDecoder::new(caps).expect("valid evdev caps");
+let mut engine = Engine::new(dev, Some(Config::default())).expect("valid device info");
+```
+
+## Documentation
+
+* [docs/foundation.md](docs/foundation.md): Architecture, C11 API contract, and Wayland compositor integration guide.
+* [docs/rationale.md](docs/rationale.md): Ecosystem tradeoffs, empirical `uinput` findings, and language selection.
+* [docs/glossary.md](docs/glossary.md): Plain-English definitions for touchpad physics and Linux input terms.
