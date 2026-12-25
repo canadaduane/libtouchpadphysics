@@ -61,6 +61,14 @@ static void batch_init(tpp_event_batch_t *out) {
     }
 }
 
+static bool batch_finish(const tpp_engine_t *eng, tpp_event_batch_t *out) {
+    bool need = tpp_need_vsync_tick(eng);
+    if (out) {
+        out->need_vsync_tick = need;
+    }
+    return need;
+}
+
 static void batch_push(tpp_event_batch_t *out, const tpp_event_t *ev) {
     if (!out || !ev) return;
     if (out->count >= TPP_MAX_EVENTS) {
@@ -406,9 +414,7 @@ bool tpp_engine_set_config(tpp_engine_t *eng,
     batch_init(out);
     if (!eng) return false;
     if (!cfg) {
-        bool need = tpp_need_vsync_tick(eng);
-        if (out) out->need_vsync_tick = need;
-        return need;
+        return batch_finish(eng, out);
     }
 
     eng->cfg = *cfg;
@@ -422,9 +428,7 @@ bool tpp_engine_set_config(tpp_engine_t *eng,
     int n_btns = tpp_tap_click_on_config_change(&eng->tap_click, &eng->cfg, btns, 4);
     batch_emit_buttons(out, btns, n_btns);
 
-    bool need = tpp_need_vsync_tick(eng);
-    if (out) out->need_vsync_tick = need;
-    return need;
+    return batch_finish(eng, out);
 }
 
 void tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out) {
@@ -522,9 +526,7 @@ bool tpp_push_button(tpp_engine_t *eng,
                                            4);
     batch_emit_buttons(out, btns, n_btns);
 
-    bool need = tpp_need_vsync_tick(eng);
-    if (out) out->need_vsync_tick = need;
-    return need;
+    return batch_finish(eng, out);
 }
 
 void tpp_notify_typing_activity(tpp_engine_t *eng, uint64_t t_ns) {
@@ -544,9 +546,7 @@ bool tpp_set_modifiers(tpp_engine_t *eng,
         cancel_momentum_external(eng, out);
     }
 
-    bool need = tpp_need_vsync_tick(eng);
-    if (out) out->need_vsync_tick = need;
-    return need;
+    return batch_finish(eng, out);
 }
 
 bool tpp_notify_focus_changed(tpp_engine_t *eng,
@@ -556,9 +556,7 @@ bool tpp_notify_focus_changed(tpp_engine_t *eng,
 
     cancel_momentum_external(eng, out);
 
-    bool need = tpp_need_vsync_tick(eng);
-    if (out) out->need_vsync_tick = need;
-    return need;
+    return batch_finish(eng, out);
 }
 
 bool tpp_tick_vsync(tpp_engine_t *eng,
@@ -608,9 +606,7 @@ bool tpp_tick_vsync(tpp_engine_t *eng,
         emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_NATURAL);
     }
 
-    bool need = tpp_need_vsync_tick(eng);
-    if (out) out->need_vsync_tick = need;
-    return need;
+    return batch_finish(eng, out);
 }
 
 bool tpp_need_vsync_tick(const tpp_engine_t *eng) {

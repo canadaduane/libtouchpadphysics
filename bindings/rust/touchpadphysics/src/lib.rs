@@ -420,20 +420,26 @@ impl Engine {
         NonNull::new(ptr).map(|ptr| Self { ptr })
     }
 
+    unsafe fn collect_batch(fill: impl FnOnce(*mut sys::tpp_event_batch_t)) -> EventBatch {
+        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
+        fill(raw.as_mut_ptr());
+        unsafe { raw.assume_init() }.into()
+    }
+
     pub fn set_config(&mut self, cfg: Config) -> EventBatch {
         let raw_cfg: sys::tpp_config_t = cfg.into();
-        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
-            sys::tpp_engine_set_config(self.ptr.as_ptr(), &raw_cfg, raw.as_mut_ptr());
-            raw.assume_init().into()
+            Self::collect_batch(|out| {
+                sys::tpp_engine_set_config(self.ptr.as_ptr(), &raw_cfg, out);
+            })
         }
     }
 
     pub fn reset(&mut self) -> EventBatch {
-        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
-            sys::tpp_engine_reset(self.ptr.as_ptr(), raw.as_mut_ptr());
-            raw.assume_init().into()
+            Self::collect_batch(|out| {
+                sys::tpp_engine_reset(self.ptr.as_ptr(), out);
+            })
         }
     }
 
@@ -448,16 +454,10 @@ impl Engine {
     }
 
     pub fn push_button(&mut self, t_ns: u64, phys_btn_code: u32, is_down: bool) -> EventBatch {
-        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
-            sys::tpp_push_button(
-                self.ptr.as_ptr(),
-                t_ns,
-                phys_btn_code,
-                is_down,
-                raw.as_mut_ptr(),
-            );
-            raw.assume_init().into()
+            Self::collect_batch(|out| {
+                sys::tpp_push_button(self.ptr.as_ptr(), t_ns, phys_btn_code, is_down, out);
+            })
         }
     }
 
@@ -466,31 +466,26 @@ impl Engine {
     }
 
     pub fn set_modifiers(&mut self, modifiers: Modifiers) -> EventBatch {
-        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
-            sys::tpp_set_modifiers(self.ptr.as_ptr(), modifiers.bits(), raw.as_mut_ptr());
-            raw.assume_init().into()
+            Self::collect_batch(|out| {
+                sys::tpp_set_modifiers(self.ptr.as_ptr(), modifiers.bits(), out);
+            })
         }
     }
 
     pub fn notify_focus_changed(&mut self) -> EventBatch {
-        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
-            sys::tpp_notify_focus_changed(self.ptr.as_ptr(), raw.as_mut_ptr());
-            raw.assume_init().into()
+            Self::collect_batch(|out| {
+                sys::tpp_notify_focus_changed(self.ptr.as_ptr(), out);
+            })
         }
     }
 
     pub fn tick_vsync(&mut self, target_present_ns: u64, now_ns: u64) -> EventBatch {
-        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
-            sys::tpp_tick_vsync(
-                self.ptr.as_ptr(),
-                target_present_ns,
-                now_ns,
-                raw.as_mut_ptr(),
-            );
-            raw.assume_init().into()
+            Self::collect_batch(|out| {
+                sys::tpp_tick_vsync(self.ptr.as_ptr(), target_present_ns, now_ns, out);
+            })
         }
     }
 
