@@ -358,6 +358,43 @@ static void test_momentum_caught_and_modifier_and_focus_cancel(void) {
     TPP_CHECK(stop_foc->vertical && !stop_foc->horizontal);
     TPP_CHECK(!need_foc && !batch_foc.need_vsync_tick);
     tpp_engine_destroy(eng3);
+
+    /* 4. Slow active scroll lift below momentum threshold emits NATURAL stop on vertical axis. */
+    tpp_engine_t *eng4 = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng4 != NULL);
+    const uint64_t sensor_dt = 7080000ULL;
+    const uint64_t vsync_dt = 16682000ULL;
+    const uint64_t t0 = 4000000000ULL;
+    uint64_t v_slow = t0 + vsync_dt;
+    for (int k = 0; k < 20; k++) {
+        uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+        double y = (k < 15) ? (20.0 + k * 0.25) : (20.0 + 14 * 0.25);
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 50.0, y, 0.6),
+            tpp_make_contact(2, st, 68.0, y, 0.6),
+        };
+        tpp_push_contacts(eng4, ts, ts, cs, 2);
+        while (v_slow <= ts + vsync_dt) {
+            tick_vsync_at(eng4, v_slow);
+            v_slow += vsync_dt;
+        }
+    }
+    uint64_t t_lift = t0 + 20ULL * sensor_dt + 100000000ULL;
+    tpp_push_contacts(eng4, t_lift, t_lift, NULL, 0);
+    bool saw_natural = false;
+    for (int i = 0; i < 10; i++) {
+        tpp_event_batch_t b = tick_vsync_at(eng4, t_lift + (uint64_t)(i + 1) * vsync_dt);
+        const tpp_event_scroll_stop_t *stop_nat = batch_find_scroll_stop(&b);
+        if (stop_nat) {
+            TPP_CHECK_EQ_U64(stop_nat->reason, TPP_SCROLL_STOP_NATURAL);
+            TPP_CHECK(stop_nat->vertical && !stop_nat->horizontal);
+            saw_natural = true;
+            break;
+        }
+    }
+    TPP_CHECK(saw_natural);
+    tpp_engine_destroy(eng4);
 }
 
 static void test_three_finger_gesture_retains_count_on_end(void) {
@@ -788,79 +825,205 @@ static void test_delta_before_stop_ordering(void) {
     tpp_engine_destroy(eng);
 }
 
-static void test_unified_stop_reasons(void) {
-    /* 1. Active scroll lift below momentum threshold emits NATURAL stop. */
-    tpp_engine_t *eng0 = create_default_engine(true, NULL);
-    TPP_REQUIRE(eng0 != NULL);
+static void test_physical_click_overrides_dwt_for_clickfinger_and_drag(void) {
     const uint64_t sensor_dt = 7080000ULL;
     const uint64_t vsync_dt = 16682000ULL;
-    const uint64_t t0 = 1000000000ULL;
-    uint64_t v = t0 + vsync_dt;
 
-    /* Slow 2-finger scroll (below momentum threshold) then pause and lift. */
-    for (int k = 0; k < 20; k++) {
-        uint64_t ts = t0 + (uint64_t)k * sensor_dt;
-        double y = (k < 15) ? (20.0 + k * 0.25) : (20.0 + 14 * 0.25);
-        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
-        tpp_contact_t cs[2] = {
-            tpp_make_contact(1, st, 50.0, y, 0.6),
-            tpp_make_contact(2, st, 68.0, y, 0.6),
-        };
-        tpp_push_contacts(eng0, ts, ts, cs, 2);
+    /* 1. Two-finger physical click inside the DWT window routes to BTN_RIGHT without a VSync tick. */
+    tpp_engine_t *eng = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng != NULL);
+    const uint64_t t0 = 1000000000ULL;
+    tpp_notify_typing_activity(eng, t0);
+
+    uint64_t t_click = t0 + 50000000ULL;
+    tpp_contact_t cs2[2] = {
+        tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 68.0, 40.0, 0.6),
+    };
+    tpp_push_contacts(eng, t_click, t_click, cs2, 2);
+    tpp_event_batch_t b_dn = push_btn_at(eng, t_click, TPP_BTN_LEFT, true);
+    int idx_dn = batch_find_event(&b_dn, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(idx_dn >= 0);
+    TPP_CHECK_EQ_U64(b_dn.events[idx_dn].data.button.code, TPP_BTN_RIGHT);
+    TPP_CHECK(b_dn.events[idx_dn].data.button.pressed);
+
+    tpp_event_batch_t b_up = push_btn_at(eng, t_click + 20000000ULL, TPP_BTN_LEFT, false);
+    int idx_up = batch_find_event(&b_up, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(idx_up >= 0);
+    TPP_CHECK_EQ_U64(b_up.events[idx_up].data.button.code, TPP_BTN_RIGHT);
+    TPP_CHECK(!b_up.events[idx_up].data.button.pressed);
+    tpp_push_contacts(eng, t_click + 25000000ULL, t_click + 25000000ULL, NULL, 0);
+    tick_vsync_at(eng, t_click + 40000000ULL);
+    tpp_engine_destroy(eng);
+
+    /* 2. One-finger physical click-and-drag inside the DWT window tracks pointer motion while held. */
+    tpp_engine_t *eng_drag = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng_drag != NULL);
+    const uint64_t t1 = 2000000000ULL;
+    tpp_notify_typing_activity(eng_drag, t1);
+
+    uint64_t t_drag = t1 + 50000000ULL;
+    tpp_contact_t c0 = tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 40.0, 40.0, 0.6);
+    tpp_push_contacts(eng_drag, t_drag, t_drag, &c0, 1);
+    tpp_event_batch_t b_drag_dn = push_btn_at(eng_drag, t_drag, TPP_BTN_LEFT, true);
+    int idx_drag_dn = batch_find_event(&b_drag_dn, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(idx_drag_dn >= 0);
+    TPP_CHECK_EQ_U64(b_drag_dn.events[idx_drag_dn].data.button.code, TPP_BTN_LEFT);
+    TPP_CHECK(b_drag_dn.events[idx_drag_dn].data.button.pressed);
+
+    uint64_t v = t_drag + vsync_dt;
+    double drag_dx = 0.0;
+    for (int k = 1; k <= 16; k++) {
+        uint64_t ts = t_drag + (uint64_t)k * sensor_dt;
+        tpp_contact_t c = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 40.0 + k * 1.5, 40.0, 0.6);
+        tpp_push_contacts(eng_drag, ts, ts, &c, 1);
         while (v <= ts + vsync_dt) {
-            tick_vsync_at(eng0, v);
+            tpp_event_batch_t b = tick_vsync_at(eng_drag, v);
+            double px = 0.0;
+            batch_sum_pointer(&b, &px, NULL);
+            drag_dx += px;
             v += vsync_dt;
         }
     }
-    uint64_t t_lift = t0 + 20ULL * sensor_dt + 100000000ULL;
-    tpp_push_contacts(eng0, t_lift, t_lift, NULL, 0);
-    bool saw_natural = false;
-    for (int i = 0; i < 10; i++) {
-        tpp_event_batch_t b = tick_vsync_at(eng0, t_lift + (uint64_t)(i + 1) * vsync_dt);
-        const tpp_event_scroll_stop_t *stop = batch_find_scroll_stop(&b);
-        if (stop) {
-            TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_NATURAL);
-            TPP_CHECK(stop->vertical && !stop->horizontal);
-            saw_natural = true;
-            break;
+    TPP_CHECK(drag_dx > 20.0);
+
+    tpp_event_batch_t b_drag_up = push_btn_at(eng_drag, v, TPP_BTN_LEFT, false);
+    int idx_drag_up = batch_find_event(&b_drag_up, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(idx_drag_up >= 0);
+    TPP_CHECK_EQ_U64(b_drag_up.events[idx_drag_up].data.button.code, TPP_BTN_LEFT);
+    TPP_CHECK(!b_drag_up.events[idx_drag_up].data.button.pressed);
+    tpp_engine_destroy(eng_drag);
+}
+
+static void test_tail_coalescing_and_batch_overflow(void) {
+    /* 1. Pointer motion tail coalescing across two raw frames in one VSync tick. */
+    tpp_engine_t *eng_coal = create_default_engine(true, NULL);
+    tpp_engine_t *eng_split = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng_coal != NULL && eng_split != NULL);
+
+    const uint64_t t0 = 1000000000ULL;
+    tpp_contact_t c_land = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
+    tpp_contact_t c_unlock = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 52.0, 40.0, 0.6);
+    tpp_push_contacts(eng_coal, t0, t0, &c_land, 1);
+    tpp_push_contacts(eng_coal, t0 + 20000000ULL, t0 + 20000000ULL, &c_unlock, 1);
+    tick_vsync_at(eng_coal, t0 + 35000000ULL);
+
+    tpp_push_contacts(eng_split, t0, t0, &c_land, 1);
+    tpp_push_contacts(eng_split, t0 + 20000000ULL, t0 + 20000000ULL, &c_unlock, 1);
+    tick_vsync_at(eng_split, t0 + 35000000ULL);
+
+    /* Frame A moves the pointer; frame B adds an edge-rejected palm so the resampler emits both
+     * raw frames verbatim in one tick while physics_model tracks only finger 1 on both frames.
+     */
+    tpp_contact_t frame_a = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 54.0, 40.0, 0.6);
+    tpp_contact_t frame_b[2] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 56.0, 40.0, 0.6),
+        tpp_make_contact(99, TPP_CONTACT_MAKE_TOUCH, 115.0, 40.0, 0.6),
+    };
+    uint64_t t_a = t0 + 50000000ULL;
+    uint64_t t_b = t0 + 80000000ULL;
+
+    tpp_push_contacts(eng_coal, t_a, t_a, &frame_a, 1);
+    tpp_push_contacts(eng_coal, t_b, t_b, frame_b, 2);
+    tpp_event_batch_t b_coal = tick_vsync_at(eng_coal, t_b + 15000000ULL);
+
+    tpp_push_contacts(eng_split, t_a, t_a, &frame_a, 1);
+    tpp_event_batch_t b_split_a = tick_vsync_at(eng_split, t_a + 15000000ULL);
+    tpp_push_contacts(eng_split, t_b, t_b, frame_b, 2);
+    tpp_event_batch_t b_split_b = tick_vsync_at(eng_split, t_b + 15000000ULL);
+
+    double dx_a = 0.0;
+    double dx_b = 0.0;
+    double dx_coal = 0.0;
+    batch_sum_pointer(&b_split_a, &dx_a, NULL);
+    batch_sum_pointer(&b_split_b, &dx_b, NULL);
+    batch_sum_pointer(&b_coal, &dx_coal, NULL);
+
+    TPP_CHECK(dx_a > 0.0 && dx_b > 0.0);
+    TPP_CHECK_EQ_I64(batch_count_type(&b_coal, TPP_EVENT_POINTER_MOTION), 1);
+    TPP_CHECK(dx_coal > dx_a);
+    TPP_CHECK_NEAR(dx_coal, dx_a + dx_b, 1e-9);
+    tpp_engine_destroy(eng_coal);
+    tpp_engine_destroy(eng_split);
+
+    /* 2. Active-to-momentum handoff coalesces into one SCROLL event with ENDED + BEGAN phases. */
+    tpp_engine_t *eng_scroll = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng_scroll != NULL);
+    const uint64_t sensor_dt = 7080000ULL;
+    const uint64_t vsync_dt = 16682000ULL;
+    const uint64_t t_s0 = 2000000000ULL;
+    uint64_t v_s = t_s0 + 12000000ULL;
+
+    for (int k = 0; k < 14; k++) {
+        uint64_t ts = t_s0 + (uint64_t)k * sensor_dt;
+        double y = 10.0 + 180.0 * ((double)(ts - t_s0) / 1e9);
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 55.0, y, 0.6),
+            tpp_make_contact(2, st, 73.0, y, 0.6),
+        };
+        tpp_push_contacts(eng_scroll, ts, ts, cs, 2);
+        while (v_s <= ts + vsync_dt) {
+            tick_vsync_at(eng_scroll, v_s);
+            v_s += vsync_dt;
         }
     }
-    TPP_CHECK(saw_natural);
-    tpp_engine_destroy(eng0);
 
-    /* 2. Touchdown catch emits TOUCH_CAUGHT. */
-    tpp_engine_t *eng1 = create_default_engine(true, NULL);
-    TPP_REQUIRE(eng1 != NULL);
-    uint64_t v1 = start_momentum_flick(eng1, 2000000000ULL, false);
-    uint64_t t_catch = v1 + 60000000ULL;
-    tpp_contact_t c = tpp_make_contact(9, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.6);
-    tpp_push_contacts(eng1, t_catch, t_catch, &c, 1);
-    tpp_event_batch_t b1 = tick_vsync_at(eng1, t_catch + 15000000ULL);
-    const tpp_event_scroll_stop_t *stop1 = batch_find_scroll_stop(&b1);
-    TPP_REQUIRE(stop1 != NULL);
-    TPP_CHECK_EQ_U64(stop1->reason, TPP_SCROLL_STOP_TOUCH_CAUGHT);
-    tpp_engine_destroy(eng1);
+    uint64_t ts_last = t_s0 + 14ULL * sensor_dt;
+    double y_last = 10.0 + 180.0 * ((double)(ts_last - t_s0) / 1e9);
+    tpp_contact_t cs_last[2] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 55.0, y_last, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_TOUCHING, 73.0, y_last, 0.6),
+    };
+    uint64_t ts_lift = ts_last + sensor_dt;
+    tpp_push_contacts(eng_scroll, ts_last, ts_last, cs_last, 2);
+    tpp_push_contacts(eng_scroll, ts_lift, ts_lift, NULL, 0);
 
-    /* 3. Modifier press and focus change emit CANCELLED. */
-    tpp_engine_t *eng2 = create_default_engine(true, NULL);
-    TPP_REQUIRE(eng2 != NULL);
-    start_momentum_flick(eng2, 3000000000ULL, false);
-    tpp_event_batch_t b2;
-    tpp_set_modifiers(eng2, TPP_MOD_CTRL, &b2);
-    const tpp_event_scroll_stop_t *stop2 = batch_find_scroll_stop(&b2);
-    TPP_REQUIRE(stop2 != NULL);
-    TPP_CHECK_EQ_U64(stop2->reason, TPP_SCROLL_STOP_CANCELLED);
-    tpp_engine_destroy(eng2);
+    uint64_t v_handoff = ts_lift + 15000000ULL;
+    if (v_handoff < v_s) {
+        v_handoff = v_s;
+    }
+    tpp_event_batch_t b_handoff = tick_vsync_at(eng_scroll, v_handoff);
+    TPP_CHECK_EQ_I64(batch_count_type(&b_handoff, TPP_EVENT_SCROLL), 1);
+    int idx_scroll = batch_find_event(&b_handoff, TPP_EVENT_SCROLL);
+    TPP_REQUIRE(idx_scroll >= 0);
+    TPP_CHECK(b_handoff.events[idx_scroll].data.scroll.dy > 0.0);
+    TPP_CHECK_EQ_U64(b_handoff.events[idx_scroll].data.scroll.scroll_phase, TPP_PHASE_ENDED);
+    TPP_CHECK_EQ_U64(b_handoff.events[idx_scroll].data.scroll.momentum_phase, TPP_PHASE_BEGAN);
+    TPP_CHECK(batch_find_scroll_stop(&b_handoff) == NULL);
+    tpp_engine_destroy(eng_scroll);
 
-    tpp_engine_t *eng3 = create_default_engine(true, NULL);
-    TPP_REQUIRE(eng3 != NULL);
-    start_momentum_flick(eng3, 4000000000ULL, false);
-    tpp_event_batch_t b3;
-    tpp_notify_focus_changed(eng3, &b3);
-    const tpp_event_scroll_stop_t *stop3 = batch_find_scroll_stop(&b3);
-    TPP_REQUIRE(stop3 != NULL);
-    TPP_CHECK_EQ_U64(stop3->reason, TPP_SCROLL_STOP_CANCELLED);
-    tpp_engine_destroy(eng3);
+    /* 3. Batch overflow caps count at TPP_MAX_EVENTS and sets overflow without writing past bounds. */
+    tpp_engine_t *eng_ovf = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng_ovf != NULL);
+    const uint64_t t_ovf = 3000000000ULL;
+    tpp_contact_t cs3[3] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 30.0, 40.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_TOUCHING, 48.0, 40.0, 0.6),
+        tpp_make_contact(3, TPP_CONTACT_TOUCHING, 66.0, 40.0, 0.6),
+    };
+    tpp_contact_t cs4[4] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 30.0, 40.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_TOUCHING, 48.0, 40.0, 0.6),
+        tpp_make_contact(3, TPP_CONTACT_TOUCHING, 66.0, 40.0, 0.6),
+        tpp_make_contact(4, TPP_CONTACT_TOUCHING, 84.0, 40.0, 0.6),
+    };
+    for (int k = 0; k < 10; k++) {
+        uint64_t ts = t_ovf + (uint64_t)k * 1000000ULL;
+        if ((k % 2) == 0) {
+            tpp_push_contacts(eng_ovf, ts, ts, cs3, 3);
+        } else {
+            tpp_push_contacts(eng_ovf, ts, ts, cs4, 4);
+        }
+    }
+    tpp_event_batch_t b_ovf;
+    bool need_ovf = tpp_tick_vsync(eng_ovf, t_ovf + 30000000ULL, t_ovf + 30000000ULL, &b_ovf);
+    TPP_CHECK(need_ovf == b_ovf.need_vsync_tick);
+    TPP_CHECK_EQ_U64(b_ovf.count, TPP_MAX_EVENTS);
+    TPP_CHECK(b_ovf.overflow);
+    TPP_CHECK_EQ_U64(b_ovf.events[0].type, TPP_EVENT_GESTURE_SWIPE_BEGIN);
+    TPP_CHECK_EQ_I64(b_ovf.events[0].data.gesture_swipe_begin.fingers, 3);
+    tpp_engine_destroy(eng_ovf);
 }
 
 static void test_single_tick_three_finger_gesture(void) {
@@ -1153,7 +1316,10 @@ static void test_modifier_bitmask_policy_and_typing_isolation(void) {
     bool saw_stop_on_lift = false;
     for (int i = 0; i < 4; i++) {
         tpp_event_batch_t b = tick_vsync_at(eng_iso, v_f);
-        if (batch_find_scroll_stop(&b) != NULL) {
+        const tpp_event_scroll_stop_t *stop = batch_find_scroll_stop(&b);
+        if (stop != NULL) {
+            TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_CANCELLED);
+            TPP_CHECK(stop->vertical && !stop->horizontal);
             saw_stop_on_lift = true;
         }
         v_f += vsync_dt;
@@ -1466,8 +1632,9 @@ int main(void) {
     TPP_RUN_TEST(test_vsync_resampling_smoothness_141_to_60);
     TPP_RUN_TEST(test_tap_to_click_and_tap_drag);
     TPP_RUN_TEST(test_disable_while_typing);
+    TPP_RUN_TEST(test_physical_click_overrides_dwt_for_clickfinger_and_drag);
     TPP_RUN_TEST(test_delta_before_stop_ordering);
-    TPP_RUN_TEST(test_unified_stop_reasons);
+    TPP_RUN_TEST(test_tail_coalescing_and_batch_overflow);
     TPP_RUN_TEST(test_single_tick_three_finger_gesture);
     TPP_RUN_TEST(test_config_disable_and_reset_cleanup);
     TPP_RUN_TEST(test_modifier_bitmask_policy_and_typing_isolation);
