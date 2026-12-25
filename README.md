@@ -1,8 +1,17 @@
 # libtouchpadphysics
 
-`libtouchpadphysics` is a zero-syscall C11 library (`-ltouchpadphysics`, linking only `libm`) that converts raw multitouch touchpad frames into rate-independent pointer motion, two-finger scrolling, inertial scroll momentum, tap-to-click, tap-and-drag, palm-safe clickfinger buttons, and multi-finger gestures for Wayland compositors.
+Think of it as **`libxkbcommon` for touchpads**. `libtouchpadphysics` brings macOS-matched pointer ballistics, VSync-aligned two-finger scrolling, and focus-aware inertial momentum to Linux Wayland compositors without replacing `libinput`.
 
-It opens no devices, spawns no threads, and owns no event loop. A compositor feeds raw contacts, display VSync presentation timestamps, and keyboard or focus notifications in, and dispatches fractional pixel deltas using `WL_POINTER_AXIS_SOURCE_FINGER` and per-axis `wl_pointer::axis_stop`.
+- **Clean-room modeled from macOS Force Touch telemetry.** Derived from black-box measurements across 52 synchronized sessions (zero proprietary code or binaries inspected): `< 0.1%` active scroll scale error (`0.9991x`), `0.12%` to `0.17%` pointer scale error, and `< 0.28%` distance drift across `60` to `240 Hz` and VRR displays.
+- **Inertial smooth scrolling and macOS pointer curves.** Smooth three-segment acceleration curves, VSync lookback resampling, palm and edge rejection, tap-to-click, tap-and-drag, palm-safe clickfinger, and 3/4-finger swipes.
+- **Focus- and modifier-aware.** Because it runs inside the compositor, changing pointer focus, holding `Ctrl`/`Alt`/`Super`, or resting a finger mid-glide stops momentum cleanly (no accidental `Ctrl+scroll` zoom or coasting into a newly focused window).
+
+## Where it works
+
+- **Wayland compositors.** Working today in [COSMIC (`cosmic-comp`)](#try-it-with-cosmic-cosmic-comp), and designed for integration into `mutter`, `kwin`, `wlroots`, or any Smithay compositor.
+- **Works alongside `libinput`, does not replace it.** Claims only the touchpad while mice, keyboards, trackpoints, and tablets stay on `libinput`.
+- **Works across all Wayland apps and toolkits.** Emits `WL_POINTER_AXIS_SOURCE_FINGER` and per-axis `wl_pointer::axis_stop`, giving consistent `1:1` pixel scrolling and inertia in GTK, Qt/KDE, Firefox, Chromium/Electron, Iced, Zed/GPUI, and Wayland terminals.
+- **Zero-syscall C11 core plus bundled Rust crate.** Links only `libm`, opens no devices, spawns no threads, and owns no event loop.
 
 ## Build and install (Meson)
 
@@ -115,7 +124,7 @@ if (tpp_need_vsync_tick(eng)) {
 
 ```toml
 [dependencies]
-touchpadphysics = { path = "../libtouchpadphysics/bindings/rust/touchpadphysics" }
+touchpadphysics = { git = "https://github.com/canadaduane/libtouchpadphysics" }
 ```
 
 ```rust
@@ -130,6 +139,26 @@ let mut decoder = EvdevDecoder::new(caps, Some(dev)).expect("valid evdev caps");
 let _ = evdev_sync_from_fd(fd, &caps, &mut decoder);
 let mut engine = Engine::new(dev, Some(Config::default())).expect("valid device info");
 ```
+
+## Try it with COSMIC (`cosmic-comp`)
+
+A working Wayland compositor integration lives on the `touchpadphysics` branch of [canadaduane/cosmic-comp](https://github.com/canadaduane/cosmic-comp/tree/touchpadphysics), gated behind `COSMIC_TOUCHPAD_ENGINE=tpp` so default `libinput` behavior stays untouched unless enabled.
+
+1. Clone and build the branch (Cargo fetches `libtouchpadphysics` automatically):
+
+   ```bash
+   git clone --branch touchpadphysics https://github.com/canadaduane/cosmic-comp.git
+   cd cosmic-comp
+   cargo build --release
+   ```
+
+2. Test from a spare TTY (for example `Ctrl+Alt+F3`) without replacing your system compositor:
+
+   ```bash
+   COSMIC_TOUCHPAD_ENGINE=tpp ./target/release/cosmic-comp -- cosmic-term
+   ```
+
+3. To add it as an optional greeter session alongside stock COSMIC without touching `/usr/bin/cosmic-comp`, install `./target/release/cosmic-comp` to `/usr/local/libexec/cosmic-comp-tpp/cosmic-comp`, add a wrapper script that prepends `/usr/local/libexec/cosmic-comp-tpp` to `PATH` and exports `COSMIC_TOUCHPAD_ENGINE=tpp` before calling `/usr/bin/start-cosmic`, and register a `.desktop` entry in `/usr/share/wayland-sessions/`.
 
 ## Documentation
 
