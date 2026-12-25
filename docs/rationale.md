@@ -1,0 +1,86 @@
+# Design rationale and empirical evidence
+
+This document explains why `libtouchpadphysics` sits inside the Wayland compositor as a zero-syscall C11 library rather than inside individual toolkits, `libinput`, or a userspace `uinput` daemon. For the architecture, C11 API contract, and compositor integration steps, see [foundation.md](foundation.md).
+
+---
+
+## 1. Why not implement touchpad physics in each toolkit?
+
+Linux input discussions often conclude that touchpad feel belongs in each toolkit (GTK, Qt, Iced, Gecko, Blink, GPUI). That argument is right about **content-aware scroll physics** and wrong about **hardware and ergonomic physics**.
+
+Toolkits genuinely own:
+* **Elastic rubber-banding:** knowing where a document or inner `<div>` edge sits.
+* **Nested scroll chaining:** handing leftover momentum from a sidebar to the outer page.
+* **Snap points and pagination:** projecting where a flick will land against CSS `scroll-snap` or page boundaries.
+* **Semantic interpretation:** choosing between scrolling text, panning a canvas, or scrubbing a timeline.
+
+Toolkits cannot own hardware and ergonomic physics for three concrete reasons:
+
+1. **Toolkits never see raw contacts.** On Wayland, clients only receive processed `wl_pointer` deltas, never `ABS_MT_*` finger coordinates, pad dimensions, edge zones, finger spans, or clickpad switches. Palm rejection, bezel quarantine, tap-to-click, 1/2/3-finger arbitration, scroll deadband, reversal damping, and pointer ballistics cannot live in GTK, Qt, Gecko, or Iced.
+2. **Toolkits cannot pace raw sensors to VBlank or detect touch-down without motion.** An asynchronous `141 Hz` touchpad feeding a `59.94 Hz` display creates visible frame-to-frame beat stutter unless resampled against the display clock. And because `wl_pointer` sends no finger-down event when a finger rests still to catch momentum, Wayland had to add a separate `pointer-gesture-hold` protocol extension just so toolkits could stop their own kinetic scroll on touch-down.
+3. **Per-toolkit kinetic scrolling fragments the desktop.** Because Wayland stops at `wl_pointer::axis_stop`, toolkits that implement kinetic scrolling (GTK, Qt, Gecko, Iced) diverge in velocity windows, friction curves, and stop thresholds, while other runtimes (Chromium/Electron on Ozone Wayland, GPUI, SDL, JetBrains, and most terminals) either lack kinetic scrolling or behave inconsistently.
+
+macOS avoids this split by computing hardware hygiene, active scroll, and a default inertial momentum stream inside `IOHIDSystem` and `WindowServer`, tagging `CGEvent` deltas with separate `scrollPhase` and `momentumPhase`. Simple apps get uniform inertia automatically; rich toolkits inspect `momentumPhase` to handle rubber-banding and snap points.
+
+---
+
+## 2. Why not put inertial momentum inside `libinput`?
+
+`libinput` maintainers decline inertial scrolling for sound architectural reasons:
+* `libinput` does not know window focus or surface unmaps, so momentum can leak into a newly focused window.
+* `libinput` does not own global keyboard modifier state, so pressing `Ctrl` mid-glide can turn leftover scroll inertia into browser zoom.
+* `libinput` does not own the display DRM VBlank clock, so it cannot align `141 Hz` sensor frames or momentum ticks to a `59.94 Hz` or `144 Hz` output presentation schedule.
+
+Hosting `libtouchpadphysics` in the compositor gives the physics engine focus notifications, global modifiers, and exact per-output VBlank timestamps while leaving `libinput` untouched for mice, keyboards, trackpoints, and tablets. Because `libtouchpadphysics` is pure C11 with zero external dependencies, `libinput` could also link it later for the non-momentum layers (pointer ballistics, palm rejection, active scroll) if upstream ever adopts it.
+
+---
+
+## 3. Why a userspace `uinput` daemon cannot replace compositor integration
+
+Before committing to compositor integration, we built and measured two userspace `evdev` + `uinput` bridges (`tpq-daemon` in `touchpad-quest`) on a Framework laptop running Pop!_OS 24.04 COSMIC (`PIXA3854` `141.2 Hz` I2C touchpad, `libinput 1.25.0`, `59.94 Hz` `eDP-1` display) using a zero-overhead Wayland VSync oscilloscope (`vsync-watch`).
+
+### Finding A: Unaligned sensor and timer clocks cause beat stutter
+
+Streaming `141.2 Hz` `evdev` active scroll frames and a `120 Hz` `timerfd` momentum timer into a `59.94 Hz` compositor caused `90.1%` of VSync frames to receive `2` to `4` scroll events (`43.1%` P75 frame-to-frame delta jitter and 50% mid-glide dips). Adding DRM VBlank locking with an `8.5 ms` lookback resampler and half-frame phase shift brought single-event VSync delivery to `98.0%`, proving VSync resampling is required for smooth Linux touchpad scrolling.
+
+### Finding B: `uinput` hits a Wayland `axis_source` protocol ceiling
+
+Even with clean VSync resampling, a `uinput` virtual device can only emit `WL_POINTER_AXIS_SOURCE_WHEEL` or `WL_POINTER_AXIS_SOURCE_CONTINUOUS` (via `INPUT_PROP_POINTING_STICK` + `ON_BUTTON_DOWN`). It cannot emit `WL_POINTER_AXIS_SOURCE_FINGER` without creating a virtual `ABS_MT_*` touchpad that feeds right back into `libinput`'s own touchpad driver.
+
+Live measurements across `vsync-watch`, Zed (GPUI), and Firefox (Gecko + GTK3) exposed the ceiling of each transport:
+
+| Wayland `axis_source` | Wayland units per `10 pt` | Pixel-direct Wayland clients (Zed, `vsync-watch`) | GTK3 + Gecko (Firefox) | Observed limitation |
+| --- | --- | --- | --- | --- |
+| `WHEEL` (`REL_WHEEL_HI_RES`, `2.0 hires/pt`) | `2.5` (`20/120` notch) | `~10 px` (`1:1`) | `~10 to 15 CSS px` (`1:1`) | `libinput 1.25.0` `evdev-wheel.c` enforces `ACC_V120_THRESHOLD = 60` (`~4.5 mm` / `8.5 px` standstill and reversal lurch) and resets its shared `V`/`H` state machine whenever horizontal and vertical wheel deltas arrive together (`30/30` frames with `dx != 0` froze until `|dy| >= 7.5 px`, breaking 2D panning). Also triggers Firefox `general.smoothScroll.mouseWheel` spring lag. |
+| `CONTINUOUS` (`INPUT_PROP_POINTING_STICK`, `BTN_MIDDLE` held, `1.0 REL/pt`) | `10.0` (exact integers) | **`10 px` (`1:1`, zero dead-zone, 2D panning)** | **`60 to 90 CSS px` (`6x` to `10x` too fast)** | GTK3 Wayland maps `SOURCE_CONTINUOUS` to `GDK_SOURCE_TRACKPOINT` and divides `wl_pointer::axis` by `10.0`. Gecko (`widget/gtk/nsWindow.cpp`) only routes `GDK_SOURCE_TOUCHPAD` and `GDK_SOURCE_TOUCHSCREEN` to pixel-exact `PanGestureInput`. `GDK_SOURCE_TRACKPOINT` falls through into line-based `WidgetWheelEvent` (`3` lines per `1.0` GDK unit). Confirmed in Firefox by setting `mousewheel.default.delta_multiplier_x/y` from `100` to `15`, which restored `1:1` speed. |
+| `FINGER` (compositor-native) | `10.0` (raw pixels) | **`10 px` (`1:1`)** | **`10 CSS px` (`1:1`)** | Only reachable cleanly by emitting `WL_POINTER_AXIS_SOURCE_FINGER` directly from the compositor. |
+
+Because global scaling in `CONTINUOUS` mode cannot simultaneously satisfy Zed (`1x`) and Firefox (`6x` to `10x`), and `WHEEL` mode breaks standstill micro-scrolls and 2D circular panning inside `libinput`, native compositor emission of `WL_POINTER_AXIS_SOURCE_FINGER` is the only path that works across the whole desktop without per-app workarounds.
+
+---
+
+## 4. Why a strict C11 core with bundled Rust bindings?
+
+The Linux Wayland compositor ecosystem spans three language build graphs:
+* **Rust / Cargo:** `cosmic-comp` (Smithay), `niri` (Smithay)
+* **C / Meson:** GNOME `mutter`, `wlroots` (`sway`, `labwc`, `wayfire`), `libinput`
+* **C++ / CMake:** KDE `kwin`, `Hyprland`
+
+The language tradeoff is asymmetric:
+
+| Core language | Experience for Rust compositors (`cosmic-comp`, `niri`) | Experience for C/C++ compositors (`mutter`, `kwin`, `wlroots`, `libinput`) |
+| --- | --- | --- |
+| **Strict C11 core + `cc`-bundled Rust crate** | `cargo add touchpadphysics` compiles the ~1,200-line C11 core with zero external system dependencies and exposes a safe, Smithay-free Rust API. | Zero Rust toolchain required. ~25 KB shared library linking only `libm`, builds in under 0.2 seconds, trivial Meson/CMake and distro packaging on every architecture. |
+| **Rust core + `cargo-c` C ABI** | Native Rust enums and zero FFI wrapper. | Adds `rustc`, `cargo`, `cargo-c`, and offline crate vendoring to C/C++ build graphs and distro specs, creating high adoption resistance in `wlroots`, `kwin`, and `libinput`. |
+
+Choosing strict `-std=c11 -Wall -Wextra` for the math and state-machine core maximizes adoption across every compositor while still giving Rust compositors an idiomatic, zero-system-dependency crate.
+
+---
+
+## 5. Why keep `evdev` decoding syscall-free?
+
+Linux compositors already manage `evdev` file descriptors through `logind` or `seatd` and handle VT pause/resume revocation. Putting device discovery or `read()` loops inside `libtouchpadphysics` would fight the compositor's session manager and pull OS syscalls into the core library.
+
+Instead:
+* `src/evdev_decoder.c` (`<touchpadphysics-evdev.h>`) is a pure, OS-independent state machine fed individual `(type, code, value, ev_time_ns)` tuples. It never includes `<sys/ioctl.h>`, keeping `libtouchpadphysics.so` auditable as zero-syscall (`nm -u`).
+* `include/touchpadphysics-evdev-linux.h` provides an optional, header-only `static inline` `ioctl` helper (`tpp_evdev_caps_from_fd`) so compositors holding a `libseat` fd do not need `libevdev` just to query `ABS_MT_*` axis ranges and resolutions.

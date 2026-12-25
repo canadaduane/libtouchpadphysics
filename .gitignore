@@ -1,0 +1,19 @@
+# Local planning artifacts
+.plans/
+
+# Meson / C build artifacts
+build/
+builddir/
+*.o
+*.a
+*.so
+*.so.*
+
+# Rust / Cargo build artifacts
+target/
+Cargo.lock
+
+# Python test artifacts
+__pycache__/
+*.pyc
+.pytest_cache/
