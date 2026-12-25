@@ -78,10 +78,10 @@ The language tradeoff is asymmetric:
 
 | Core language | Experience for Rust compositors (`cosmic-comp`, `niri`) | Experience for C/C++ compositors (`mutter`, `kwin`, `wlroots`, `libinput`) |
 | --- | --- | --- |
-| **Strict C11 core + `cc`-bundled Rust crate** | `cargo add touchpadphysics` compiles the C11 core with zero external system dependencies and exposes a safe, Smithay-free Rust API. | Zero Rust toolchain required. ~25 KB shared library linking only `libm`, builds in under 0.2 seconds, trivial Meson/CMake and distro packaging on every architecture. |
+| **Strict C11 core + `cc`-bundled Rust crate** | `cargo add touchpadphysics` compiles the C11 core with zero external system dependencies and exposes a safe, Smithay-free Rust API. | Zero Rust toolchain required. ~55 KB shared library linking only `libm`, builds in under 0.2 seconds, trivial Meson/CMake and distro packaging on every architecture. |
 | **Rust core + `cargo-c` C ABI** | Native Rust enums and zero FFI wrapper. | Adds `rustc`, `cargo`, `cargo-c`, and offline crate vendoring to C/C++ build graphs and distro specs, creating high adoption resistance in `wlroots`, `kwin`, and `libinput`. |
 
-Choosing strict `-std=c11 -Wall -Wextra` for the math and state-machine core maximizes adoption across every compositor while still giving Rust compositors an idiomatic, zero-system-dependency crate.
+Choosing strict `-std=c11 -Wall -Wextra -Werror` for the math and state-machine core maximizes adoption across every compositor while still giving Rust compositors an idiomatic, zero-system-dependency crate.
 
 ---
 

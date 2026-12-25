@@ -103,6 +103,9 @@ if (tpp_need_vsync_tick(eng)) {
             default: break;
         }
     }
+    if (batch.need_vsync_tick) {
+        /* Keep scheduling the next output VBlank tick. */
+    }
 }
 ```
 
