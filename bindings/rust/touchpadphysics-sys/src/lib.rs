@@ -219,10 +219,10 @@ pub struct tpp_evdev_button_t {
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct tpp_evdev_frame_t {
     pub ev_time_ns: u64,
-    pub hw_t_ns: u64,
     pub n_contacts: i32,
     pub n_buttons: i32,
     pub syn_dropped: bool,
+    pub reserved: [u8; 7],
     pub contacts: [tpp_contact_t; TPP_MAX_CONTACTS],
     pub buttons: [tpp_evdev_button_t; TPP_EVDEV_MAX_BUTTON_EVENTS],
 }
@@ -336,6 +336,23 @@ mod tests {
 
     #[test]
     fn ffi_layout_matches_c11_abi() {
+        assert_eq!(size_of::<tpp_device_info_t>(), 32);
+        assert_eq!(offset_of!(tpp_device_info_t, width_mm), 0);
+        assert_eq!(offset_of!(tpp_device_info_t, height_mm), 8);
+        assert_eq!(offset_of!(tpp_device_info_t, lookback_ns), 16);
+        assert_eq!(offset_of!(tpp_device_info_t, is_buttonpad), 24);
+
+        assert_eq!(size_of::<tpp_config_t>(), 40);
+        assert_eq!(offset_of!(tpp_config_t, pointer_scale), 0);
+        assert_eq!(offset_of!(tpp_config_t, scroll_scale), 8);
+        assert_eq!(offset_of!(tpp_config_t, dwt_timeout_s), 16);
+        assert_eq!(offset_of!(tpp_config_t, tap_drag_timeout_s), 24);
+        assert_eq!(offset_of!(tpp_config_t, natural_scroll), 32);
+        assert_eq!(offset_of!(tpp_config_t, tap_to_click), 33);
+        assert_eq!(offset_of!(tpp_config_t, tap_drag), 34);
+        assert_eq!(offset_of!(tpp_config_t, momentum_enabled), 35);
+        assert_eq!(offset_of!(tpp_config_t, disable_while_typing), 36);
+
         assert_eq!(size_of::<tpp_contact_t>(), 32);
         assert_eq!(offset_of!(tpp_contact_t, id), 0);
         assert_eq!(offset_of!(tpp_contact_t, state), 4);
@@ -383,9 +400,34 @@ mod tests {
         assert_eq!(offset_of!(tpp_event_batch_t, reserved), 6);
         assert_eq!(offset_of!(tpp_event_batch_t, events), 8);
 
+        assert_eq!(size_of::<tpp_evdev_caps_t>(), 44);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, x_min), 0);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, x_max), 4);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, x_res), 8);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, y_min), 12);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, y_max), 16);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, y_res), 20);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, num_slots), 24);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, major_min), 28);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, major_max), 32);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, major_res), 36);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, is_buttonpad), 40);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, has_touch_major), 41);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, has_distance), 42);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, has_tool_type), 43);
+
         assert_eq!(size_of::<tpp_evdev_button_t>(), 16);
         assert_eq!(offset_of!(tpp_evdev_button_t, t_ns), 0);
         assert_eq!(offset_of!(tpp_evdev_button_t, code), 8);
         assert_eq!(offset_of!(tpp_evdev_button_t, pressed), 12);
+
+        assert_eq!(size_of::<tpp_evdev_frame_t>(), 472);
+        assert_eq!(offset_of!(tpp_evdev_frame_t, ev_time_ns), 0);
+        assert_eq!(offset_of!(tpp_evdev_frame_t, n_contacts), 8);
+        assert_eq!(offset_of!(tpp_evdev_frame_t, n_buttons), 12);
+        assert_eq!(offset_of!(tpp_evdev_frame_t, syn_dropped), 16);
+        assert_eq!(offset_of!(tpp_evdev_frame_t, reserved), 17);
+        assert_eq!(offset_of!(tpp_evdev_frame_t, contacts), 24);
+        assert_eq!(offset_of!(tpp_evdev_frame_t, buttons), 344);
     }
 }

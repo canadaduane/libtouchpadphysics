@@ -65,7 +65,7 @@ tpp_engine_t *eng = tpp_engine_create(&dev, &cfg);
 /* 2. On each input_event from the evdev fd: */
 tpp_evdev_frame_t frame;
 if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame)) {
-    bool arm_vsync = tpp_push_contacts(eng, now_ns, frame.hw_t_ns, frame.contacts, frame.n_contacts);
+    bool arm_vsync = tpp_push_contacts(eng, frame.ev_time_ns, frame.ev_time_ns, frame.contacts, frame.n_contacts);
     for (int i = 0; i < frame.n_buttons; i++) {
         tpp_event_batch_t batch;
         arm_vsync |= tpp_push_button(eng, frame.buttons[i].t_ns, frame.buttons[i].code, frame.buttons[i].pressed, &batch);

@@ -194,7 +194,6 @@ static void commit_syn_report(tpp_evdev_decoder_t *dec,
     if (out) {
         memset(out, 0, sizeof(*out));
         out->ev_time_ns = ev_time_ns;
-        out->hw_t_ns = ev_time_ns;
         out->syn_dropped = dec->saw_syn_dropped;
     }
 

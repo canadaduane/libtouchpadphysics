@@ -585,7 +585,6 @@ pub struct EvdevButton {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EvdevFrame {
     pub ev_time_ns: u64,
-    pub hw_t_ns: u64,
     pub syn_dropped: bool,
     pub contacts: Vec<Contact>,
     pub buttons: Vec<EvdevButton>,
@@ -682,7 +681,6 @@ impl EvdevDecoder {
 
         Some(EvdevFrame {
             ev_time_ns: frame.ev_time_ns,
-            hw_t_ns: frame.hw_t_ns,
             syn_dropped: frame.syn_dropped,
             contacts,
             buttons,
@@ -840,6 +838,7 @@ mod tests {
         assert!(dec.feed(EV_ABS, ABS_MT_POSITION_Y, 200, t).is_none());
         assert!(dec.feed(EV_KEY, BTN_LEFT as u16, 1, t).is_none());
         let frame = dec.feed(EV_SYN, SYN_REPORT, 0, t).expect("frame on SYN_REPORT");
+        assert_eq!(frame.ev_time_ns, t);
         assert_eq!(frame.contacts.len(), 1);
         assert_eq!(frame.contacts[0].id(), 11);
         assert_eq!(frame.contacts[0].state(), ContactState::MakeTouch);

@@ -7,6 +7,23 @@
 #include "touchpadphysics-evdev-linux.h"
 
 /* ABI layout assertions shared with Rust bindings and trace replay tooling. */
+_Static_assert(sizeof(tpp_device_info_t) == 32, "tpp_device_info_t size");
+_Static_assert(offsetof(tpp_device_info_t, width_mm) == 0, "tpp_device_info_t.width_mm");
+_Static_assert(offsetof(tpp_device_info_t, height_mm) == 8, "tpp_device_info_t.height_mm");
+_Static_assert(offsetof(tpp_device_info_t, lookback_ns) == 16, "tpp_device_info_t.lookback_ns");
+_Static_assert(offsetof(tpp_device_info_t, is_buttonpad) == 24, "tpp_device_info_t.is_buttonpad");
+
+_Static_assert(sizeof(tpp_config_t) == 40, "tpp_config_t size");
+_Static_assert(offsetof(tpp_config_t, pointer_scale) == 0, "tpp_config_t.pointer_scale");
+_Static_assert(offsetof(tpp_config_t, scroll_scale) == 8, "tpp_config_t.scroll_scale");
+_Static_assert(offsetof(tpp_config_t, dwt_timeout_s) == 16, "tpp_config_t.dwt_timeout_s");
+_Static_assert(offsetof(tpp_config_t, tap_drag_timeout_s) == 24, "tpp_config_t.tap_drag_timeout_s");
+_Static_assert(offsetof(tpp_config_t, natural_scroll) == 32, "tpp_config_t.natural_scroll");
+_Static_assert(offsetof(tpp_config_t, tap_to_click) == 33, "tpp_config_t.tap_to_click");
+_Static_assert(offsetof(tpp_config_t, tap_drag) == 34, "tpp_config_t.tap_drag");
+_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 35, "tpp_config_t.momentum_enabled");
+_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 36, "tpp_config_t.disable_while_typing");
+
 _Static_assert(sizeof(tpp_contact_t) == 32, "tpp_contact_t size");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id");
 _Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state");
@@ -54,10 +71,35 @@ _Static_assert(offsetof(tpp_event_batch_t, need_vsync_tick) == 5, "tpp_event_bat
 _Static_assert(offsetof(tpp_event_batch_t, reserved) == 6, "tpp_event_batch_t.reserved");
 _Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events");
 
+_Static_assert(sizeof(tpp_evdev_caps_t) == 44, "tpp_evdev_caps_t size");
+_Static_assert(offsetof(tpp_evdev_caps_t, x_min) == 0, "tpp_evdev_caps_t.x_min");
+_Static_assert(offsetof(tpp_evdev_caps_t, x_max) == 4, "tpp_evdev_caps_t.x_max");
+_Static_assert(offsetof(tpp_evdev_caps_t, x_res) == 8, "tpp_evdev_caps_t.x_res");
+_Static_assert(offsetof(tpp_evdev_caps_t, y_min) == 12, "tpp_evdev_caps_t.y_min");
+_Static_assert(offsetof(tpp_evdev_caps_t, y_max) == 16, "tpp_evdev_caps_t.y_max");
+_Static_assert(offsetof(tpp_evdev_caps_t, y_res) == 20, "tpp_evdev_caps_t.y_res");
+_Static_assert(offsetof(tpp_evdev_caps_t, num_slots) == 24, "tpp_evdev_caps_t.num_slots");
+_Static_assert(offsetof(tpp_evdev_caps_t, major_min) == 28, "tpp_evdev_caps_t.major_min");
+_Static_assert(offsetof(tpp_evdev_caps_t, major_max) == 32, "tpp_evdev_caps_t.major_max");
+_Static_assert(offsetof(tpp_evdev_caps_t, major_res) == 36, "tpp_evdev_caps_t.major_res");
+_Static_assert(offsetof(tpp_evdev_caps_t, is_buttonpad) == 40, "tpp_evdev_caps_t.is_buttonpad");
+_Static_assert(offsetof(tpp_evdev_caps_t, has_touch_major) == 41, "tpp_evdev_caps_t.has_touch_major");
+_Static_assert(offsetof(tpp_evdev_caps_t, has_distance) == 42, "tpp_evdev_caps_t.has_distance");
+_Static_assert(offsetof(tpp_evdev_caps_t, has_tool_type) == 43, "tpp_evdev_caps_t.has_tool_type");
+
 _Static_assert(sizeof(tpp_evdev_button_t) == 16, "tpp_evdev_button_t size");
 _Static_assert(offsetof(tpp_evdev_button_t, t_ns) == 0, "tpp_evdev_button_t.t_ns");
 _Static_assert(offsetof(tpp_evdev_button_t, code) == 8, "tpp_evdev_button_t.code");
 _Static_assert(offsetof(tpp_evdev_button_t, pressed) == 12, "tpp_evdev_button_t.pressed");
+
+_Static_assert(sizeof(tpp_evdev_frame_t) == 472, "tpp_evdev_frame_t size");
+_Static_assert(offsetof(tpp_evdev_frame_t, ev_time_ns) == 0, "tpp_evdev_frame_t.ev_time_ns");
+_Static_assert(offsetof(tpp_evdev_frame_t, n_contacts) == 8, "tpp_evdev_frame_t.n_contacts");
+_Static_assert(offsetof(tpp_evdev_frame_t, n_buttons) == 12, "tpp_evdev_frame_t.n_buttons");
+_Static_assert(offsetof(tpp_evdev_frame_t, syn_dropped) == 16, "tpp_evdev_frame_t.syn_dropped");
+_Static_assert(offsetof(tpp_evdev_frame_t, reserved) == 17, "tpp_evdev_frame_t.reserved");
+_Static_assert(offsetof(tpp_evdev_frame_t, contacts) == 24, "tpp_evdev_frame_t.contacts");
+_Static_assert(offsetof(tpp_evdev_frame_t, buttons) == 344, "tpp_evdev_frame_t.buttons");
 
 static tpp_evdev_caps_t sample_caps(void) {
     tpp_evdev_caps_t c;
@@ -203,7 +245,6 @@ static void test_slot_switching_and_y_flip(void) {
     TPP_CHECK_EQ_I64(f.n_contacts, 2);
     TPP_CHECK(!f.syn_dropped);
     TPP_CHECK_EQ_U64(f.ev_time_ns, t1);
-    TPP_CHECK_EQ_U64(f.hw_t_ns, t1);
     TPP_CHECK_EQ_I64(f.contacts[0].id, 42);
     TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_MAKE_TOUCH);
     TPP_CHECK_NEAR(f.contacts[0].x_mm, 10.0, 1e-6);

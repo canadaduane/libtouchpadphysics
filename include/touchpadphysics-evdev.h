@@ -59,15 +59,26 @@ typedef struct {
     bool pressed;
 } tpp_evdev_button_t;
 
+/* Decoded evdev SYN_REPORT frame. Linux evdev callers pass (frame.ev_time_ns, frame.ev_time_ns)
+ * to tpp_push_contacts().
+ */
 typedef struct {
-    uint64_t ev_time_ns;         /* kernel input_event timestamp on SYN_REPORT */
-    uint64_t hw_t_ns;            /* hardware timestamp to pass to tpp_push_contacts */
+    uint64_t ev_time_ns;         /* kernel CLOCK_MONOTONIC timestamp on SYN_REPORT */
     int32_t n_contacts;
     int32_t n_buttons;
     bool syn_dropped;            /* true if SYN_DROPPED occurred prior to this SYN_REPORT */
+    uint8_t reserved[7];         /* always 0; aligns contacts to offset 24 */
     tpp_contact_t contacts[TPP_MAX_CONTACTS];
     tpp_evdev_button_t buttons[TPP_EVDEV_MAX_BUTTON_EVENTS];
 } tpp_evdev_frame_t;
+
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(tpp_evdev_caps_t) == 44, "tpp_evdev_caps_t size mismatch");
+_Static_assert(sizeof(tpp_evdev_button_t) == 16, "tpp_evdev_button_t size mismatch");
+_Static_assert(offsetof(tpp_evdev_frame_t, contacts) == 24, "tpp_evdev_frame_t.contacts offset mismatch");
+_Static_assert(offsetof(tpp_evdev_frame_t, buttons) == 344, "tpp_evdev_frame_t.buttons offset mismatch");
+_Static_assert(sizeof(tpp_evdev_frame_t) == 472, "tpp_evdev_frame_t size mismatch");
+#endif
 
 /* Derive tpp_device_info_t physical dimensions and buttonpad flag from evdev capabilities. */
 TPP_API void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info_t *dev_out);

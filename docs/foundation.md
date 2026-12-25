@@ -64,7 +64,7 @@ libtouchpadphysics/
 The library runs a lookback contact resampler ahead of five isolated state machines and a tap/clickfinger module (see [glossary.md](glossary.md) for definitions of the signal-processing and ergonomics terms):
 
 ```text
-evdev SYN_REPORT (40..240 Hz, hw_t_ns)
+evdev SYN_REPORT (40..240 Hz, ev_time_ns)
   └─> Lookback Contact Resampler (32-slot ring, default 8.5 ms lookback)
         │  Passes finger landings, lift-offs, and finger-count changes through verbatim,
         │  and linearly interpolates steady contact motion onto the display VSync timeline.
@@ -82,7 +82,7 @@ Display VSync tick (60..240 Hz / VRR, target_present_ns)
 ```
 
 Key design properties:
-* **Two clocks (sensor time vs. display time):** The library uses hardware sensor timestamps (`hw_t_ns`) to calculate finger speed, touch-down wait windows, and speed smoothing, so userspace scheduling jitter cannot distort flick velocity. It uses the monotonic display clock (`t_ns`, `target_present_ns`) for VSync resampling, the short smooth recovery of cursor speed after a physical click releases (`post-click gain ramp`), and momentum coasting, so output matches the screen's actual refresh cadence.
+* **Two clocks (sensor time vs. display time):** The library uses `hw_t_ns` to calculate finger speed, touch-down wait windows, and speed smoothing, so userspace scheduling jitter cannot distort flick velocity. Platforms with a dedicated monotonic hardware sensor clock (such as macOS traces) pass that clock for `hw_t_ns`. Linux `evdev` callers pass the kernel `CLOCK_MONOTONIC` timestamp `ev_time_ns` (recorded at interrupt time, avoiding userspace read-loop jitter) for both `t_ns` and `hw_t_ns`. The library uses the monotonic display clock (`t_ns`, `target_present_ns`) for VSync resampling, the short smooth recovery of cursor speed after a physical click releases (`post-click gain ramp`), and momentum coasting, so output matches the screen's actual refresh cadence.
 * **Smooth three-segment acceleration curve:** Pointer movement, active scrolling, and momentum launch all use one curve built from three joined pieces (polynomial ramp for slow precision, straight tangent line for normal travel, and square-root taper at high speed) with matching slope at both joins so speed never jumps abruptly.
 * **Rate independence:** All thresholds and time-based filters use physical units (`mm`, `s`, `pt`) with no frame-rate constants, keeping trajectories and scroll distances consistent across `40` to `240 Hz` sensors and `60` to `240 Hz` or VRR displays.
 
@@ -302,7 +302,7 @@ Device geometry (`width_mm`, `height_mm`) and `natural_scroll` stay owned by `tp
 ### Pure `evdev` decoder (`<touchpadphysics-evdev.h>` + `<touchpadphysics-evdev-linux.h>`)
 
 Compositors that do not already decode raw `ABS_MT_*` streams can use the companion decoder without pulling in `libevdev`:
-* `<touchpadphysics-evdev.h>` (`src/evdev_decoder.c`): pure, OS-independent state machine (`tpp_evdev_decoder_create`, `tpp_evdev_decoder_feed`, `tpp_evdev_decoder_sync_slot`, `tpp_evdev_decoder_set_current_slot`, `tpp_evdev_caps_to_device_info`) that handles MT slot tracking, Y-axis inversion, hover-to-touch transitions, and `MT_TOOL_PALM` detection with zero syscalls. Passing the resolved `tpp_device_info_t` to `tpp_evdev_decoder_create(&caps, &dev)` keeps decoder coordinate scaling synchronized with `tpp_engine_create(&dev, &cfg)` when applying `libinput_device_get_size()` overrides; passing `dev == NULL` derives dimensions from `caps`.
+* `<touchpadphysics-evdev.h>` (`src/evdev_decoder.c`): pure, OS-independent state machine (`tpp_evdev_decoder_create`, `tpp_evdev_decoder_feed`, `tpp_evdev_decoder_sync_slot`, `tpp_evdev_decoder_set_current_slot`, `tpp_evdev_caps_to_device_info`) that handles MT slot tracking, Y-axis inversion, hover-to-touch transitions, and `MT_TOOL_PALM` detection with zero syscalls. `tpp_evdev_frame_t` reports `ev_time_ns` on `CLOCK_MONOTONIC` (without decoding `EV_MSC` / `MSC_TIMESTAMP`), which callers pass for both `t_ns` and `hw_t_ns` in `tpp_push_contacts()`. Passing the resolved `tpp_device_info_t` to `tpp_evdev_decoder_create(&caps, &dev)` keeps decoder coordinate scaling synchronized with `tpp_engine_create(&dev, &cfg)` when applying `libinput_device_get_size()` overrides; passing `dev == NULL` derives dimensions from `caps`.
 * `<touchpadphysics-evdev-linux.h>`: header-only `static inline` helpers (`tpp_evdev_caps_from_fd`, `tpp_evdev_sync_from_fd`, `tpp_evdev_set_monotonic_clock`) that read `EVIOCGABS` / `EVIOCGBIT` / `EVIOCGPROP` / `EVIOCGMTSLOTS` and set `CLOCK_MONOTONIC` on an fd the compositor opened via `logind`/`seatd`, keeping `libtouchpadphysics.so` strictly syscall-free.
 
 ---
