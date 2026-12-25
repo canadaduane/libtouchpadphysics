@@ -7,6 +7,10 @@ static double ns_diff_s(uint64_t later_ns, uint64_t earlier_ns) {
     return (later_ns > earlier_ns) ? ((double)(later_ns - earlier_ns) / 1e9) : 0.0;
 }
 
+static bool tap_drag_enabled(const tpp_config_t *cfg) {
+    return cfg->tap_to_click && cfg->tap_drag && cfg->tap_drag_timeout_s > 0.0;
+}
+
 static bool contact_is_non_palm(const tpp_model_t *m, int32_t id) {
     for (int i = 0; i < m->contacts.count; i++) {
         if (m->contacts.slots[i].id == id) {
@@ -108,8 +112,8 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
                       (model->scroll.state == TPP_SCROLL_ACTIVE);
 
     if (tc->state == TPP_TAP_PENDING_DRAG) {
-        double timeout_s = (cfg->tap_drag_timeout_s > 0.0) ? cfg->tap_drag_timeout_s : 0.200;
-        bool expired = !cfg->tap_drag || (ns_diff_s(t_ns, tc->pending_lift_ns) > timeout_s);
+        bool expired = !tap_drag_enabled(cfg) ||
+                       (ns_diff_s(t_ns, tc->pending_lift_ns) > cfg->tap_drag_timeout_s);
 
         if (n_active == 0) {
             if (expired) {
@@ -147,7 +151,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
             return n_out;
         }
 
-        if (!cfg->tap_drag || eff_fingers > 1 || tc->held_virtual_btn != 0) {
+        if (!tap_drag_enabled(cfg) || eff_fingers > 1 || tc->held_virtual_btn != 0) {
             n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             reset_tap_tracking(tc);
             tc->state = TPP_TAP_DEAD;
@@ -178,7 +182,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
         if (tc->state == TPP_TAP_TOUCHING &&
             ns_diff_s(t_ns, tc->start_ns) <= TPP_TAP_MAX_DURATION_S) {
             if (tc->max_fingers == 1) {
-                if (cfg->tap_drag && cfg->tap_drag_timeout_s > 0.0) {
+                if (tap_drag_enabled(cfg)) {
                     n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, true);
                     reset_tap_tracking(tc);
                     tc->state = TPP_TAP_PENDING_DRAG;
@@ -313,12 +317,12 @@ int tpp_tap_click_tick(tpp_tap_click_t *tc,
 
     int n_out = 0;
     if (tc->state == TPP_TAP_PENDING_DRAG) {
-        double timeout_s = (cfg->tap_drag_timeout_s > 0.0) ? cfg->tap_drag_timeout_s : 0.200;
-        if (!cfg->tap_to_click || !cfg->tap_drag || ns_diff_s(t_ns, tc->pending_lift_ns) >= timeout_s) {
+        if (!tap_drag_enabled(cfg) ||
+            ns_diff_s(t_ns, tc->pending_lift_ns) >= cfg->tap_drag_timeout_s) {
             n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             reset_tap_tracking(tc);
         }
-    } else if (tc->state == TPP_TAP_DRAGGING && (!cfg->tap_to_click || !cfg->tap_drag)) {
+    } else if (tc->state == TPP_TAP_DRAGGING && !tap_drag_enabled(cfg)) {
         n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
         reset_tap_tracking(tc);
         tc->state = TPP_TAP_DEAD;
@@ -338,7 +342,7 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tc,
             n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
         }
         reset_tap_tracking(tc);
-    } else if (!cfg->tap_drag) {
+    } else if (!tap_drag_enabled(cfg)) {
         if (tc->state == TPP_TAP_PENDING_DRAG) {
             n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             reset_tap_tracking(tc);

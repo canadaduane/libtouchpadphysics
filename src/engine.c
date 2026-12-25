@@ -240,13 +240,11 @@ static void record_and_emit_scroll(tpp_engine_t *eng,
                                    tpp_phase_t scroll_phase,
                                    tpp_phase_t momentum_phase,
                                    tpp_event_batch_t *out) {
-    double scale = (isfinite(eng->cfg.scroll_scale) && eng->cfg.scroll_scale > 0.0)
-        ? eng->cfg.scroll_scale : 0.0;
     /* Wayland wl_pointer::axis uses +y = scroll down and +x = scroll right.
      * physics_model outputs +dy_pt for scroll up and +dx_pt for content right (viewport left).
      */
-    double wx = -model_dx_pt * scale;
-    double wy = -model_dy_pt * scale;
+    double wx = -model_dx_pt * eng->cfg.scroll_scale;
+    double wy = -model_dy_pt * eng->cfg.scroll_scale;
     if (wx != 0.0) {
         eng->scrolled_x = true;
         eng->scroll_seq_active = true;
@@ -344,9 +342,9 @@ static void feed_contact_frame(tpp_engine_t *eng,
         eng->scroll_seq_active = true;
     }
 
-    double ptr_scale = (isfinite(eng->cfg.pointer_scale) && eng->cfg.pointer_scale > 0.0)
-        ? eng->cfg.pointer_scale : 0.0;
-    batch_emit_pointer_motion(out, mout.ptr_dx_pt * ptr_scale, mout.ptr_dy_pt * ptr_scale);
+    batch_emit_pointer_motion(out,
+                              mout.ptr_dx_pt * eng->cfg.pointer_scale,
+                              mout.ptr_dy_pt * eng->cfg.pointer_scale);
 
     record_and_emit_scroll(eng,
                            mout.scroll_dx_pt,
@@ -395,10 +393,22 @@ void tpp_config_default(tpp_config_t *cfg) {
     cfg->disable_while_typing = true;
 }
 
+bool tpp_config_validate(const tpp_config_t *cfg) {
+    if (!cfg) return false;
+    if (!isfinite(cfg->pointer_scale) || cfg->pointer_scale <= 0.0) return false;
+    if (!isfinite(cfg->scroll_scale) || cfg->scroll_scale <= 0.0) return false;
+    if (!isfinite(cfg->dwt_timeout_s) || cfg->dwt_timeout_s < 0.0) return false;
+    if (!isfinite(cfg->tap_drag_timeout_s) || cfg->tap_drag_timeout_s < 0.0) return false;
+    return true;
+}
+
 tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg) {
     if (!dev) return NULL;
     if (!isfinite(dev->width_mm) || !isfinite(dev->height_mm) ||
         dev->width_mm <= 0.0 || dev->height_mm <= 0.0) {
+        return NULL;
+    }
+    if (cfg && !tpp_config_validate(cfg)) {
         return NULL;
     }
 
@@ -431,7 +441,7 @@ bool tpp_engine_set_config(tpp_engine_t *eng,
                            tpp_event_batch_t *out) {
     batch_init(out);
     if (!eng) return false;
-    if (!cfg) {
+    if (!tpp_config_validate(cfg)) {
         return batch_finish(eng, out);
     }
 

@@ -229,6 +229,7 @@ pub struct tpp_evdev_frame_t {
 
 extern "C" {
     pub fn tpp_config_default(cfg: *mut tpp_config_t);
+    pub fn tpp_config_validate(cfg: *const tpp_config_t) -> bool;
 
     pub fn tpp_engine_create(
         dev: *const tpp_device_info_t,

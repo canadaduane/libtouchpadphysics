@@ -68,6 +68,13 @@ pub struct Config {
     pub disable_while_typing: bool,
 }
 
+impl Config {
+    pub fn is_valid(&self) -> bool {
+        let raw: sys::tpp_config_t = (*self).into();
+        unsafe { sys::tpp_config_validate(&raw) }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         let mut raw = MaybeUninit::<sys::tpp_config_t>::uninit();
@@ -756,6 +763,23 @@ mod tests {
         };
         let eng = Engine::new(good, None).expect("valid engine");
         assert!(!eng.need_vsync_tick());
+
+        let default_cfg = Config::default();
+        assert!(default_cfg.is_valid());
+
+        let invalid_cfg = Config {
+            pointer_scale: 0.0,
+            ..default_cfg
+        };
+        assert!(!invalid_cfg.is_valid());
+        assert!(Engine::new(good, Some(invalid_cfg)).is_none());
+
+        let invalid_timeout = Config {
+            tap_drag_timeout_s: -0.1,
+            ..default_cfg
+        };
+        assert!(!invalid_timeout.is_valid());
+        assert!(Engine::new(good, Some(invalid_timeout)).is_none());
     }
 
     #[test]

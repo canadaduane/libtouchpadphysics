@@ -23,6 +23,10 @@ extern "C" {
 #  endif
 #endif
 
+#define TPP_VERSION_MAJOR 0
+#define TPP_VERSION_MINOR 1
+#define TPP_VERSION_PATCH 0
+
 #define TPP_MAX_CONTACTS 10
 #define TPP_MAX_EVENTS 16
 #define TPP_DEFAULT_LOOKBACK_NS 8500000ULL
@@ -34,6 +38,7 @@ extern "C" {
 
 typedef struct tpp_engine tpp_engine_t;
 
+/* Zero-initialize (= {0}) before setting width_mm and height_mm so future fields default safely. */
 typedef struct {
     double width_mm;             /* required > 0; tpp_engine_create returns NULL otherwise */
     double height_mm;            /* required > 0; tpp_engine_create returns NULL otherwise */
@@ -42,13 +47,13 @@ typedef struct {
 } tpp_device_info_t;
 
 typedef struct {
-    double pointer_scale;        /* default 1.0 */
-    double scroll_scale;         /* default 1.0 */
-    double dwt_timeout_s;        /* quiet window after non-modifier key press (default 0.300) */
-    double tap_drag_timeout_s;   /* max gap between tap lift and re-touch to hold BTN_LEFT (default 0.200) */
+    double pointer_scale;        /* default 1.0; must be finite and > 0.0 */
+    double scroll_scale;         /* default 1.0; must be finite and > 0.0 */
+    double dwt_timeout_s;        /* quiet window after non-modifier key press (default 0.300; finite >= 0.0, 0.0 disables) */
+    double tap_drag_timeout_s;   /* max gap between tap lift and re-touch to hold BTN_LEFT (default 0.200; finite >= 0.0, 0.0 disables) */
     bool natural_scroll;         /* default true; false negates both scroll axes */
     bool tap_to_click;           /* default true; maps 1/2/3-finger taps to left/right/middle */
-    bool tap_drag;               /* default true; holds BTN_LEFT when re-touching after a 1-finger tap */
+    bool tap_drag;               /* default true; requires tap_to_click == true; holds BTN_LEFT when re-touching after a 1-finger tap */
     bool momentum_enabled;       /* default true */
     bool disable_while_typing;   /* default true */
 } tpp_config_t;
@@ -197,14 +202,19 @@ _Static_assert(sizeof(tpp_event_batch_t) == 520, "tpp_event_batch_t size mismatc
 /* Populate default high-level configuration. */
 TPP_API void tpp_config_default(tpp_config_t *cfg);
 
+/* Return true if cfg is non-NULL and all scales (> 0) and timeouts (>= 0) are finite. */
+TPP_API bool tpp_config_validate(const tpp_config_t *cfg);
+
 /* Create an engine instance.
- * Returns NULL if dev is NULL or width_mm <= 0 or height_mm <= 0 (or non-finite).
+ * Returns NULL if dev is NULL, width_mm <= 0 or height_mm <= 0 (or non-finite),
+ * or cfg is non-NULL and fails tpp_config_validate(cfg).
  * Passing cfg == NULL applies tpp_config_default().
  */
 TPP_API tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg);
 TPP_API void tpp_engine_destroy(tpp_engine_t *eng);
 
 /* Update runtime configuration without resetting active contacts.
+ * Ignores cfg if NULL or if tpp_config_validate(cfg) is false, preserving the prior valid config.
  * Emits cleanup events into out if disabling momentum or tap-drag stops an active interaction.
  * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */

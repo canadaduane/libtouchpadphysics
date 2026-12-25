@@ -1334,8 +1334,130 @@ static void test_tuning_params_validation_and_isolation(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_config_validation_and_version_macros(void) {
+    /* 1. Version macros match meson.build (0.1.0). */
+    TPP_CHECK_EQ_I64(TPP_VERSION_MAJOR, 0);
+    TPP_CHECK_EQ_I64(TPP_VERSION_MINOR, 1);
+    TPP_CHECK_EQ_I64(TPP_VERSION_PATCH, 0);
+
+    /* 2. tpp_config_validate() accepts defaults and 0.0 timeout sentinels. */
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    TPP_CHECK(tpp_config_validate(&cfg));
+
+    tpp_config_t zero_timeouts = cfg;
+    zero_timeouts.dwt_timeout_s = 0.0;
+    zero_timeouts.tap_drag_timeout_s = 0.0;
+    TPP_CHECK(tpp_config_validate(&zero_timeouts));
+
+    /* Rejects NULL and non-positive/non-finite scales or negative/non-finite timeouts. */
+    TPP_CHECK(!tpp_config_validate(NULL));
+
+    const double bad_scales[5] = { 0.0, -1.0, NAN, INFINITY, -INFINITY };
+    for (int i = 0; i < 5; i++) {
+        tpp_config_t bad = cfg;
+        bad.pointer_scale = bad_scales[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
+        TPP_CHECK(create_default_engine(true, &bad) == NULL);
+
+        bad = cfg;
+        bad.scroll_scale = bad_scales[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
+        TPP_CHECK(create_default_engine(true, &bad) == NULL);
+    }
+
+    const double bad_timeouts[4] = { -0.001, NAN, INFINITY, -INFINITY };
+    for (int i = 0; i < 4; i++) {
+        tpp_config_t bad = cfg;
+        bad.dwt_timeout_s = bad_timeouts[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
+        TPP_CHECK(create_default_engine(true, &bad) == NULL);
+
+        bad = cfg;
+        bad.tap_drag_timeout_s = bad_timeouts[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
+        TPP_CHECK(create_default_engine(true, &bad) == NULL);
+    }
+
+    /* 3. tpp_engine_set_config() ignores NULL and invalid configs, preserving prior valid config. */
+    tpp_engine_t *eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    tpp_event_batch_t b_null;
+    TPP_CHECK(!tpp_engine_set_config(eng, NULL, &b_null));
+    TPP_CHECK_EQ_U64(b_null.count, 0);
+
+    tpp_config_t invalid_cfg = cfg;
+    invalid_cfg.pointer_scale = NAN;
+    invalid_cfg.scroll_scale = -1.0;
+    tpp_event_batch_t b_inv;
+    TPP_CHECK(!tpp_engine_set_config(eng, &invalid_cfg, &b_inv));
+    TPP_CHECK_EQ_U64(b_inv.count, 0);
+
+    const uint64_t sensor_dt = 7080000ULL;
+    const uint64_t vsync_dt = 16682000ULL;
+    uint64_t t0 = 1000000000ULL;
+    uint64_t v = t0 + vsync_dt;
+    double moved_x = 0.0;
+    for (int k = 0; k < 12; k++) {
+        uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(1, st, 50.0 + k * 1.5, 40.0, 0.6);
+        tpp_push_contacts(eng, ts, ts, &c, 1);
+        while (v <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            double px = 0.0;
+            batch_sum_pointer(&b, &px, NULL);
+            moved_x += px;
+            v += vsync_dt;
+        }
+    }
+    tpp_push_contacts(eng, t0 + 12ULL * sensor_dt, t0 + 12ULL * sensor_dt, NULL, 0);
+    tick_vsync_at(eng, v);
+    TPP_CHECK(moved_x > 20.0);
+
+    /* 4. Setting tap_drag_timeout_s = 0.0 mid-TPP_TAP_PENDING_DRAG immediately releases BTN_LEFT. */
+    uint64_t t1 = 3000000000ULL;
+    for (int k = 0; k < 3; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(2, st, 60.0, 40.0, 0.6);
+        tpp_push_contacts(eng, t1 + (uint64_t)k * sensor_dt, t1 + (uint64_t)k * sensor_dt, &c, 1);
+    }
+    tpp_push_contacts(eng, t1 + 3ULL * sensor_dt, t1 + 3ULL * sensor_dt, NULL, 0);
+
+    uint64_t v1 = t1 + vsync_dt;
+    bool saw_press = false;
+    for (int i = 0; i < 4; i++) {
+        tpp_event_batch_t b = tick_vsync_at(eng, v1);
+        for (uint32_t j = 0; j < b.count; j++) {
+            if (b.events[j].type == TPP_EVENT_BUTTON &&
+                b.events[j].data.button.code == TPP_BTN_LEFT &&
+                b.events[j].data.button.pressed) {
+                saw_press = true;
+            }
+        }
+        v1 += vsync_dt;
+    }
+    TPP_CHECK(saw_press);
+    TPP_CHECK(tpp_need_vsync_tick(eng));
+
+    tpp_config_t disable_drag_timeout = cfg;
+    disable_drag_timeout.tap_drag_timeout_s = 0.0;
+    tpp_event_batch_t b_rel;
+    bool need_after = tpp_engine_set_config(eng, &disable_drag_timeout, &b_rel);
+    int idx_rel = batch_find_event(&b_rel, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(idx_rel >= 0);
+    TPP_CHECK_EQ_U64(b_rel.events[idx_rel].data.button.code, TPP_BTN_LEFT);
+    TPP_CHECK(!b_rel.events[idx_rel].data.button.pressed);
+    TPP_CHECK(!need_after && !b_rel.need_vsync_tick);
+    TPP_CHECK(!tpp_need_vsync_tick(eng));
+
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
+    TPP_RUN_TEST(test_config_validation_and_version_macros);
     TPP_RUN_TEST(test_wayland_2d_scroll_signs_and_natural_toggle);
     TPP_RUN_TEST(test_per_axis_scroll_stop_and_momentum_coast);
     TPP_RUN_TEST(test_momentum_caught_and_modifier_and_focus_cancel);

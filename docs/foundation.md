@@ -120,11 +120,16 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 #include <stddef.h>
 #include <stdint.h>
 
+#define TPP_VERSION_MAJOR 0
+#define TPP_VERSION_MINOR 1
+#define TPP_VERSION_PATCH 0
+
 #define TPP_MAX_CONTACTS 10
 #define TPP_MAX_EVENTS 16
 
 typedef struct tpp_engine tpp_engine_t;
 
+// Zero-initialize (= {0}) before setting width_mm and height_mm for forward compatibility.
 typedef struct {
     double width_mm;             // Must be > 0
     double height_mm;            // Must be > 0
@@ -133,10 +138,10 @@ typedef struct {
 } tpp_device_info_t;
 
 typedef struct {
-    double pointer_scale;        // Default 1.0
-    double scroll_scale;         // Default 1.0
-    double dwt_timeout_s;        // Quiet window after a non-modifier key press (default 0.300)
-    double tap_drag_timeout_s;   // Max gap after tap lift to hold BTN_LEFT on re-touch (default 0.200)
+    double pointer_scale;        // Default 1.0; must be finite and > 0.0
+    double scroll_scale;         // Default 1.0; must be finite and > 0.0
+    double dwt_timeout_s;        // Quiet window after a non-modifier key press (default 0.300; finite >= 0.0, 0.0 disables)
+    double tap_drag_timeout_s;   // Max gap after tap lift to hold BTN_LEFT on re-touch (default 0.200; finite >= 0.0, 0.0 disables)
     bool natural_scroll;         // Default true (content follows fingers); false reverses scroll axes
     bool tap_to_click;           // Default true; maps 1, 2, and 3-finger taps to left, right, and middle clicks
     bool tap_drag;               // Default true; requires tap_to_click
@@ -228,11 +233,14 @@ typedef struct {
 // Lifecycle and configuration (all mutating functions accept out == NULL and return need_vsync_tick,
 // except tpp_engine_reset(), which returns void and sets out->need_vsync_tick = false when out != NULL).
 void tpp_config_default(tpp_config_t *cfg);
+bool tpp_config_validate(const tpp_config_t *cfg);
 
-// Returns NULL if dev is NULL or width_mm/height_mm <= 0.
+// Returns NULL if dev is NULL, width_mm/height_mm <= 0 (or non-finite), or non-NULL cfg fails tpp_config_validate().
 // Passing cfg == NULL applies tpp_config_default().
 tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg);
 void tpp_engine_destroy(tpp_engine_t *eng);
+
+// Ignores NULL or invalid cfg (keeping the prior valid config); emits cleanup events into out if needed.
 bool tpp_engine_set_config(tpp_engine_t *eng, const tpp_config_t *cfg, tpp_event_batch_t *out);
 
 // Clears active contacts and momentum; emits cleanup release/stop/end events into out.
