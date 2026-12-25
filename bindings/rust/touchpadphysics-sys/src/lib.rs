@@ -191,86 +191,6 @@ pub struct tpp_event_batch_t {
 }
 
 #[repr(C)]
-#[derive(Debug, Copy, Clone, PartialEq)]
-pub struct tpp_curve_t {
-    pub x_scale: f64,
-    pub out_dpi: f64,
-    pub lin: f64,
-    pub par: f64,
-    pub cub: f64,
-    pub tlin: f64,
-    pub troot: f64,
-    pub max_gain: f64,
-}
-
-#[repr(C)]
-#[derive(Debug, Copy, Clone, PartialEq)]
-pub struct tpp_params_t {
-    pub pad_width_mm: f64,
-    pub pad_height_mm: f64,
-    pub palm_edge_x_mm: f64,
-    pub palm_max_size: f64,
-    pub palm_pair_exempt_mm: f64,
-    pub scroll_max_span_mm: f64,
-
-    pub ptr_touchdown_mm: f64,
-    pub ptr_touchdown_fast_mm: f64,
-    pub ptr_touchdown_v_lo: f64,
-    pub ptr_touchdown_v_hi: f64,
-    pub ptr_holdoff_s: f64,
-    pub ptr_click_breakout_mm: f64,
-    pub ptr_click_ramp_s: f64,
-    pub ptr_bloom_rate: f64,
-    pub ptr_bloom_max_mm_s: f64,
-    pub ptr_breakout_mm: f64,
-    pub ptr_speed_ema_s: f64,
-    pub ptr_curve: tpp_curve_t,
-
-    pub scroll_touchdown_mm: f64,
-    pub scroll_holdoff_s: f64,
-    pub scroll_bezel_top_mm: f64,
-    pub scroll_bezel_side_mm: f64,
-    pub scroll_bezel_bottom_mm: f64,
-    pub scroll_bezel_swipe_y_mm: f64,
-    pub scroll_bezel_swipe_orig_mm: f64,
-    pub scroll_bezel_swipe_dt_s: f64,
-    pub scroll_bezel_swipe_v_mm_s: f64,
-    pub scroll_bezel_holdoff_s: f64,
-    pub scroll_breakout_mm: f64,
-    pub scroll_break_min_size: f64,
-    pub scroll_speed_ema_s: f64,
-    pub scroll_low_rate_pt_s: f64,
-    pub scroll_low_knee_mm_s: f64,
-    pub scroll_natural_sign: f64,
-    pub scroll_quantize_integers: bool,
-    pub scroll_curve: tpp_curve_t,
-
-    pub momentum_min_raw_mm_s: f64,
-    pub momentum_axis_lock_ratio: f64,
-    pub momentum_launch_ema_s: f64,
-    pub momentum_launch_slow_ema_s: f64,
-    pub momentum_launch_slow_t_lo_s: f64,
-    pub momentum_launch_slow_t_hi_s: f64,
-    pub scroll_peel_min_size: f64,
-    pub momentum_boost_high: f64,
-    pub momentum_reversal_scale: f64,
-    pub momentum_reversal_window_s: f64,
-    pub momentum_max_speed_pt_s: f64,
-    pub momentum_ramp_s: f64,
-    pub momentum_ramp_start: f64,
-    pub momentum_ramp_v_knee_pt_s: f64,
-    pub momentum_ramp_v_slope: f64,
-    pub momentum_ramp_s0_max: f64,
-    pub momentum_tau_s: f64,
-    pub momentum_tau_tail_s: f64,
-    pub momentum_tau_v_lo_pt_s: f64,
-    pub momentum_tau_v_hi_pt_s: f64,
-    pub momentum_decel_max: f64,
-    pub momentum_stop_pt_s: f64,
-    pub momentum_curve: tpp_curve_t,
-}
-
-#[repr(C)]
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
 pub struct tpp_evdev_caps_t {
     pub x_min: i32,
@@ -311,7 +231,6 @@ pub struct tpp_evdev_frame_t {
 
 extern "C" {
     pub fn tpp_config_default(cfg: *mut tpp_config_t);
-    pub fn tpp_params_default(params: *mut tpp_params_t);
 
     pub fn tpp_engine_create(
         dev: *const tpp_device_info_t,
@@ -323,8 +242,6 @@ extern "C" {
         cfg: *const tpp_config_t,
         out: *mut tpp_event_batch_t,
     ) -> bool;
-    pub fn tpp_engine_get_params(eng: *const tpp_engine_t, out: *mut tpp_params_t);
-    pub fn tpp_engine_set_params(eng: *mut tpp_engine_t, params: *const tpp_params_t);
     pub fn tpp_engine_reset(eng: *mut tpp_engine_t, out: *mut tpp_event_batch_t);
 
     pub fn tpp_push_contacts(

@@ -13,7 +13,7 @@ meson test -C build
 sudo meson install -C build
 ```
 
-This builds `libtouchpadphysics.so` and `libtouchpadphysics.a` (`-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`), installs `<touchpadphysics.h>`, `<touchpadphysics-evdev.h>`, and `<touchpadphysics-evdev-linux.h>`, and generates `touchpadphysics.pc` for `pkg-config`.
+This builds `libtouchpadphysics.so` and `libtouchpadphysics.a` (`-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`), installs `<touchpadphysics.h>`, `<touchpadphysics-tuning.h>`, `<touchpadphysics-evdev.h>`, and `<touchpadphysics-evdev-linux.h>`, and generates `touchpadphysics.pc` for `pkg-config`.
 
 For environments without Meson, a fallback `Makefile` builds the shared and static libraries directly:
 

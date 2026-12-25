@@ -12,10 +12,7 @@
 #include "tpp_test.h"
 
 static void init_model_macos(tpp_model_t *m) {
-    tpp_params_t p;
-    tpp_params_default(&p);
-    p.scroll_quantize_integers = true;
-    tpp_model_init(m, &p);
+    tpp_model_init_macos_default(m);
 }
 
 static tpp_model_output_t feed(tpp_model_t *m,
@@ -812,7 +809,90 @@ static void test_synthetic_rate_invariance(void) {
     }
 }
 
+static void test_params_validate(void) {
+    tpp_params_t p;
+    memset(&p, 0xA5, sizeof(p));
+    TPP_CHECK(!tpp_params_default(NULL, sizeof(p)));
+    TPP_CHECK(!tpp_params_default(&p, 0));
+    TPP_CHECK(!tpp_params_default(&p, sizeof(p) - 1));
+    TPP_CHECK(((const unsigned char *)&p)[0] == 0xA5);
+
+    TPP_CHECK(tpp_params_default(&p, sizeof(p)));
+    TPP_CHECK(!p.scroll.quantize_integers);
+    TPP_CHECK(tpp_params_validate(&p));
+    TPP_CHECK(!tpp_params_validate(NULL));
+
+    /* Disable sentinels are valid. */
+    tpp_params_t ok = p;
+    ok.momentum.tau_tail_s = 0.0;
+    ok.momentum.decel_max = 0.0;
+    ok.momentum.stop_pt_s = 0.0;
+    ok.palm.edge_x_mm = 0.0;
+    TPP_CHECK(tpp_params_validate(&ok));
+
+    /* NaN / Inf rejected. */
+    tpp_params_t bad = p;
+    bad.palm.edge_x_mm = NAN;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.ptr.breakout_mm = INFINITY;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    /* Strictly positive bounds. */
+    bad = p;
+    bad.momentum.tau_s = 0.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.momentum.tau_s = -0.1;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.momentum.max_speed_pt_s = 0.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    /* Curve bounds. */
+    bad = p;
+    bad.ptr.curve.x_scale = 0.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.scroll.curve.out_dpi = -1.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.momentum.curve.lin = -0.1;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.ptr.curve.troot = bad.ptr.curve.tlin - 0.1;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.ptr.curve.max_gain = ((bad.ptr.curve.out_dpi / 25.4) * bad.ptr.curve.lin) - 0.01;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    /* Inverted velocity / time ranges and negative margins. */
+    bad = p;
+    bad.ptr.touchdown_v_hi = bad.ptr.touchdown_v_lo - 1.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.momentum.launch_slow_t_hi_s = bad.momentum.launch_slow_t_lo_s - 0.01;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.momentum.tau_v_hi_pt_s = bad.momentum.tau_v_lo_pt_s - 1.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.scroll.holdoff_s = -0.001;
+    TPP_CHECK(!tpp_params_validate(&bad));
+}
+
 int main(void) {
+    TPP_RUN_TEST(test_params_validate);
     TPP_RUN_TEST(test_contact_palm_and_inward_escape);
     TPP_RUN_TEST(test_scroll_lockout_and_reentry);
     TPP_RUN_TEST(test_pointer_bloom_and_click_lock);

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "touchpadphysics.h"
+#include "touchpadphysics-tuning.h"
 #include "tpp_test.h"
 
 static tpp_engine_t *create_default_engine(bool is_buttonpad, const tpp_config_t *cfg) {
@@ -1201,6 +1202,127 @@ static void test_out_null_contract(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_tuning_params_validation_and_isolation(void) {
+    const uint64_t sensor_dt = 7080000ULL;
+    const uint64_t vsync_dt = 16682000ULL;
+
+    tpp_device_info_t dev;
+    memset(&dev, 0, sizeof(dev));
+    dev.width_mm = 111.4;
+    dev.height_mm = 73.0;
+    dev.lookback_ns = 0;
+    dev.is_buttonpad = true;
+
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    cfg.natural_scroll = false;
+
+    tpp_engine_t *eng = tpp_engine_create(&dev, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    /* 1. sizeof guards on default / get / set without touching caller or engine memory. */
+    tpp_params_t p;
+    memset(&p, 0x5A, sizeof(p));
+    TPP_CHECK(!tpp_params_default(&p, 0));
+    TPP_CHECK(!tpp_params_default(&p, sizeof(p) - 1));
+    TPP_CHECK(((const unsigned char *)&p)[0] == 0x5A);
+    TPP_CHECK(!tpp_engine_get_params(eng, &p, 0));
+    TPP_CHECK(!tpp_engine_get_params(eng, &p, sizeof(p) - 1));
+    TPP_CHECK(((const unsigned char *)&p)[0] == 0x5A);
+
+    TPP_CHECK(tpp_engine_get_params(eng, &p, sizeof(p)));
+    TPP_CHECK(!p.scroll.quantize_integers);
+
+    /* Apply a valid custom tuning change (including 0.0 disable sentinels). */
+    tpp_params_t tuned = p;
+    tuned.ptr.breakout_mm = 0.25;
+    tuned.momentum.tau_tail_s = 0.0;
+    tuned.momentum.decel_max = 0.0;
+    TPP_CHECK(!tpp_engine_set_params(eng, &tuned, 0));
+    TPP_CHECK(!tpp_engine_set_params(eng, &tuned, sizeof(tuned) - 1));
+    TPP_CHECK(tpp_engine_set_params(eng, &tuned, sizeof(tuned)));
+
+    tpp_params_t readback;
+    TPP_CHECK(tpp_engine_get_params(eng, &readback, sizeof(readback)));
+    TPP_CHECK_NEAR(readback.ptr.breakout_mm, 0.25, 1e-9);
+    TPP_CHECK_NEAR(readback.momentum.tau_tail_s, 0.0, 1e-9);
+    TPP_CHECK_NEAR(readback.momentum.decel_max, 0.0, 1e-9);
+
+    /* 2. Invalid params fail atomically without mutating live params. */
+    tpp_params_t bad = tuned;
+    bad.ptr.breakout_mm = 0.50;
+    bad.palm.edge_x_mm = NAN;
+    TPP_CHECK(!tpp_engine_set_params(eng, &bad, sizeof(bad)));
+
+    bad = tuned;
+    bad.ptr.breakout_mm = 0.50;
+    bad.momentum.tau_s = 0.0;
+    TPP_CHECK(!tpp_engine_set_params(eng, &bad, sizeof(bad)));
+
+    bad = tuned;
+    bad.ptr.breakout_mm = 0.50;
+    bad.ptr.curve.max_gain = ((bad.ptr.curve.out_dpi / 25.4) * bad.ptr.curve.lin) - 0.1;
+    TPP_CHECK(!tpp_engine_set_params(eng, &bad, sizeof(bad)));
+
+    TPP_CHECK(tpp_engine_get_params(eng, &readback, sizeof(readback)));
+    TPP_CHECK_NEAR(readback.ptr.breakout_mm, 0.25, 1e-9);
+
+    /* 3. Calling tpp_params_default() + tpp_engine_set_params() preserves geometry and natural_scroll. */
+    tpp_params_t defaults;
+    TPP_CHECK(tpp_params_default(&defaults, sizeof(defaults)));
+    TPP_CHECK(tpp_engine_set_params(eng, &defaults, sizeof(defaults)));
+
+    /* Right-edge palm rejection at x = 105 mm on 111.4 mm pad (inside 12 mm right margin). */
+    uint64_t t0 = 1000000000ULL;
+    uint64_t v = t0 + vsync_dt;
+    double palm_moved = 0.0;
+    for (int k = 0; k < 12; k++) {
+        uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(1, st, 105.0, 20.0 + k * 1.5, 0.6);
+        tpp_push_contacts(eng, ts, ts, &c, 1);
+        while (v <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            double px = 0.0;
+            double py = 0.0;
+            batch_sum_pointer(&b, &px, &py);
+            palm_moved += fabs(px) + fabs(py);
+            v += vsync_dt;
+        }
+    }
+    tpp_push_contacts(eng, t0 + 12ULL * sensor_dt, t0 + 12ULL * sensor_dt, NULL, 0);
+    tick_vsync_at(eng, v);
+    TPP_CHECK(palm_moved == 0.0);
+
+    /* Two-finger swipe UP (+y_mm) still emits negative Wayland scroll dy (natural_scroll == false). */
+    uint64_t t1 = 2000000000ULL;
+    uint64_t next_s = t1;
+    uint64_t next_v = t1 + 11000000ULL;
+    int k = 0;
+    double scroll_sum_y = 0.0;
+    for (int f = 0; f < 20; f++) {
+        while (next_s <= next_v) {
+            double y = 15.0 + k * 0.9;
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(10, st, 40.0, y, 0.6),
+                tpp_make_contact(11, st, 58.0, y, 0.6),
+            };
+            tpp_push_contacts(eng, next_s, next_s, cs, 2);
+            k++;
+            next_s += sensor_dt;
+        }
+        tpp_event_batch_t b = tick_vsync_at(eng, next_v);
+        double sy = 0.0;
+        batch_sum_scroll(&b, NULL, &sy);
+        scroll_sum_y += sy;
+        next_v += vsync_dt;
+    }
+    TPP_CHECK(scroll_sum_y < -80.0);
+
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_wayland_2d_scroll_signs_and_natural_toggle);
@@ -1217,5 +1339,6 @@ int main(void) {
     TPP_RUN_TEST(test_config_disable_and_reset_cleanup);
     TPP_RUN_TEST(test_modifier_bitmask_policy_and_typing_isolation);
     TPP_RUN_TEST(test_out_null_contract);
+    TPP_RUN_TEST(test_tuning_params_validation_and_isolation);
     return tpp_test_finish();
 }

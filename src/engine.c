@@ -1,4 +1,5 @@
 #include "touchpadphysics.h"
+#include "touchpadphysics-tuning.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -392,13 +393,11 @@ tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t
         tpp_config_default(&eng->cfg);
     }
 
-    tpp_params_t params;
-    tpp_params_default(&params);
-    params.pad_width_mm = dev->width_mm;
-    params.pad_height_mm = dev->height_mm;
-    params.scroll_natural_sign = eng->cfg.natural_scroll ? 1.0 : -1.0;
-
-    tpp_model_init(&eng->model, &params);
+    tpp_model_init(&eng->model,
+                   dev->width_mm,
+                   dev->height_mm,
+                   eng->cfg.natural_scroll,
+                   NULL);
     tpp_resampler_init(&eng->resampler, dev->lookback_ns);
     tpp_tap_click_init(&eng->tap_click);
     return eng;
@@ -418,7 +417,7 @@ bool tpp_engine_set_config(tpp_engine_t *eng,
     }
 
     eng->cfg = *cfg;
-    eng->model.params.scroll_natural_sign = eng->cfg.natural_scroll ? 1.0 : -1.0;
+    tpp_model_set_natural_scroll(&eng->model, eng->cfg.natural_scroll);
 
     if (!eng->cfg.momentum_enabled) {
         cancel_momentum_external(eng, out);
@@ -431,14 +430,21 @@ bool tpp_engine_set_config(tpp_engine_t *eng,
     return batch_finish(eng, out);
 }
 
-void tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out) {
-    if (!eng || !out) return;
+bool tpp_engine_get_params(const tpp_engine_t *eng,
+                           tpp_params_t *out,
+                           size_t out_size) {
+    if (!eng || !out || out_size != sizeof(tpp_params_t)) return false;
     *out = eng->model.params;
+    return true;
 }
 
-void tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params) {
-    if (!eng || !params) return;
+bool tpp_engine_set_params(tpp_engine_t *eng,
+                           const tpp_params_t *params,
+                           size_t params_size) {
+    if (!eng || !params || params_size != sizeof(tpp_params_t)) return false;
+    if (!tpp_params_validate(params)) return false;
     eng->model.params = *params;
+    return true;
 }
 
 void tpp_engine_reset(tpp_engine_t *eng, tpp_event_batch_t *out) {
@@ -458,7 +464,11 @@ void tpp_engine_reset(tpp_engine_t *eng, tpp_event_batch_t *out) {
     }
 
     tpp_params_t saved_params = eng->model.params;
-    tpp_model_init(&eng->model, &saved_params);
+    tpp_model_init(&eng->model,
+                   eng->dev.width_mm,
+                   eng->dev.height_mm,
+                   eng->cfg.natural_scroll,
+                   &saved_params);
     tpp_resampler_init(&eng->resampler, eng->dev.lookback_ns);
     tpp_tap_click_init(&eng->tap_click);
 

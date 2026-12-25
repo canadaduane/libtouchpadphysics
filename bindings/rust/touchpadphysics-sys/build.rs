@@ -22,6 +22,7 @@ fn main() {
 
     let headers = [
         inc_dir.join("touchpadphysics.h"),
+        inc_dir.join("touchpadphysics-tuning.h"),
         inc_dir.join("touchpadphysics-evdev.h"),
         inc_dir.join("touchpadphysics-evdev-linux.h"),
         src_dir.join("physics_model_internal.h"),

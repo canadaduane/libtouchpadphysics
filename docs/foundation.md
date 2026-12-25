@@ -24,6 +24,7 @@ Only the compositor has simultaneous access to raw `evdev` contacts (via `logind
 libtouchpadphysics/
   include/
     touchpadphysics.h             # Pure C11 core API (zero syscalls, zero I/O, -lm only)
+    touchpadphysics-tuning.h      # Advanced per-FSM physics tuning structs and validation API
     touchpadphysics-evdev.h       # Pure C11 evdev ABS_MT_* slot decoder (zero syscalls, OS-independent)
     touchpadphysics-evdev-linux.h # Header-only static inline Linux ioctl capability gather helper
   src/
@@ -229,15 +230,12 @@ typedef struct {
 // Lifecycle and configuration (all mutating functions accept out == NULL and return need_vsync_tick,
 // except tpp_engine_reset(), which returns void and sets out->need_vsync_tick = false when out != NULL).
 void tpp_config_default(tpp_config_t *cfg);
-void tpp_params_default(tpp_params_t *params);
 
 // Returns NULL if dev is NULL or width_mm/height_mm <= 0.
 // Passing cfg == NULL applies tpp_config_default().
 tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg);
 void tpp_engine_destroy(tpp_engine_t *eng);
 bool tpp_engine_set_config(tpp_engine_t *eng, const tpp_config_t *cfg, tpp_event_batch_t *out);
-void tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out);
-void tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params);
 
 // Clears active contacts and momentum; emits cleanup release/stop/end events into out.
 // Call on VT switch, suspend, or SYN_DROPPED.
@@ -283,6 +281,16 @@ bool tpp_tick_vsync(tpp_engine_t *eng,
 // Returns true while contacts are buffered or momentum is coasting.
 bool tpp_need_vsync_tick(const tpp_engine_t *eng);
 ```
+
+### Advanced physics tuning (`<touchpadphysics-tuning.h>`)
+
+Callers that tune low-level physics parameters or run conformance checks can include `<touchpadphysics-tuning.h>`, which defines `tpp_curve_t`, the four per-FSM parameter sub-structs (`tpp_palm_params_t`, `tpp_pointer_params_t`, `tpp_scroll_params_t`, `tpp_momentum_params_t`), `tpp_params_t`, and explicit `sizeof`-checked, validated accessors:
+* `bool tpp_params_default(tpp_params_t *params, size_t params_size)`
+* `bool tpp_params_validate(const tpp_params_t *params)`
+* `bool tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out, size_t out_size)`
+* `bool tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params, size_t params_size)`
+
+Device geometry (`width_mm`, `height_mm`) and `natural_scroll` stay owned by `tpp_device_info_t` and `tpp_config_t`, so applying tuned or default `tpp_params_t` never overwrites them.
 
 ### Pure `evdev` decoder (`<touchpadphysics-evdev.h>` + `<touchpadphysics-evdev-linux.h>`)
 

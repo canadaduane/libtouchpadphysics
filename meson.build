@@ -49,6 +49,7 @@ libtouchpadphysics = both_libraries(
 
 install_headers(
   'include/touchpadphysics.h',
+  'include/touchpadphysics-tuning.h',
   'include/touchpadphysics-evdev.h',
   'include/touchpadphysics-evdev-linux.h',
 )

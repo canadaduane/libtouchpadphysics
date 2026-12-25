@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "touchpadphysics.h"
+#include "touchpadphysics-tuning.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,6 +19,11 @@ static inline bool tpp_contact_is_touching(int32_t state) {
 static inline bool tpp_contact_is_hovering(int32_t state) {
     return state == TPP_CONTACT_START_IN_RANGE || state == TPP_CONTACT_HOVER;
 }
+
+typedef struct {
+    double width_mm;
+    double height_mm;
+} tpp_pad_geometry_t;
 
 typedef struct {
     double x;
@@ -143,6 +149,8 @@ typedef struct {
 } tpp_momentum_fsm_t;
 
 typedef struct {
+    tpp_pad_geometry_t geometry;
+    double scroll_natural_sign;
     tpp_params_t params;
     tpp_mode_t mode;
     tpp_contact_tracker_t contacts;
@@ -156,7 +164,13 @@ typedef struct {
 size_t tpp_model_sizeof(void);
 size_t tpp_model_output_sizeof(void);
 
-void tpp_model_init(tpp_model_t *m, const tpp_params_t *p);
+void tpp_model_init(tpp_model_t *m,
+                    double pad_width_mm,
+                    double pad_height_mm,
+                    bool natural_scroll,
+                    const tpp_params_t *p);
+void tpp_model_init_macos_default(tpp_model_t *m);
+void tpp_model_set_natural_scroll(tpp_model_t *m, bool natural_scroll);
 
 void tpp_model_feed_frame_hw(tpp_model_t *m,
                              uint64_t t_ns,

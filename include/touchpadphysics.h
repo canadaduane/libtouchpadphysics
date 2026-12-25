@@ -173,84 +173,6 @@ typedef struct {
     tpp_event_t events[TPP_MAX_EVENTS];
 } tpp_event_batch_t;
 
-/* Three-segment smooth acceleration curve (polynomial, tangent line, square-root taper). */
-typedef struct {
-    double x_scale;
-    double out_dpi;
-    double lin;
-    double par;
-    double cub;
-    double tlin;
-    double troot;
-    double max_gain;
-} tpp_curve_t;
-
-/* Low-level physics parameters exposed for tuning and conformance tests. */
-typedef struct {
-    double pad_width_mm;
-    double pad_height_mm;
-    double palm_edge_x_mm;
-    double palm_max_size;
-    double palm_pair_exempt_mm;
-    double scroll_max_span_mm;
-
-    double ptr_touchdown_mm;
-    double ptr_touchdown_fast_mm;
-    double ptr_touchdown_v_lo;
-    double ptr_touchdown_v_hi;
-    double ptr_holdoff_s;
-    double ptr_click_breakout_mm;
-    double ptr_click_ramp_s;
-    double ptr_bloom_rate;
-    double ptr_bloom_max_mm_s;
-    double ptr_breakout_mm;
-    double ptr_speed_ema_s;
-    tpp_curve_t ptr_curve;
-
-    double scroll_touchdown_mm;
-    double scroll_holdoff_s;
-    double scroll_bezel_top_mm;
-    double scroll_bezel_side_mm;
-    double scroll_bezel_bottom_mm;
-    double scroll_bezel_swipe_y_mm;
-    double scroll_bezel_swipe_orig_mm;
-    double scroll_bezel_swipe_dt_s;
-    double scroll_bezel_swipe_v_mm_s;
-    double scroll_bezel_holdoff_s;
-    double scroll_breakout_mm;
-    double scroll_break_min_size;
-    double scroll_speed_ema_s;
-    double scroll_low_rate_pt_s;
-    double scroll_low_knee_mm_s;
-    double scroll_natural_sign;
-    bool scroll_quantize_integers;
-    tpp_curve_t scroll_curve;
-
-    double momentum_min_raw_mm_s;
-    double momentum_axis_lock_ratio;
-    double momentum_launch_ema_s;
-    double momentum_launch_slow_ema_s;
-    double momentum_launch_slow_t_lo_s;
-    double momentum_launch_slow_t_hi_s;
-    double scroll_peel_min_size;
-    double momentum_boost_high;
-    double momentum_reversal_scale;
-    double momentum_reversal_window_s;
-    double momentum_max_speed_pt_s;
-    double momentum_ramp_s;
-    double momentum_ramp_start;
-    double momentum_ramp_v_knee_pt_s;
-    double momentum_ramp_v_slope;
-    double momentum_ramp_s0_max;
-    double momentum_tau_s;
-    double momentum_tau_tail_s;
-    double momentum_tau_v_lo_pt_s;
-    double momentum_tau_v_hi_pt_s;
-    double momentum_decel_max;
-    double momentum_stop_pt_s;
-    tpp_curve_t momentum_curve;
-} tpp_params_t;
-
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state offset mismatch");
@@ -277,9 +199,6 @@ _Static_assert(sizeof(tpp_event_batch_t) == 520, "tpp_event_batch_t size mismatc
 /* Populate default high-level configuration. */
 TPP_API void tpp_config_default(tpp_config_t *cfg);
 
-/* Populate default low-level physics parameters (continuous Wayland pixel mode). */
-TPP_API void tpp_params_default(tpp_params_t *params);
-
 /* Create an engine instance.
  * Returns NULL if dev is NULL or width_mm <= 0 or height_mm <= 0 (or non-finite).
  * Passing cfg == NULL applies tpp_config_default().
@@ -294,10 +213,6 @@ TPP_API void tpp_engine_destroy(tpp_engine_t *eng);
 TPP_API bool tpp_engine_set_config(tpp_engine_t *eng,
                                    const tpp_config_t *cfg,
                                    tpp_event_batch_t *out);
-
-/* Read or override low-level physics parameters (primarily for tuning and conformance tests). */
-TPP_API void tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out);
-TPP_API void tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params);
 
 /* Clear all active contacts, buffered frames, tap state, and momentum.
  * Call on VT switch, suspend/resume, or SYN_DROPPED.

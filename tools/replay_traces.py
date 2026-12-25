@@ -68,7 +68,7 @@ def load_model_lib(lib_path: str) -> ctypes.CDLL:
 
 def create_model_buffer(lib: ctypes.CDLL):
     buf = ctypes.create_string_buffer(lib.tpp_model_sizeof())
-    lib.tpp_model_init(buf, None)
+    lib.tpp_model_init_macos_default(buf)
     return buf
 
 
