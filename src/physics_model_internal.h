@@ -195,6 +195,7 @@ void tpp_model_notify_click(tpp_model_t *model, uint64_t t_ns, bool pressed);
 void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_output_t *out);
 void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out);
 bool tpp_model_in_momentum(const tpp_model_t *model);
+bool tpp_model_contact_is_non_palm(const tpp_model_t *model, int32_t contact_id);
 
 #ifdef __cplusplus
 }

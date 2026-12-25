@@ -42,6 +42,7 @@ libtouchpadphysics/
     test_evdev_decoder.c          # Slot tracking, Y-flip, SYN_DROPPED resync, ABI layout asserts
     test_physics_model.c          # FSMs 1-5 unit tests and synthetic 40-240 Hz / VRR invariance
     test_resampler.c              # VSync lookback resampling, ring recovery, max_out, zero/same-ts transitions
+    test_tap_click.c              # Standalone 5-state tap/drag FSM, timeout boundary, clickfinger, multi-button
     test_engine.c                 # VSync resampling, tap/tap-drag, DWT, modifier/focus cancel, axis_stop
     check_zero_syscalls.py        # Verifies libtouchpadphysics.so has zero OS syscalls and only tpp_* exports
   tools/

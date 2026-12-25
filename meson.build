@@ -96,6 +96,15 @@ test_resampler = executable(
 )
 test('resampler_vsync_contract', test_resampler)
 
+test_tap_click = executable(
+  'test_tap_click',
+  files('tests/test_tap_click.c', 'src/tap_click.c'),
+  include_directories : [inc_dir, src_dir],
+  c_args : warn_args,
+  dependencies : [m_dep],
+)
+test('tap_click_fsm_contract', test_tap_click)
+
 test_engine = executable(
   'test_engine',
   files('tests/test_engine.c'),

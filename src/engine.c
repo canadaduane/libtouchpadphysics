@@ -364,15 +364,30 @@ static void feed_contact_frame(tpp_engine_t *eng,
     update_gesture_actions(eng, &mout, out);
 
     if (allow_tap && !eng->dwt_suppressed) {
+        tpp_contact_t active_contacts[TPP_MAX_CONTACTS];
+        int n_active = 0;
+        if (use_contacts) {
+            for (int i = 0; i < use_n && n_active < TPP_MAX_CONTACTS; i++) {
+                if (tpp_contact_is_touching(use_contacts[i].state) &&
+                    isfinite(use_contacts[i].x_mm) && isfinite(use_contacts[i].y_mm) &&
+                    tpp_model_contact_is_non_palm(&eng->model, use_contacts[i].id)) {
+                    active_contacts[n_active++] = use_contacts[i];
+                }
+            }
+        }
+        tpp_tap_frame_ctx_t tap_ctx = {
+            .mode = eng->model.mode,
+            .scroll_active = (eng->model.scroll.state == TPP_SCROLL_ACTIVE),
+            .had_momentum_before = had_momentum_before,
+            .momentum_cancelled = momentum_caught,
+        };
         tpp_event_button_t btns[4];
         int n_btns = tpp_tap_click_step_contacts(&eng->tap_click,
-                                                 &eng->model,
                                                  &eng->cfg,
                                                  t_ns,
-                                                 use_contacts,
-                                                 use_n,
-                                                 had_momentum_before,
-                                                 momentum_caught,
+                                                 active_contacts,
+                                                 n_active,
+                                                 &tap_ctx,
                                                  btns,
                                                  4);
         batch_emit_buttons(out, btns, n_btns);
@@ -555,14 +570,18 @@ bool tpp_push_button(tpp_engine_t *eng,
     }
 
     tpp_event_button_t btns[4];
+    tpp_click_notify_t click_notify = TPP_CLICK_NOTIFY_NONE;
     int n_btns = tpp_tap_click_step_button(&eng->tap_click,
-                                           &eng->model,
+                                           eng->model.mode,
                                            eng->dev.is_buttonpad,
-                                           t_ns,
                                            phys_btn_code,
                                            pressed,
                                            btns,
-                                           4);
+                                           4,
+                                           &click_notify);
+    if (click_notify != TPP_CLICK_NOTIFY_NONE) {
+        tpp_model_notify_click(&eng->model, t_ns, click_notify == TPP_CLICK_NOTIFY_DOWN);
+    }
     batch_emit_buttons(out, btns, n_btns);
 
     return batch_finish(eng, out);

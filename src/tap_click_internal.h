@@ -22,6 +22,19 @@ typedef enum {
     TPP_TAP_DRAGGING
 } tpp_tap_state_t;
 
+typedef enum {
+    TPP_CLICK_NOTIFY_NONE = 0,
+    TPP_CLICK_NOTIFY_DOWN,
+    TPP_CLICK_NOTIFY_UP
+} tpp_click_notify_t;
+
+typedef struct {
+    tpp_mode_t mode;
+    bool scroll_active;
+    bool had_momentum_before;
+    bool momentum_cancelled;
+} tpp_tap_frame_ctx_t;
+
 typedef struct {
     int32_t id;
     double start_x_mm;
@@ -38,48 +51,47 @@ typedef struct {
     int n_anchors;
     tpp_tap_anchor_t anchors[TPP_MAX_CONTACTS];
     uint32_t held_virtual_btn;
+    uint32_t held_phys_btn;
 } tpp_tap_click_t;
 
-void tpp_tap_click_init(tpp_tap_click_t *tc);
+void tpp_tap_click_init(tpp_tap_click_t *tap);
 
-int tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
-                                const tpp_model_t *model,
+int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                                 const tpp_config_t *cfg,
                                 uint64_t t_ns,
-                                const tpp_contact_t *contacts,
-                                int n_contacts,
-                                bool had_momentum_before,
-                                bool momentum_cancelled,
+                                const tpp_contact_t *non_palm_contacts,
+                                int n_non_palm,
+                                const tpp_tap_frame_ctx_t *ctx,
                                 tpp_event_button_t *out_btns,
                                 int max_btns);
 
-int tpp_tap_click_step_button(tpp_tap_click_t *tc,
-                              tpp_model_t *model,
+int tpp_tap_click_step_button(tpp_tap_click_t *tap,
+                              tpp_mode_t mode,
                               bool is_buttonpad,
-                              uint64_t t_ns,
                               uint32_t phys_btn_code,
                               bool pressed,
                               tpp_event_button_t *out_btns,
-                              int max_btns);
+                              int max_btns,
+                              tpp_click_notify_t *click_notify_out);
 
-int tpp_tap_click_tick(tpp_tap_click_t *tc,
+int tpp_tap_click_tick(tpp_tap_click_t *tap,
                        const tpp_config_t *cfg,
                        uint64_t t_ns,
                        tpp_event_button_t *out_btns,
                        int max_btns);
 
-int tpp_tap_click_on_config_change(tpp_tap_click_t *tc,
+int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
                                    const tpp_config_t *cfg,
                                    tpp_event_button_t *out_btns,
                                    int max_btns);
 
-int tpp_tap_click_cancel_all(tpp_tap_click_t *tc,
+int tpp_tap_click_cancel_all(tpp_tap_click_t *tap,
                              tpp_event_button_t *out_btns,
                              int max_btns);
 
-bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tc);
+bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tap);
 
-bool tpp_tap_click_is_dragging(const tpp_tap_click_t *tc);
+bool tpp_tap_click_is_dragging(const tpp_tap_click_t *tap);
 
 #ifdef __cplusplus
 }

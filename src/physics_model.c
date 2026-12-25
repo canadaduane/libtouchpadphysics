@@ -1462,3 +1462,11 @@ void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out) {
 bool tpp_model_in_momentum(const tpp_model_t *model) {
     return (model != NULL && model->momentum.state != TPP_MOM_IDLE);
 }
+
+bool tpp_model_contact_is_non_palm(const tpp_model_t *model, int32_t contact_id) {
+    if (!model) return false;
+    int idx = find_slot(&model->contacts, contact_id);
+    if (idx < 0) return false;
+    tpp_contact_role_t role = model->contacts.slots[idx].role;
+    return (role == TPP_ROLE_ACTIVE || role == TPP_ROLE_SCROLL_LOCKED_OUT);
+}
