@@ -1,0 +1,358 @@
+#![allow(non_camel_case_types)]
+
+use core::ffi::c_int;
+
+pub const TPP_MAX_CONTACTS: usize = 10;
+pub const TPP_DEFAULT_LOOKBACK_NS: u64 = 8_500_000;
+
+pub const TPP_BTN_LEFT: u32 = 0x110;
+pub const TPP_BTN_RIGHT: u32 = 0x111;
+pub const TPP_BTN_MIDDLE: u32 = 0x112;
+
+pub const TPP_EVDEV_MAX_SLOTS: usize = 16;
+pub const TPP_EVDEV_MAX_BUTTON_EVENTS: usize = 8;
+
+pub const TPP_EV_SYN: u16 = 0x00;
+pub const TPP_EV_KEY: u16 = 0x01;
+pub const TPP_EV_ABS: u16 = 0x03;
+
+pub const TPP_SYN_REPORT: u16 = 0x00;
+pub const TPP_SYN_DROPPED: u16 = 0x03;
+
+pub const TPP_ABS_MT_SLOT: u16 = 0x2f;
+pub const TPP_ABS_MT_TOUCH_MAJOR: u16 = 0x30;
+pub const TPP_ABS_MT_POSITION_X: u16 = 0x35;
+pub const TPP_ABS_MT_POSITION_Y: u16 = 0x36;
+pub const TPP_ABS_MT_TOOL_TYPE: u16 = 0x37;
+pub const TPP_ABS_MT_TRACKING_ID: u16 = 0x39;
+pub const TPP_ABS_MT_DISTANCE: u16 = 0x3b;
+
+pub const TPP_MT_TOOL_FINGER: i32 = 0;
+pub const TPP_MT_TOOL_PEN: i32 = 1;
+pub const TPP_MT_TOOL_PALM: i32 = 2;
+
+pub const TPP_PHASE_NONE: u32 = 0;
+pub const TPP_PHASE_MAY_BEGIN: u32 = 1;
+pub const TPP_PHASE_BEGAN: u32 = 2;
+pub const TPP_PHASE_CHANGED: u32 = 3;
+pub const TPP_PHASE_ENDED: u32 = 4;
+pub const TPP_PHASE_CANCELLED: u32 = 5;
+
+pub const TPP_BTN_NONE: u32 = 0;
+pub const TPP_BTN_PRESS: u32 = 1;
+pub const TPP_BTN_RELEASE: u32 = 2;
+pub const TPP_BTN_TAP: u32 = 3;
+
+#[repr(C)]
+pub struct tpp_engine_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct tpp_evdev_decoder_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct tpp_device_info_t {
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub lookback_ns: u64,
+    pub is_buttonpad: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct tpp_config_t {
+    pub pointer_scale: f64,
+    pub scroll_scale: f64,
+    pub dwt_timeout_s: f64,
+    pub tap_drag_timeout_s: f64,
+    pub natural_scroll: bool,
+    pub tap_to_click: bool,
+    pub tap_drag: bool,
+    pub momentum_enabled: bool,
+    pub disable_while_typing: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct tpp_contact_t {
+    pub id: i32,
+    pub state: i32,
+    pub x_mm: f64,
+    pub y_mm: f64,
+    pub size: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_actions_t {
+    pub ptr_dx: f64,
+    pub ptr_dy: f64,
+    pub scroll_dx: f64,
+    pub scroll_dy: f64,
+    pub gesture_dx_mm: f64,
+    pub gesture_dy_mm: f64,
+    pub btn_code: u32,
+    pub btn_action: u32,
+    pub scroll_phase: u32,
+    pub momentum_phase: u32,
+    pub gesture_phase: u32,
+    pub gesture_fingers: i32,
+    pub scroll_stop_x: bool,
+    pub scroll_stop_y: bool,
+    pub momentum_caught: bool,
+    pub need_vsync_tick: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct tpp_curve_t {
+    pub x_scale: f64,
+    pub out_dpi: f64,
+    pub lin: f64,
+    pub par: f64,
+    pub cub: f64,
+    pub tlin: f64,
+    pub troot: f64,
+    pub max_gain: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct tpp_params_t {
+    pub pad_width_mm: f64,
+    pub pad_height_mm: f64,
+    pub palm_edge_x_mm: f64,
+    pub palm_max_size: f64,
+    pub palm_pair_exempt_mm: f64,
+    pub scroll_max_span_mm: f64,
+
+    pub ptr_touchdown_mm: f64,
+    pub ptr_touchdown_fast_mm: f64,
+    pub ptr_touchdown_v_lo: f64,
+    pub ptr_touchdown_v_hi: f64,
+    pub ptr_holdoff_s: f64,
+    pub ptr_click_breakout_mm: f64,
+    pub ptr_click_ramp_s: f64,
+    pub ptr_bloom_rate: f64,
+    pub ptr_bloom_max_mm_s: f64,
+    pub ptr_breakout_mm: f64,
+    pub ptr_speed_ema_s: f64,
+    pub ptr_curve: tpp_curve_t,
+
+    pub scroll_touchdown_mm: f64,
+    pub scroll_holdoff_s: f64,
+    pub scroll_bezel_top_mm: f64,
+    pub scroll_bezel_side_mm: f64,
+    pub scroll_bezel_bottom_mm: f64,
+    pub scroll_bezel_swipe_y_mm: f64,
+    pub scroll_bezel_swipe_orig_mm: f64,
+    pub scroll_bezel_swipe_dt_s: f64,
+    pub scroll_bezel_swipe_v_mm_s: f64,
+    pub scroll_bezel_holdoff_s: f64,
+    pub scroll_breakout_mm: f64,
+    pub scroll_break_min_size: f64,
+    pub scroll_speed_ema_s: f64,
+    pub scroll_low_rate_pt_s: f64,
+    pub scroll_low_knee_mm_s: f64,
+    pub scroll_natural_sign: f64,
+    pub scroll_quantize_integers: bool,
+    pub scroll_curve: tpp_curve_t,
+
+    pub momentum_min_raw_mm_s: f64,
+    pub momentum_axis_lock_ratio: f64,
+    pub momentum_launch_ema_s: f64,
+    pub momentum_launch_slow_ema_s: f64,
+    pub momentum_launch_slow_t_lo_s: f64,
+    pub momentum_launch_slow_t_hi_s: f64,
+    pub scroll_peel_min_size: f64,
+    pub momentum_boost_high: f64,
+    pub momentum_reversal_scale: f64,
+    pub momentum_reversal_window_s: f64,
+    pub momentum_max_speed_pt_s: f64,
+    pub momentum_ramp_s: f64,
+    pub momentum_ramp_start: f64,
+    pub momentum_ramp_v_knee_pt_s: f64,
+    pub momentum_ramp_v_slope: f64,
+    pub momentum_ramp_s0_max: f64,
+    pub momentum_tau_s: f64,
+    pub momentum_tau_tail_s: f64,
+    pub momentum_tau_v_lo_pt_s: f64,
+    pub momentum_tau_v_hi_pt_s: f64,
+    pub momentum_decel_max: f64,
+    pub momentum_stop_pt_s: f64,
+    pub momentum_curve: tpp_curve_t,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_evdev_caps_t {
+    pub x_min: i32,
+    pub x_max: i32,
+    pub x_res: i32,
+    pub y_min: i32,
+    pub y_max: i32,
+    pub y_res: i32,
+    pub num_slots: i32,
+    pub major_min: i32,
+    pub major_max: i32,
+    pub major_res: i32,
+    pub is_buttonpad: bool,
+    pub has_touch_major: bool,
+    pub has_distance: bool,
+    pub has_tool_type: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_evdev_button_t {
+    pub t_ns: u64,
+    pub code: u32,
+    pub down: bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct tpp_evdev_frame_t {
+    pub ev_time_ns: u64,
+    pub hw_t_ns: u64,
+    pub n_contacts: i32,
+    pub n_buttons: i32,
+    pub syn_dropped: bool,
+    pub contacts: [tpp_contact_t; TPP_MAX_CONTACTS],
+    pub buttons: [tpp_evdev_button_t; TPP_EVDEV_MAX_BUTTON_EVENTS],
+}
+
+extern "C" {
+    pub fn tpp_config_default(cfg: *mut tpp_config_t);
+    pub fn tpp_params_default(params: *mut tpp_params_t);
+
+    pub fn tpp_engine_create(
+        dev: *const tpp_device_info_t,
+        cfg: *const tpp_config_t,
+    ) -> *mut tpp_engine_t;
+    pub fn tpp_engine_destroy(eng: *mut tpp_engine_t);
+    pub fn tpp_engine_set_config(eng: *mut tpp_engine_t, cfg: *const tpp_config_t);
+    pub fn tpp_engine_get_params(eng: *const tpp_engine_t, out: *mut tpp_params_t);
+    pub fn tpp_engine_set_params(eng: *mut tpp_engine_t, params: *const tpp_params_t);
+    pub fn tpp_engine_reset(eng: *mut tpp_engine_t);
+
+    pub fn tpp_push_contacts(
+        eng: *mut tpp_engine_t,
+        t_ns: u64,
+        hw_t_ns: u64,
+        contacts: *const tpp_contact_t,
+        n_contacts: i32,
+    ) -> bool;
+
+    pub fn tpp_push_button(
+        eng: *mut tpp_engine_t,
+        t_ns: u64,
+        phys_btn_code: u32,
+        is_down: bool,
+        out: *mut tpp_actions_t,
+    );
+
+    pub fn tpp_notify_keyboard(
+        eng: *mut tpp_engine_t,
+        t_ns: u64,
+        is_modifier: bool,
+        modifiers_held: bool,
+        out: *mut tpp_actions_t,
+    );
+
+    pub fn tpp_notify_focus_changed(
+        eng: *mut tpp_engine_t,
+        t_ns: u64,
+        out: *mut tpp_actions_t,
+    );
+
+    pub fn tpp_tick_vsync(
+        eng: *mut tpp_engine_t,
+        target_present_ns: u64,
+        now_ns: u64,
+        out: *mut tpp_actions_t,
+    );
+
+    pub fn tpp_need_vsync_tick(eng: *const tpp_engine_t) -> bool;
+
+    pub fn tpp_evdev_caps_to_device_info(
+        caps: *const tpp_evdev_caps_t,
+        dev_out: *mut tpp_device_info_t,
+    );
+    pub fn tpp_evdev_decoder_create(caps: *const tpp_evdev_caps_t) -> *mut tpp_evdev_decoder_t;
+    pub fn tpp_evdev_decoder_destroy(dec: *mut tpp_evdev_decoder_t);
+    pub fn tpp_evdev_decoder_reset(dec: *mut tpp_evdev_decoder_t);
+    pub fn tpp_evdev_decoder_set_current_slot(dec: *mut tpp_evdev_decoder_t, slot: i32);
+    pub fn tpp_evdev_decoder_sync_slot(
+        dec: *mut tpp_evdev_decoder_t,
+        slot: i32,
+        tracking_id: i32,
+        raw_x: i32,
+        raw_y: i32,
+        major: i32,
+        distance: i32,
+        tool_type: i32,
+    );
+    pub fn tpp_evdev_decoder_feed(
+        dec: *mut tpp_evdev_decoder_t,
+        ev_type: u16,
+        code: u16,
+        value: i32,
+        ev_time_ns: u64,
+        frame_out: *mut tpp_evdev_frame_t,
+    ) -> bool;
+
+    #[cfg(target_os = "linux")]
+    pub fn tpp_rust_evdev_caps_from_fd(
+        fd: c_int,
+        caps_out: *mut tpp_evdev_caps_t,
+        dev_out: *mut tpp_device_info_t,
+    ) -> c_int;
+
+    #[cfg(target_os = "linux")]
+    pub fn tpp_rust_evdev_sync_from_fd(
+        fd: c_int,
+        caps: *const tpp_evdev_caps_t,
+        dec: *mut tpp_evdev_decoder_t,
+    ) -> c_int;
+
+    #[cfg(target_os = "linux")]
+    pub fn tpp_rust_evdev_set_monotonic_clock(fd: c_int) -> c_int;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::{offset_of, size_of};
+
+    #[test]
+    fn ffi_layout_matches_c11_abi() {
+        assert_eq!(size_of::<tpp_contact_t>(), 32);
+        assert_eq!(offset_of!(tpp_contact_t, id), 0);
+        assert_eq!(offset_of!(tpp_contact_t, state), 4);
+        assert_eq!(offset_of!(tpp_contact_t, x_mm), 8);
+        assert_eq!(offset_of!(tpp_contact_t, y_mm), 16);
+        assert_eq!(offset_of!(tpp_contact_t, size), 24);
+
+        assert_eq!(offset_of!(tpp_actions_t, ptr_dx), 0);
+        assert_eq!(offset_of!(tpp_actions_t, ptr_dy), 8);
+        assert_eq!(offset_of!(tpp_actions_t, scroll_dx), 16);
+        assert_eq!(offset_of!(tpp_actions_t, scroll_dy), 24);
+        assert_eq!(offset_of!(tpp_actions_t, gesture_dx_mm), 32);
+        assert_eq!(offset_of!(tpp_actions_t, gesture_dy_mm), 40);
+        assert_eq!(offset_of!(tpp_actions_t, btn_code), 48);
+        assert_eq!(offset_of!(tpp_actions_t, btn_action), 52);
+        assert_eq!(offset_of!(tpp_actions_t, scroll_phase), 56);
+        assert_eq!(offset_of!(tpp_actions_t, momentum_phase), 60);
+        assert_eq!(offset_of!(tpp_actions_t, gesture_phase), 64);
+        assert_eq!(offset_of!(tpp_actions_t, gesture_fingers), 68);
+        assert_eq!(offset_of!(tpp_actions_t, scroll_stop_x), 72);
+        assert_eq!(offset_of!(tpp_actions_t, scroll_stop_y), 73);
+        assert_eq!(offset_of!(tpp_actions_t, momentum_caught), 74);
+        assert_eq!(offset_of!(tpp_actions_t, need_vsync_tick), 75);
+    }
+}

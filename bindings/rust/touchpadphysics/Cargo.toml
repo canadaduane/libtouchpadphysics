@@ -1,0 +1,9 @@
+[package]
+name = "touchpadphysics"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Safe Rust bindings to libtouchpadphysics with zero external system dependencies"
+
+[dependencies]
+touchpadphysics-sys = { path = "../touchpadphysics-sys" }
