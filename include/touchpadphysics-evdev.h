@@ -1,0 +1,113 @@
+#ifndef TOUCHPADPHYSICS_EVDEV_H
+#define TOUCHPADPHYSICS_EVDEV_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "touchpadphysics.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define TPP_EVDEV_MAX_SLOTS         16
+#define TPP_EVDEV_MAX_BUTTON_EVENTS 8
+
+/* Linux input-event-codes constants (defined here so this header stays OS-independent). */
+#define TPP_EV_SYN                  0x00U
+#define TPP_EV_KEY                  0x01U
+#define TPP_EV_ABS                  0x03U
+
+#define TPP_SYN_REPORT              0x00U
+#define TPP_SYN_DROPPED             0x03U
+
+#define TPP_ABS_MT_SLOT             0x2fU
+#define TPP_ABS_MT_TOUCH_MAJOR      0x30U
+#define TPP_ABS_MT_POSITION_X       0x35U
+#define TPP_ABS_MT_POSITION_Y       0x36U
+#define TPP_ABS_MT_TOOL_TYPE        0x37U
+#define TPP_ABS_MT_TRACKING_ID      0x39U
+#define TPP_ABS_MT_DISTANCE         0x3bU
+
+#define TPP_MT_TOOL_FINGER          0
+#define TPP_MT_TOOL_PEN             1
+#define TPP_MT_TOOL_PALM            2
+
+typedef struct tpp_evdev_decoder tpp_evdev_decoder_t;
+
+typedef struct {
+    int32_t x_min;
+    int32_t x_max;
+    int32_t x_res;
+    int32_t y_min;
+    int32_t y_max;
+    int32_t y_res;
+    int32_t num_slots;
+    int32_t major_min;
+    int32_t major_max;
+    int32_t major_res;
+    bool is_buttonpad;
+    bool has_touch_major;
+    bool has_distance;
+    bool has_tool_type;
+} tpp_evdev_caps_t;
+
+typedef struct {
+    uint64_t t_ns;
+    uint32_t code;               /* TPP_BTN_LEFT, TPP_BTN_RIGHT, or TPP_BTN_MIDDLE */
+    bool down;
+} tpp_evdev_button_t;
+
+typedef struct {
+    uint64_t ev_time_ns;         /* kernel input_event timestamp on SYN_REPORT */
+    uint64_t hw_t_ns;            /* hardware timestamp to pass to tpp_push_contacts */
+    int32_t n_contacts;
+    int32_t n_buttons;
+    bool syn_dropped;            /* true if SYN_DROPPED occurred prior to this SYN_REPORT */
+    tpp_contact_t contacts[TPP_MAX_CONTACTS];
+    tpp_evdev_button_t buttons[TPP_EVDEV_MAX_BUTTON_EVENTS];
+} tpp_evdev_frame_t;
+
+/* Derive tpp_device_info_t physical dimensions and buttonpad flag from evdev capabilities. */
+TPP_API void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info_t *dev_out);
+
+/* Create a pure, zero-syscall evdev Type B multitouch decoder.
+ * Returns NULL if caps is NULL or X/Y ranges are invalid (x_max <= x_min or y_max <= y_min).
+ */
+TPP_API tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps);
+TPP_API void tpp_evdev_decoder_destroy(tpp_evdev_decoder_t *dec);
+
+/* Clear all slot state and pending button events. */
+TPP_API void tpp_evdev_decoder_reset(tpp_evdev_decoder_t *dec);
+
+/* Synchronize one MT slot's state after device open or SYN_DROPPED recovery.
+ * Pass tracking_id < 0 to mark the slot inactive.
+ */
+TPP_API void tpp_evdev_decoder_sync_slot(tpp_evdev_decoder_t *dec,
+                                         int32_t slot,
+                                         int32_t tracking_id,
+                                         int32_t raw_x,
+                                         int32_t raw_y,
+                                         int32_t major,
+                                         int32_t distance,
+                                         int32_t tool_type);
+
+/* Update the currently selected MT slot (for example after reading EVIOCGABS(ABS_MT_SLOT)). */
+TPP_API void tpp_evdev_decoder_set_current_slot(tpp_evdev_decoder_t *dec, int32_t slot);
+
+/* Feed one Linux input_event tuple (type, code, value, ev_time_ns).
+ * Returns true on SYN_REPORT when a complete frame has been written to frame_out.
+ */
+TPP_API bool tpp_evdev_decoder_feed(tpp_evdev_decoder_t *dec,
+                                    uint16_t type,
+                                    uint16_t code,
+                                    int32_t value,
+                                    uint64_t ev_time_ns,
+                                    tpp_evdev_frame_t *frame_out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TOUCHPADPHYSICS_EVDEV_H */

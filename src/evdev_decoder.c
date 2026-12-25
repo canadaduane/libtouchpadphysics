@@ -1,0 +1,294 @@
+#include "touchpadphysics-evdev.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    bool active;
+    bool seen_touch;
+    bool seen_hover;
+    int32_t tracking_id;
+    int32_t raw_x;
+    int32_t raw_y;
+    int32_t touch_major;
+    int32_t distance;
+    int32_t tool_type;
+} tpp_evdev_slot_state_t;
+
+struct tpp_evdev_decoder {
+    tpp_evdev_caps_t caps;
+    double width_mm;
+    double height_mm;
+    double typical_major;
+    int32_t num_slots;
+
+    int32_t cur_slot;
+    tpp_evdev_slot_state_t slots[TPP_EVDEV_MAX_SLOTS];
+
+    bool saw_syn_dropped;
+    int32_t pending_buttons_count;
+    tpp_evdev_button_t pending_buttons[TPP_EVDEV_MAX_BUTTON_EVENTS];
+};
+
+static double compute_dim_mm(int32_t min_v, int32_t max_v, int32_t res, double fallback_mm) {
+    int64_t span = (int64_t)max_v - (int64_t)min_v;
+    if (res > 0 && span > 0) {
+        return (double)span / (double)res;
+    }
+    return fallback_mm;
+}
+
+void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info_t *dev_out) {
+    if (!caps || !dev_out) return;
+    memset(dev_out, 0, sizeof(*dev_out));
+    dev_out->width_mm = compute_dim_mm(caps->x_min, caps->x_max, caps->x_res, 100.0);
+    dev_out->height_mm = compute_dim_mm(caps->y_min, caps->y_max, caps->y_res, 70.0);
+    dev_out->lookback_ns = 0;
+    dev_out->is_buttonpad = caps->is_buttonpad;
+}
+
+tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps) {
+    if (!caps) return NULL;
+    if (caps->x_max <= caps->x_min || caps->y_max <= caps->y_min) {
+        return NULL;
+    }
+
+    tpp_evdev_decoder_t *dec = (tpp_evdev_decoder_t *)calloc(1, sizeof(*dec));
+    if (!dec) return NULL;
+
+    dec->caps = *caps;
+    dec->width_mm = compute_dim_mm(caps->x_min, caps->x_max, caps->x_res, 100.0);
+    dec->height_mm = compute_dim_mm(caps->y_min, caps->y_max, caps->y_res, 70.0);
+
+    int32_t slots = caps->num_slots;
+    if (slots <= 0) slots = 5;
+    if (slots > TPP_EVDEV_MAX_SLOTS) slots = TPP_EVDEV_MAX_SLOTS;
+    dec->num_slots = slots;
+
+    if (caps->has_touch_major) {
+        if (caps->major_res > 0) {
+            /* Typical fingertip contact diameter (~10 mm) maps to normalized size 1.0. */
+            dec->typical_major = 10.0 * (double)caps->major_res;
+        } else if (caps->major_max > caps->major_min) {
+            dec->typical_major = 0.25 * (double)(caps->major_max - caps->major_min);
+        }
+    }
+
+    tpp_evdev_decoder_reset(dec);
+    return dec;
+}
+
+void tpp_evdev_decoder_destroy(tpp_evdev_decoder_t *dec) {
+    free(dec);
+}
+
+void tpp_evdev_decoder_reset(tpp_evdev_decoder_t *dec) {
+    if (!dec) return;
+    dec->cur_slot = 0;
+    dec->saw_syn_dropped = false;
+    dec->pending_buttons_count = 0;
+    memset(dec->slots, 0, sizeof(dec->slots));
+    for (int i = 0; i < TPP_EVDEV_MAX_SLOTS; i++) {
+        dec->slots[i].tracking_id = -1;
+        dec->slots[i].tool_type = TPP_MT_TOOL_FINGER;
+    }
+}
+
+void tpp_evdev_decoder_set_current_slot(tpp_evdev_decoder_t *dec, int32_t slot) {
+    if (!dec) return;
+    if (slot >= 0 && slot < dec->num_slots) {
+        dec->cur_slot = slot;
+    }
+}
+
+void tpp_evdev_decoder_sync_slot(tpp_evdev_decoder_t *dec,
+                                 int32_t slot,
+                                 int32_t tracking_id,
+                                 int32_t raw_x,
+                                 int32_t raw_y,
+                                 int32_t major,
+                                 int32_t distance,
+                                 int32_t tool_type) {
+    if (!dec) return;
+    if (slot < 0 || slot >= dec->num_slots) return;
+
+    tpp_evdev_slot_state_t *st = &dec->slots[slot];
+    bool was_active = st->active && (st->tracking_id == tracking_id);
+
+    st->tracking_id = tracking_id;
+    st->active = (tracking_id >= 0);
+    if (!st->active) {
+        st->seen_touch = false;
+        st->seen_hover = false;
+        st->distance = 0;
+        st->tool_type = TPP_MT_TOOL_FINGER;
+        return;
+    }
+
+    if (!was_active) {
+        st->seen_touch = false;
+        st->seen_hover = false;
+    }
+    st->raw_x = raw_x;
+    st->raw_y = raw_y;
+    st->touch_major = dec->caps.has_touch_major ? major : 0;
+    st->distance = dec->caps.has_distance ? distance : 0;
+    st->tool_type = dec->caps.has_tool_type ? tool_type : TPP_MT_TOOL_FINGER;
+}
+
+static void emit_frame(tpp_evdev_decoder_t *dec, uint64_t ev_time_ns, tpp_evdev_frame_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->ev_time_ns = ev_time_ns;
+    out->hw_t_ns = ev_time_ns;
+    out->syn_dropped = dec->saw_syn_dropped;
+
+    double x_span = (double)((int64_t)dec->caps.x_max - (int64_t)dec->caps.x_min);
+    double y_span = (double)((int64_t)dec->caps.y_max - (int64_t)dec->caps.y_min);
+    if (x_span <= 0.0) x_span = 1.0;
+    if (y_span <= 0.0) y_span = 1.0;
+
+    int32_t n_out = 0;
+    for (int32_t s = 0; s < dec->num_slots && n_out < TPP_MAX_CONTACTS; s++) {
+        tpp_evdev_slot_state_t *st = &dec->slots[s];
+        if (!st->active) continue;
+
+        double dx = (double)((int64_t)st->raw_x - (int64_t)dec->caps.x_min);
+        double dy = (double)((int64_t)st->raw_y - (int64_t)dec->caps.y_min);
+
+        /* Flip Y so (0, 0) is bottom-left and +y points toward the keyboard. */
+        double x_mm = (dec->caps.x_res > 0)
+            ? (dx / (double)dec->caps.x_res)
+            : ((dx / x_span) * dec->width_mm);
+        double y_mm = (dec->caps.y_res > 0)
+            ? (dec->height_mm - (dy / (double)dec->caps.y_res))
+            : ((1.0 - (dy / y_span)) * dec->height_mm);
+
+        int32_t contact_state;
+        bool hovering = (dec->caps.has_distance && st->distance > 0);
+        if (hovering) {
+            contact_state = st->seen_hover ? 2 : 1;
+            st->seen_hover = true;
+        } else {
+            contact_state = st->seen_touch ? 4 : 3;
+            st->seen_touch = true;
+        }
+
+        double norm_size = 0.0;
+        if (dec->caps.has_tool_type && st->tool_type == TPP_MT_TOOL_PALM) {
+            /* Exceed palm_max_size (1.85) so contact tracker locks out firmware-flagged palms. */
+            norm_size = 10.0;
+        } else if (dec->caps.has_touch_major && dec->typical_major > 0.0 && st->touch_major > 0) {
+            norm_size = (double)st->touch_major / dec->typical_major;
+        }
+
+        tpp_contact_t *c = &out->contacts[n_out++];
+        c->id = st->tracking_id;
+        c->state = contact_state;
+        c->x_mm = x_mm;
+        c->y_mm = y_mm;
+        c->size = norm_size;
+    }
+    out->n_contacts = n_out;
+
+    out->n_buttons = dec->pending_buttons_count;
+    for (int32_t i = 0; i < dec->pending_buttons_count; i++) {
+        out->buttons[i] = dec->pending_buttons[i];
+    }
+
+    dec->saw_syn_dropped = false;
+    dec->pending_buttons_count = 0;
+}
+
+bool tpp_evdev_decoder_feed(tpp_evdev_decoder_t *dec,
+                            uint16_t type,
+                            uint16_t code,
+                            int32_t value,
+                            uint64_t ev_time_ns,
+                            tpp_evdev_frame_t *frame_out) {
+    if (!dec) return false;
+
+    if (type == TPP_EV_SYN) {
+        if (code == TPP_SYN_DROPPED) {
+            dec->saw_syn_dropped = true;
+            dec->pending_buttons_count = 0;
+            return false;
+        }
+        if (code == TPP_SYN_REPORT) {
+            if (frame_out) {
+                emit_frame(dec, ev_time_ns, frame_out);
+            } else {
+                dec->saw_syn_dropped = false;
+                dec->pending_buttons_count = 0;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    if (type == TPP_EV_ABS) {
+        if (code == TPP_ABS_MT_SLOT) {
+            if (value >= 0 && value < dec->num_slots) {
+                dec->cur_slot = value;
+            }
+            return false;
+        }
+        if (dec->cur_slot < 0 || dec->cur_slot >= dec->num_slots) {
+            return false;
+        }
+
+        tpp_evdev_slot_state_t *st = &dec->slots[dec->cur_slot];
+        switch (code) {
+            case TPP_ABS_MT_TRACKING_ID:
+                if (value < 0) {
+                    st->active = false;
+                    st->tracking_id = -1;
+                    st->seen_touch = false;
+                    st->seen_hover = false;
+                    st->distance = 0;
+                    st->tool_type = TPP_MT_TOOL_FINGER;
+                } else {
+                    if (!st->active || st->tracking_id != value) {
+                        st->seen_touch = false;
+                        st->seen_hover = false;
+                        st->distance = 0;
+                        st->tool_type = TPP_MT_TOOL_FINGER;
+                    }
+                    st->active = true;
+                    st->tracking_id = value;
+                }
+                break;
+            case TPP_ABS_MT_POSITION_X:
+                st->raw_x = value;
+                break;
+            case TPP_ABS_MT_POSITION_Y:
+                st->raw_y = value;
+                break;
+            case TPP_ABS_MT_TOUCH_MAJOR:
+                st->touch_major = value;
+                break;
+            case TPP_ABS_MT_DISTANCE:
+                st->distance = value;
+                break;
+            case TPP_ABS_MT_TOOL_TYPE:
+                st->tool_type = value;
+                break;
+            default:
+                break;
+        }
+        return false;
+    }
+
+    if (type == TPP_EV_KEY) {
+        if ((code == TPP_BTN_LEFT || code == TPP_BTN_RIGHT || code == TPP_BTN_MIDDLE) &&
+            (value == 0 || value == 1)) {
+            if (dec->pending_buttons_count < TPP_EVDEV_MAX_BUTTON_EVENTS) {
+                tpp_evdev_button_t *b = &dec->pending_buttons[dec->pending_buttons_count++];
+                b->t_ns = ev_time_ns;
+                b->code = (uint32_t)code;
+                b->down = (value != 0);
+            }
+        }
+    }
+
+    return false;
+}

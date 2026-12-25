@@ -1,0 +1,266 @@
+#ifndef TOUCHPADPHYSICS_H
+#define TOUCHPADPHYSICS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifndef TPP_API
+#  if defined(_WIN32) || defined(__CYGWIN__)
+#    ifdef TPP_BUILDING_SHARED
+#      define TPP_API __declspec(dllexport)
+#    else
+#      define TPP_API
+#    endif
+#  elif defined(__GNUC__) && __GNUC__ >= 4
+#    define TPP_API __attribute__((visibility("default")))
+#  else
+#    define TPP_API
+#  endif
+#endif
+
+#define TPP_MAX_CONTACTS 10
+#define TPP_DEFAULT_LOOKBACK_NS 8500000ULL
+
+/* Standard Linux input-event-codes button values. */
+#define TPP_BTN_LEFT   0x110U
+#define TPP_BTN_RIGHT  0x111U
+#define TPP_BTN_MIDDLE 0x112U
+
+typedef struct tpp_engine tpp_engine_t;
+
+typedef struct {
+    double width_mm;             /* required > 0; tpp_engine_create returns NULL otherwise */
+    double height_mm;            /* required > 0; tpp_engine_create returns NULL otherwise */
+    uint64_t lookback_ns;        /* 0 => default 8,500,000 ns */
+    bool is_buttonpad;           /* true on single-switch clickpads; enables 1/2/3-finger clickfinger */
+} tpp_device_info_t;
+
+typedef struct {
+    double pointer_scale;        /* default 1.0 */
+    double scroll_scale;         /* default 1.0 */
+    double dwt_timeout_s;        /* quiet window after non-modifier key press (default 0.300) */
+    double tap_drag_timeout_s;   /* max gap between tap lift and re-touch to hold BTN_LEFT (default 0.200) */
+    bool natural_scroll;         /* default true; false negates both scroll axes */
+    bool tap_to_click;           /* default true; maps 1/2/3-finger taps to left/right/middle */
+    bool tap_drag;               /* default true; holds BTN_LEFT when re-touching after a 1-finger tap */
+    bool momentum_enabled;       /* default true */
+    bool disable_while_typing;   /* default true */
+} tpp_config_t;
+
+typedef struct {
+    int32_t id;                  /* unique per finger touch until lift-off */
+    int32_t state;               /* 1=StartInRange, 2=Hover, 3=MakeTouch, 4=Touching, 5=BreakTouch */
+    double x_mm;                 /* distance from left edge (mm) */
+    double y_mm;                 /* distance from bottom edge (mm) */
+    double size;                 /* normalized contact area; pass 0.0 when unavailable */
+} tpp_contact_t;
+
+typedef enum {
+    TPP_PHASE_NONE = 0,
+    TPP_PHASE_MAY_BEGIN,
+    TPP_PHASE_BEGAN,
+    TPP_PHASE_CHANGED,
+    TPP_PHASE_ENDED,
+    TPP_PHASE_CANCELLED
+} tpp_phase_t;
+
+typedef enum {
+    TPP_BTN_NONE = 0,
+    TPP_BTN_PRESS,
+    TPP_BTN_RELEASE,
+    TPP_BTN_TAP                  /* emit press followed immediately by release */
+} tpp_btn_action_t;
+
+typedef struct {
+    double ptr_dx;
+    double ptr_dy;
+    double scroll_dx;
+    double scroll_dy;
+    double gesture_dx_mm;
+    double gesture_dy_mm;
+    uint32_t btn_code;           /* TPP_BTN_LEFT / RIGHT / MIDDLE, or 0 */
+    uint32_t btn_action;         /* tpp_btn_action_t value */
+    uint32_t scroll_phase;       /* tpp_phase_t value */
+    uint32_t momentum_phase;     /* tpp_phase_t value */
+    uint32_t gesture_phase;      /* tpp_phase_t value */
+    int32_t gesture_fingers;     /* retained on TPP_PHASE_ENDED; 0 when inactive */
+    bool scroll_stop_x;          /* true => emit wl_pointer::axis_stop(HORIZONTAL) */
+    bool scroll_stop_y;          /* true => emit wl_pointer::axis_stop(VERTICAL) */
+    bool momentum_caught;        /* true when finger touchdown cancelled active momentum */
+    bool need_vsync_tick;        /* keep calling tpp_tick_vsync() on each VBlank while true */
+} tpp_actions_t;
+
+/* Three-segment smooth acceleration curve (polynomial, tangent line, square-root taper). */
+typedef struct {
+    double x_scale;
+    double out_dpi;
+    double lin;
+    double par;
+    double cub;
+    double tlin;
+    double troot;
+    double max_gain;
+} tpp_curve_t;
+
+/* Low-level physics parameters exposed for tuning and conformance tests. */
+typedef struct {
+    double pad_width_mm;
+    double pad_height_mm;
+    double palm_edge_x_mm;
+    double palm_max_size;
+    double palm_pair_exempt_mm;
+    double scroll_max_span_mm;
+
+    double ptr_touchdown_mm;
+    double ptr_touchdown_fast_mm;
+    double ptr_touchdown_v_lo;
+    double ptr_touchdown_v_hi;
+    double ptr_holdoff_s;
+    double ptr_click_breakout_mm;
+    double ptr_click_ramp_s;
+    double ptr_bloom_rate;
+    double ptr_bloom_max_mm_s;
+    double ptr_breakout_mm;
+    double ptr_speed_ema_s;
+    tpp_curve_t ptr_curve;
+
+    double scroll_touchdown_mm;
+    double scroll_holdoff_s;
+    double scroll_bezel_top_mm;
+    double scroll_bezel_side_mm;
+    double scroll_bezel_bottom_mm;
+    double scroll_bezel_swipe_y_mm;
+    double scroll_bezel_swipe_orig_mm;
+    double scroll_bezel_swipe_dt_s;
+    double scroll_bezel_swipe_v_mm_s;
+    double scroll_bezel_holdoff_s;
+    double scroll_breakout_mm;
+    double scroll_break_min_size;
+    double scroll_speed_ema_s;
+    double scroll_low_rate_pt_s;
+    double scroll_low_knee_mm_s;
+    double scroll_natural_sign;
+    bool scroll_quantize_integers;
+    tpp_curve_t scroll_curve;
+
+    double momentum_min_raw_mm_s;
+    double momentum_axis_lock_ratio;
+    double momentum_launch_ema_s;
+    double momentum_launch_slow_ema_s;
+    double momentum_launch_slow_t_lo_s;
+    double momentum_launch_slow_t_hi_s;
+    double scroll_peel_min_size;
+    double momentum_boost_high;
+    double momentum_reversal_scale;
+    double momentum_reversal_window_s;
+    double momentum_max_speed_pt_s;
+    double momentum_ramp_s;
+    double momentum_ramp_start;
+    double momentum_ramp_v_knee_pt_s;
+    double momentum_ramp_v_slope;
+    double momentum_ramp_s0_max;
+    double momentum_tau_s;
+    double momentum_tau_tail_s;
+    double momentum_tau_v_lo_pt_s;
+    double momentum_tau_v_hi_pt_s;
+    double momentum_decel_max;
+    double momentum_stop_pt_s;
+    tpp_curve_t momentum_curve;
+} tpp_params_t;
+
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, x_mm) == 8, "tpp_contact_t.x_mm offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, y_mm) == 16, "tpp_contact_t.y_mm offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, size) == 24, "tpp_contact_t.size offset mismatch");
+_Static_assert(sizeof(tpp_contact_t) == 32, "tpp_contact_t size mismatch");
+_Static_assert(offsetof(tpp_actions_t, btn_code) == 48, "tpp_actions_t.btn_code offset mismatch");
+_Static_assert(offsetof(tpp_actions_t, gesture_fingers) == 68, "tpp_actions_t.gesture_fingers offset mismatch");
+_Static_assert(offsetof(tpp_actions_t, scroll_stop_x) == 72, "tpp_actions_t.scroll_stop_x offset mismatch");
+_Static_assert(offsetof(tpp_actions_t, need_vsync_tick) == 75, "tpp_actions_t.need_vsync_tick offset mismatch");
+#endif
+
+/* Populate default high-level configuration. */
+TPP_API void tpp_config_default(tpp_config_t *cfg);
+
+/* Populate default low-level physics parameters (continuous Wayland pixel mode). */
+TPP_API void tpp_params_default(tpp_params_t *params);
+
+/* Create an engine instance.
+ * Returns NULL if dev is NULL or width_mm <= 0 or height_mm <= 0 (or non-finite).
+ * Passing cfg == NULL applies tpp_config_default().
+ */
+TPP_API tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg);
+TPP_API void tpp_engine_destroy(tpp_engine_t *eng);
+
+/* Update runtime configuration without resetting active contacts. */
+TPP_API void tpp_engine_set_config(tpp_engine_t *eng, const tpp_config_t *cfg);
+
+/* Read or override low-level physics parameters (primarily for tuning and conformance tests). */
+TPP_API void tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out);
+TPP_API void tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params);
+
+/* Clear all active contacts, buffered frames, tap state, and momentum.
+ * Call on VT switch, suspend/resume, or SYN_DROPPED.
+ */
+TPP_API void tpp_engine_reset(tpp_engine_t *eng);
+
+/* Record one raw sensor frame (call on every evdev SYN_REPORT).
+ * Ordering contract: when a SYN_REPORT includes both contacts and physical button transitions,
+ * invoke tpp_push_contacts() before tpp_push_button().
+ * Returns true while the compositor must schedule tpp_tick_vsync() on each VBlank.
+ */
+TPP_API bool tpp_push_contacts(tpp_engine_t *eng,
+                               uint64_t t_ns,
+                               uint64_t hw_t_ns,
+                               const tpp_contact_t *contacts,
+                               int32_t n_contacts);
+
+/* Process a physical button press or release immediately without waiting for VBlank.
+ * Flushes the latest pushed contacts so clickfinger routing sees live fingers.
+ */
+TPP_API void tpp_push_button(tpp_engine_t *eng,
+                             uint64_t t_ns,
+                             uint32_t phys_btn_code,
+                             bool is_down,
+                             tpp_actions_t *out);
+
+/* Notify keyboard activity.
+ * Non-modifier key presses arm disable-while-typing (DWT) for dwt_timeout_s.
+ * Holding Ctrl/Alt/Super (modifiers_held == true) cancels active momentum and populates stop flags.
+ */
+TPP_API void tpp_notify_keyboard(tpp_engine_t *eng,
+                                 uint64_t t_ns,
+                                 bool is_modifier,
+                                 bool modifiers_held,
+                                 tpp_actions_t *out);
+
+/* Cancel active momentum when pointer focus changes or a surface unmaps.
+ * Dispatch any scroll_stop_x / scroll_stop_y flags set in out to the previous surface.
+ */
+TPP_API void tpp_notify_focus_changed(tpp_engine_t *eng,
+                                      uint64_t t_ns,
+                                      tpp_actions_t *out);
+
+/* Sample buffered contacts at target_present_ns and advance momentum by one display frame.
+ * Call once per VBlank right before sending Wayland frame callbacks while tpp_need_vsync_tick() is true.
+ */
+TPP_API void tpp_tick_vsync(tpp_engine_t *eng,
+                            uint64_t target_present_ns,
+                            uint64_t now_ns,
+                            tpp_actions_t *out);
+
+/* Return true while contacts are active/buffered, a tap-drag release timer is pending, or momentum coasts. */
+TPP_API bool tpp_need_vsync_tick(const tpp_engine_t *eng);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TOUCHPADPHYSICS_H */

@@ -1,0 +1,80 @@
+#ifndef TPP_TAP_CLICK_INTERNAL_H
+#define TPP_TAP_CLICK_INTERNAL_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "physics_model_internal.h"
+#include "touchpadphysics.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define TPP_TAP_MAX_DURATION_S 0.220
+#define TPP_TAP_MAX_MOVE_MM    2.0
+
+typedef enum {
+    TPP_TAP_IDLE = 0,
+    TPP_TAP_TOUCHING,
+    TPP_TAP_DEAD,
+    TPP_TAP_PENDING_DRAG,
+    TPP_TAP_DRAGGING
+} tpp_tap_state_t;
+
+typedef struct {
+    int32_t id;
+    double start_x_mm;
+    double start_y_mm;
+} tpp_tap_anchor_t;
+
+typedef struct {
+    tpp_tap_state_t state;
+    uint64_t start_ns;
+    uint64_t pending_lift_ns;
+    uint64_t drag_start_ns;
+    bool drag_moved;
+    bool pending_double_tap;
+    int max_fingers;
+    int n_anchors;
+    tpp_tap_anchor_t anchors[TPP_MAX_CONTACTS];
+    uint32_t held_virtual_btn;
+} tpp_tap_click_t;
+
+void tpp_tap_click_init(tpp_tap_click_t *tc);
+
+void tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
+                                 const tpp_model_t *model,
+                                 const tpp_config_t *cfg,
+                                 uint64_t t_ns,
+                                 const tpp_contact_t *contacts,
+                                 int n_contacts,
+                                 bool had_momentum_before,
+                                 bool momentum_cancelled,
+                                 uint32_t *btn_code_out,
+                                 uint32_t *btn_action_out);
+
+void tpp_tap_click_step_button(tpp_tap_click_t *tc,
+                               tpp_model_t *model,
+                               bool is_buttonpad,
+                               uint64_t t_ns,
+                               uint32_t phys_btn_code,
+                               bool is_down,
+                               uint32_t *btn_code_out,
+                               uint32_t *btn_action_out);
+
+void tpp_tap_click_tick(tpp_tap_click_t *tc,
+                        const tpp_config_t *cfg,
+                        uint64_t t_ns,
+                        uint32_t *btn_code_out,
+                        uint32_t *btn_action_out);
+
+bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tc);
+
+bool tpp_tap_click_is_dragging(const tpp_tap_click_t *tc);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TPP_TAP_CLICK_INTERNAL_H */
