@@ -11,6 +11,7 @@
 extern "C" {
 #endif
 
+#define TPP_EVDEV_DEFAULT_SLOTS     5
 #define TPP_EVDEV_MAX_SLOTS         16
 #define TPP_EVDEV_MAX_BUTTON_EVENTS 8
 

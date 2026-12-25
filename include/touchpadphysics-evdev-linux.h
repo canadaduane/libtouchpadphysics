@@ -19,14 +19,119 @@
 extern "C" {
 #endif
 
+/* Raw Linux evdev capability snapshot from EVIOCG* ioctls. */
+typedef struct {
+    uint8_t ev_bits[(EV_MAX / 8) + 1];
+    uint8_t abs_bits[(ABS_MAX / 8) + 1];
+    uint8_t prop_bits[(INPUT_PROP_MAX / 8) + 1];
+    struct input_absinfo mt_x;
+    struct input_absinfo mt_y;
+    struct input_absinfo mt_slot;
+    struct input_absinfo st_x;
+    struct input_absinfo st_y;
+    struct input_absinfo mt_major;
+} tpp_evdev_linux_probe_t;
+
 static inline bool tpp_evdev_linux_test_bit(const uint8_t *bits, size_t nbytes, unsigned int bit) {
     size_t idx = bit / 8U;
     if (idx >= nbytes) return false;
     return (bits[idx] & (uint8_t)(1U << (bit % 8U))) != 0;
 }
 
+/* Return true when probe bitmasks describe an indirect Type B MT touchpad. */
+static inline bool tpp_evdev_linux_has_mt_touchpad_bits(const tpp_evdev_linux_probe_t *probe) {
+    if (!probe) return false;
+    if (!tpp_evdev_linux_test_bit(probe->ev_bits, sizeof(probe->ev_bits), EV_ABS)) {
+        return false;
+    }
+    if (!tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits), ABS_MT_SLOT) ||
+        !tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits), ABS_MT_TRACKING_ID) ||
+        !tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits), ABS_MT_POSITION_X) ||
+        !tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits), ABS_MT_POSITION_Y)) {
+        return false;
+    }
+    if (tpp_evdev_linux_test_bit(probe->prop_bits, sizeof(probe->prop_bits), INPUT_PROP_DIRECT)) {
+        return false;
+    }
+    return true;
+}
+
+/* Validate and parse raw Linux evdev capability data without issuing syscalls.
+ * Writes caps_out (required) and dev_out (optional) only on success.
+ * Returns 0 on success, -EINVAL for NULL required pointers, or -ENOTSUP if unsupported.
+ */
+static inline int tpp_evdev_caps_from_linux_probe(const tpp_evdev_linux_probe_t *probe,
+                                                  tpp_evdev_caps_t *caps_out,
+                                                  tpp_device_info_t *dev_out) {
+    if (!probe || !caps_out) return -EINVAL;
+    if (!tpp_evdev_linux_has_mt_touchpad_bits(probe)) {
+        return -ENOTSUP;
+    }
+    if (probe->mt_x.maximum <= probe->mt_x.minimum ||
+        probe->mt_y.maximum <= probe->mt_y.minimum) {
+        return -ENOTSUP;
+    }
+
+    tpp_evdev_caps_t caps;
+    memset(&caps, 0, sizeof(caps));
+
+    caps.is_buttonpad = tpp_evdev_linux_test_bit(probe->prop_bits, sizeof(probe->prop_bits),
+                                                 INPUT_PROP_BUTTONPAD);
+
+    caps.x_min = probe->mt_x.minimum;
+    caps.x_max = probe->mt_x.maximum;
+    if (probe->mt_x.resolution > 0) {
+        caps.x_res = probe->mt_x.resolution;
+    } else if (tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits), ABS_X) &&
+               probe->st_x.resolution > 0) {
+        caps.x_res = probe->st_x.resolution;
+    }
+
+    caps.y_min = probe->mt_y.minimum;
+    caps.y_max = probe->mt_y.maximum;
+    if (probe->mt_y.resolution > 0) {
+        caps.y_res = probe->mt_y.resolution;
+    } else if (tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits), ABS_Y) &&
+               probe->st_y.resolution > 0) {
+        caps.y_res = probe->st_y.resolution;
+    }
+
+    int32_t num_slots = TPP_EVDEV_DEFAULT_SLOTS;
+    if (probe->mt_slot.minimum >= 0 && probe->mt_slot.maximum >= probe->mt_slot.minimum) {
+        int64_t span = (int64_t)probe->mt_slot.maximum - (int64_t)probe->mt_slot.minimum + 1;
+        if (span > TPP_EVDEV_MAX_SLOTS) {
+            num_slots = TPP_EVDEV_MAX_SLOTS;
+        } else if (span < 1) {
+            num_slots = 1;
+        } else {
+            num_slots = (int32_t)span;
+        }
+    }
+    caps.num_slots = num_slots;
+
+    caps.has_touch_major = tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits),
+                                                    ABS_MT_TOUCH_MAJOR);
+    caps.has_distance = tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits),
+                                                 ABS_MT_DISTANCE);
+    caps.has_tool_type = tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits),
+                                                  ABS_MT_TOOL_TYPE);
+
+    if (caps.has_touch_major) {
+        caps.major_min = probe->mt_major.minimum;
+        caps.major_max = probe->mt_major.maximum;
+        caps.major_res = probe->mt_major.resolution;
+    }
+
+    *caps_out = caps;
+    if (dev_out) {
+        tpp_evdev_caps_to_device_info(caps_out, dev_out);
+    }
+    return 0;
+}
+
 /* Configure evdev timestamps on fd to CLOCK_MONOTONIC. Returns 0 on success or -errno. */
 static inline int tpp_evdev_set_monotonic_clock(int fd) {
+    if (fd < 0) return -EINVAL;
 #ifdef CLOCK_MONOTONIC
     int clkid = CLOCK_MONOTONIC;
 #else
@@ -40,96 +145,64 @@ static inline int tpp_evdev_set_monotonic_clock(int fd) {
 }
 
 /* Query Linux evdev MT capabilities via direct EVIOCG* ioctls.
- * Populates caps_out (required) and dev_out (optional).
+ * Writes caps_out (required) and dev_out (optional) only on success.
  * Returns 0 on success, -ENOTSUP if fd is not an indirect MT touchpad, or negative errno.
  */
 static inline int tpp_evdev_caps_from_fd(int fd,
                                          tpp_evdev_caps_t *caps_out,
                                          tpp_device_info_t *dev_out) {
     if (fd < 0 || !caps_out) return -EINVAL;
-    memset(caps_out, 0, sizeof(*caps_out));
 
-    uint8_t ev_bits[(EV_MAX / 8) + 1];
-    uint8_t abs_bits[(ABS_MAX / 8) + 1];
-    uint8_t prop_bits[(INPUT_PROP_MAX / 8) + 1];
-    memset(ev_bits, 0, sizeof(ev_bits));
-    memset(abs_bits, 0, sizeof(abs_bits));
-    memset(prop_bits, 0, sizeof(prop_bits));
+    tpp_evdev_linux_probe_t probe;
+    memset(&probe, 0, sizeof(probe));
 
-    if (ioctl(fd, EVIOCGBIT(0, sizeof(ev_bits)), ev_bits) < 0) {
+    if (ioctl(fd, EVIOCGBIT(0, sizeof(probe.ev_bits)), probe.ev_bits) < 0) {
         return -errno;
     }
-    if (!tpp_evdev_linux_test_bit(ev_bits, sizeof(ev_bits), EV_ABS)) {
+    if (!tpp_evdev_linux_test_bit(probe.ev_bits, sizeof(probe.ev_bits), EV_ABS)) {
         return -ENOTSUP;
     }
-    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), abs_bits) < 0) {
+    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(probe.abs_bits)), probe.abs_bits) < 0) {
         return -errno;
     }
-    if (!tpp_evdev_linux_test_bit(abs_bits, sizeof(abs_bits), ABS_MT_SLOT) ||
-        !tpp_evdev_linux_test_bit(abs_bits, sizeof(abs_bits), ABS_MT_TRACKING_ID) ||
-        !tpp_evdev_linux_test_bit(abs_bits, sizeof(abs_bits), ABS_MT_POSITION_X) ||
-        !tpp_evdev_linux_test_bit(abs_bits, sizeof(abs_bits), ABS_MT_POSITION_Y)) {
+    if (ioctl(fd, EVIOCGPROP(sizeof(probe.prop_bits)), probe.prop_bits) < 0) {
+        return -errno;
+    }
+    if (!tpp_evdev_linux_has_mt_touchpad_bits(&probe)) {
         return -ENOTSUP;
     }
 
-    if (ioctl(fd, EVIOCGPROP(sizeof(prop_bits)), prop_bits) >= 0) {
-        if (tpp_evdev_linux_test_bit(prop_bits, sizeof(prop_bits), INPUT_PROP_DIRECT)) {
-            return -ENOTSUP;
+    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &probe.mt_x) < 0) return -errno;
+    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &probe.mt_y) < 0) return -errno;
+    if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &probe.mt_slot) < 0) return -errno;
+
+    if (tpp_evdev_linux_test_bit(probe.abs_bits, sizeof(probe.abs_bits), ABS_X)) {
+        struct input_absinfo tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        if (ioctl(fd, EVIOCGABS(ABS_X), &tmp) == 0) {
+            probe.st_x = tmp;
         }
-        caps_out->is_buttonpad = tpp_evdev_linux_test_bit(prop_bits, sizeof(prop_bits), INPUT_PROP_BUTTONPAD);
     }
-
-    struct input_absinfo ax, ay, ax_st, ay_st, aslot;
-    memset(&ax, 0, sizeof(ax));
-    memset(&ay, 0, sizeof(ay));
-    memset(&ax_st, 0, sizeof(ax_st));
-    memset(&ay_st, 0, sizeof(ay_st));
-    memset(&aslot, 0, sizeof(aslot));
-
-    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &ax) < 0) return -errno;
-    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &ay) < 0) return -errno;
-    if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &aslot) < 0) return -errno;
-
-    bool have_st_x = tpp_evdev_linux_test_bit(abs_bits, sizeof(abs_bits), ABS_X) &&
-                     (ioctl(fd, EVIOCGABS(ABS_X), &ax_st) == 0);
-    bool have_st_y = tpp_evdev_linux_test_bit(abs_bits, sizeof(abs_bits), ABS_Y) &&
-                     (ioctl(fd, EVIOCGABS(ABS_Y), &ay_st) == 0);
-
-    caps_out->x_min = ax.minimum;
-    caps_out->x_max = ax.maximum;
-    caps_out->x_res = (ax.resolution > 0) ? ax.resolution : (have_st_x ? ax_st.resolution : 0);
-
-    caps_out->y_min = ay.minimum;
-    caps_out->y_max = ay.maximum;
-    caps_out->y_res = (ay.resolution > 0) ? ay.resolution : (have_st_y ? ay_st.resolution : 0);
-
-    int32_t slots = (aslot.maximum >= aslot.minimum) ? (aslot.maximum - aslot.minimum + 1) : 5;
-    if (slots <= 0) slots = 5;
-    if (slots > TPP_EVDEV_MAX_SLOTS) slots = TPP_EVDEV_MAX_SLOTS;
-    caps_out->num_slots = slots;
-
-    caps_out->has_touch_major = tpp_evdev_linux_test_bit(abs_bits, sizeof(abs_bits), ABS_MT_TOUCH_MAJOR);
-    caps_out->has_distance = tpp_evdev_linux_test_bit(abs_bits, sizeof(abs_bits), ABS_MT_DISTANCE);
-    caps_out->has_tool_type = tpp_evdev_linux_test_bit(abs_bits, sizeof(abs_bits), ABS_MT_TOOL_TYPE);
-
-    if (caps_out->has_touch_major) {
-        struct input_absinfo am;
-        memset(&am, 0, sizeof(am));
-        if (ioctl(fd, EVIOCGABS(ABS_MT_TOUCH_MAJOR), &am) == 0) {
-            caps_out->major_min = am.minimum;
-            caps_out->major_max = am.maximum;
-            caps_out->major_res = am.resolution;
+    if (tpp_evdev_linux_test_bit(probe.abs_bits, sizeof(probe.abs_bits), ABS_Y)) {
+        struct input_absinfo tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        if (ioctl(fd, EVIOCGABS(ABS_Y), &tmp) == 0) {
+            probe.st_y = tmp;
+        }
+    }
+    if (tpp_evdev_linux_test_bit(probe.abs_bits, sizeof(probe.abs_bits), ABS_MT_TOUCH_MAJOR)) {
+        struct input_absinfo tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        if (ioctl(fd, EVIOCGABS(ABS_MT_TOUCH_MAJOR), &tmp) == 0) {
+            probe.mt_major = tmp;
         }
     }
 
-    if (dev_out) {
-        tpp_evdev_caps_to_device_info(caps_out, dev_out);
-    }
-    return 0;
+    return tpp_evdev_caps_from_linux_probe(&probe, caps_out, dev_out);
 }
 
 /* Synchronize all MT slots from the kernel via EVIOCGMTSLOTS (for open or SYN_DROPPED recovery).
- * Returns 0 on success or negative errno.
+ * Leaves dec untouched if any ioctl fails. Returns 0 on success or negative errno.
  */
 static inline int tpp_evdev_sync_from_fd(int fd,
                                          const tpp_evdev_caps_t *caps,
@@ -137,7 +210,7 @@ static inline int tpp_evdev_sync_from_fd(int fd,
     if (fd < 0 || !caps || !dec) return -EINVAL;
 
     int32_t n = caps->num_slots;
-    if (n <= 0) n = 5;
+    if (n <= 0) n = TPP_EVDEV_DEFAULT_SLOTS;
     if (n > TPP_EVDEV_MAX_SLOTS) n = TPP_EVDEV_MAX_SLOTS;
 
     struct {
@@ -162,23 +235,22 @@ static inline int tpp_evdev_sync_from_fd(int fd,
 
     if (caps->has_touch_major) {
         maj.code = ABS_MT_TOUCH_MAJOR;
-        (void)ioctl(fd, EVIOCGMTSLOTS(req_len), &maj);
+        if (ioctl(fd, EVIOCGMTSLOTS(req_len), &maj) < 0) return -errno;
     }
     if (caps->has_distance) {
         dist.code = ABS_MT_DISTANCE;
-        (void)ioctl(fd, EVIOCGMTSLOTS(req_len), &dist);
+        if (ioctl(fd, EVIOCGMTSLOTS(req_len), &dist) < 0) return -errno;
     }
     if (caps->has_tool_type) {
         tool.code = ABS_MT_TOOL_TYPE;
-        (void)ioctl(fd, EVIOCGMTSLOTS(req_len), &tool);
+        if (ioctl(fd, EVIOCGMTSLOTS(req_len), &tool) < 0) return -errno;
     }
 
     struct input_absinfo aslot;
     memset(&aslot, 0, sizeof(aslot));
-    if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &aslot) == 0) {
-        tpp_evdev_decoder_set_current_slot(dec, aslot.value);
-    }
+    if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &aslot) < 0) return -errno;
 
+    tpp_evdev_decoder_set_current_slot(dec, aslot.value);
     for (int32_t s = 0; s < n; s++) {
         tpp_evdev_decoder_sync_slot(dec, s, tid.values[s], rx.values[s], ry.values[s],
                                     maj.values[s], dist.values[s],

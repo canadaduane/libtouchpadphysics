@@ -519,11 +519,353 @@ static void test_hover_bounce_and_type_b_attribute_persistence(void) {
     tpp_evdev_decoder_destroy(dec);
 }
 
+static void test_decoder_boundary_limits_and_reset(void) {
+    /* Button overflow (> TPP_EVDEV_MAX_BUTTON_EVENTS = 8) clamps cleanly to 8. */
+    tpp_evdev_caps_t caps = sample_caps();
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, NULL);
+    TPP_REQUIRE(dec != NULL);
+
+    tpp_evdev_frame_t f;
+    uint64_t t = 7000000000ULL;
+    for (int i = 0; i < TPP_EVDEV_MAX_BUTTON_EVENTS + 4; i++) {
+        uint16_t code = (i % 2 == 0) ? TPP_BTN_LEFT : TPP_BTN_RIGHT;
+        int32_t val = (i % 2 == 0) ? 1 : 0;
+        tpp_evdev_decoder_feed(dec, TPP_EV_KEY, code, val, t + (uint64_t)i, &f);
+    }
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t + 100, &f));
+    TPP_CHECK_EQ_I64(f.n_buttons, TPP_EVDEV_MAX_BUTTON_EVENTS);
+    for (int i = 0; i < TPP_EVDEV_MAX_BUTTON_EVENTS; i++) {
+        uint32_t expected_code = (i % 2 == 0) ? TPP_BTN_LEFT : TPP_BTN_RIGHT;
+        bool expected_pressed = (i % 2 == 0);
+        TPP_CHECK_EQ_U64(f.buttons[i].t_ns, t + (uint64_t)i);
+        TPP_CHECK_EQ_U64(f.buttons[i].code, expected_code);
+        TPP_CHECK(f.buttons[i].pressed == expected_pressed);
+    }
+
+    /* Reset clears active slots, pending buttons, syn_dropped, and resets cur_slot to 0. */
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 1, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 100, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 100, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 1, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 2, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 200, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 200, t, &f);
+    tpp_evdev_decoder_set_current_slot(dec, -1);
+    tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_DROPPED, 0, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_KEY, TPP_BTN_LEFT, 1, t, &f);
+
+    tpp_evdev_decoder_reset(dec);
+
+    /* Without ABS_MT_SLOT, updates must land in slot 0 after reset. */
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 77, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 300, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 200, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK(!f.syn_dropped);
+    TPP_CHECK_EQ_I64(f.n_buttons, 0);
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_EQ_I64(f.contacts[0].id, 77);
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_MAKE_TOUCH);
+    TPP_CHECK_NEAR(f.contacts[0].x_mm, 30.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].y_mm, 60.0, 1e-6);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, -1, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 0);
+    tpp_evdev_decoder_destroy(dec);
+
+    /* Activating 12 slots (> TPP_MAX_CONTACTS = 10) still advances phases on slots 10..11. */
+    tpp_evdev_caps_t caps12 = sample_caps();
+    caps12.num_slots = 12;
+    tpp_evdev_decoder_t *dec12 = tpp_evdev_decoder_create(&caps12, NULL);
+    TPP_REQUIRE(dec12 != NULL);
+
+    t += 7000000ULL;
+    for (int32_t s = 0; s < 12; s++) {
+        tpp_evdev_decoder_feed(dec12, TPP_EV_ABS, TPP_ABS_MT_SLOT, s, t, &f);
+        tpp_evdev_decoder_feed(dec12, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 100 + s, t, &f);
+        tpp_evdev_decoder_feed(dec12, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 50 * s, t, &f);
+        tpp_evdev_decoder_feed(dec12, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 40 * s, t, &f);
+    }
+    TPP_CHECK(tpp_evdev_decoder_feed(dec12, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, TPP_MAX_CONTACTS);
+    for (int32_t i = 0; i < TPP_MAX_CONTACTS; i++) {
+        TPP_CHECK_EQ_I64(f.contacts[i].id, 100 + i);
+        TPP_CHECK_EQ_I64(f.contacts[i].state, TPP_CONTACT_MAKE_TOUCH);
+    }
+
+    t += 7000000ULL;
+    for (int32_t s = 0; s < 6; s++) {
+        tpp_evdev_decoder_feed(dec12, TPP_EV_ABS, TPP_ABS_MT_SLOT, s, t, &f);
+        tpp_evdev_decoder_feed(dec12, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, -1, t, &f);
+    }
+    TPP_CHECK(tpp_evdev_decoder_feed(dec12, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 6);
+    for (int32_t i = 0; i < 6; i++) {
+        TPP_CHECK_EQ_I64(f.contacts[i].id, 106 + i);
+        TPP_CHECK_EQ_I64(f.contacts[i].state, TPP_CONTACT_TOUCHING);
+    }
+    tpp_evdev_decoder_destroy(dec12);
+
+    /* major_res == 0 uses 0.25 * (major_max - major_min), including 64-bit spans. */
+    tpp_evdev_caps_t major_caps = sample_caps();
+    major_caps.major_res = 0;
+    major_caps.major_min = -1000000000;
+    major_caps.major_max = 2000000000; /* 3e9 exceeds INT32_MAX; typical_major = 750000000.0 */
+    tpp_evdev_decoder_t *dec_major = tpp_evdev_decoder_create(&major_caps, NULL);
+    TPP_REQUIRE(dec_major != NULL);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec_major, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec_major, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 1, t, &f);
+    tpp_evdev_decoder_feed(dec_major, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 600, t, &f);
+    tpp_evdev_decoder_feed(dec_major, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 400, t, &f);
+    tpp_evdev_decoder_feed(dec_major, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MAJOR, 750000000, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec_major, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_NEAR(f.contacts[0].size, 1.0, 1e-6);
+    tpp_evdev_decoder_destroy(dec_major);
+
+    /* num_slots <= 0 defaults to TPP_EVDEV_DEFAULT_SLOTS (5). */
+    const int32_t nonpositive_slots[2] = { 0, -3 };
+    for (size_t i = 0; i < 2; i++) {
+        tpp_evdev_caps_t zero_slots = sample_caps();
+        zero_slots.num_slots = nonpositive_slots[i];
+        tpp_evdev_decoder_t *dec_def = tpp_evdev_decoder_create(&zero_slots, NULL);
+        TPP_REQUIRE(dec_def != NULL);
+
+        t += 7000000ULL;
+        tpp_evdev_decoder_feed(dec_def, TPP_EV_ABS, TPP_ABS_MT_SLOT, TPP_EVDEV_DEFAULT_SLOTS - 1, t, &f);
+        tpp_evdev_decoder_feed(dec_def, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 40, t, &f);
+        tpp_evdev_decoder_feed(dec_def, TPP_EV_ABS, TPP_ABS_MT_SLOT, TPP_EVDEV_DEFAULT_SLOTS, t, &f);
+        tpp_evdev_decoder_feed(dec_def, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 41, t, &f);
+        TPP_CHECK(tpp_evdev_decoder_feed(dec_def, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+        TPP_CHECK_EQ_I64(f.n_contacts, 1);
+        TPP_CHECK_EQ_I64(f.contacts[0].id, 40);
+        tpp_evdev_decoder_destroy(dec_def);
+    }
+
+    /* num_slots > TPP_EVDEV_MAX_SLOTS (16) clamps to 16. */
+    tpp_evdev_caps_t big_slots = sample_caps();
+    big_slots.num_slots = 32;
+    tpp_evdev_decoder_t *dec_max = tpp_evdev_decoder_create(&big_slots, NULL);
+    TPP_REQUIRE(dec_max != NULL);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec_max, TPP_EV_ABS, TPP_ABS_MT_SLOT, TPP_EVDEV_MAX_SLOTS - 1, t, &f);
+    tpp_evdev_decoder_feed(dec_max, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 50, t, &f);
+    tpp_evdev_decoder_feed(dec_max, TPP_EV_ABS, TPP_ABS_MT_SLOT, TPP_EVDEV_MAX_SLOTS, t, &f);
+    tpp_evdev_decoder_feed(dec_max, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 51, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec_max, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_EQ_I64(f.contacts[0].id, 50);
+    tpp_evdev_decoder_destroy(dec_max);
+}
+
+#ifdef __linux__
+static void set_linux_bit(uint8_t *bits, size_t nbytes, unsigned int bit) {
+    size_t idx = bit / 8U;
+    if (idx < nbytes) {
+        bits[idx] |= (uint8_t)(1U << (bit % 8U));
+    }
+}
+
+static void clear_linux_bit(uint8_t *bits, size_t nbytes, unsigned int bit) {
+    size_t idx = bit / 8U;
+    if (idx < nbytes) {
+        bits[idx] &= (uint8_t)~(1U << (bit % 8U));
+    }
+}
+
+static tpp_evdev_linux_probe_t sample_linux_probe(void) {
+    tpp_evdev_linux_probe_t p;
+    memset(&p, 0, sizeof(p));
+    set_linux_bit(p.ev_bits, sizeof(p.ev_bits), EV_ABS);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_SLOT);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_TRACKING_ID);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_POSITION_X);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_POSITION_Y);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_TOUCH_MAJOR);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_DISTANCE);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_TOOL_TYPE);
+    set_linux_bit(p.prop_bits, sizeof(p.prop_bits), INPUT_PROP_BUTTONPAD);
+
+    p.mt_x.minimum = 0;
+    p.mt_x.maximum = 1200;
+    p.mt_x.resolution = 10;
+
+    p.mt_y.minimum = 0;
+    p.mt_y.maximum = 800;
+    p.mt_y.resolution = 10;
+
+    p.mt_slot.minimum = 0;
+    p.mt_slot.maximum = 4;
+
+    p.mt_major.minimum = 0;
+    p.mt_major.maximum = 400;
+    p.mt_major.resolution = 10;
+    return p;
+}
+#endif
+
 static void test_linux_helper_invalid_fd(void) {
 #ifdef __linux__
-    tpp_evdev_caps_t caps;
+    tpp_evdev_caps_t caps = sample_caps();
     tpp_device_info_t info;
-    TPP_CHECK(tpp_evdev_caps_from_fd(-1, &caps, &info) < 0);
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, NULL);
+    TPP_REQUIRE(dec != NULL);
+
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_fd(-1, &caps, &info), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_fd(-1, &caps, NULL), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_fd(0, NULL, &info), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_fd(-1, NULL, NULL), -EINVAL);
+
+    TPP_CHECK_EQ_I64(tpp_evdev_sync_from_fd(-1, &caps, dec), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_sync_from_fd(0, NULL, dec), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_sync_from_fd(0, &caps, NULL), -EINVAL);
+
+    TPP_CHECK_EQ_I64(tpp_evdev_set_monotonic_clock(-1), -EINVAL);
+
+    tpp_evdev_decoder_destroy(dec);
+#endif
+}
+
+static void test_linux_probe_capability_parsing(void) {
+#ifdef __linux__
+    tpp_evdev_linux_probe_t valid = sample_linux_probe();
+    tpp_evdev_caps_t sentinel;
+    memset(&sentinel, 0x5A, sizeof(sentinel));
+    tpp_evdev_caps_t out = sentinel;
+    tpp_device_info_t dev;
+
+    /* NULL argument guards. */
+    TPP_CHECK(!tpp_evdev_linux_has_mt_touchpad_bits(NULL));
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(NULL, &out, &dev), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&valid, NULL, &dev), -EINVAL);
+    TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    /* Missing EV_ABS rejects with -ENOTSUP and leaves caps_out untouched. */
+    tpp_evdev_linux_probe_t p = valid;
+    clear_linux_bit(p.ev_bits, sizeof(p.ev_bits), EV_ABS);
+    TPP_CHECK(!tpp_evdev_linux_has_mt_touchpad_bits(&p));
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), -ENOTSUP);
+    TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    /* Missing each required ABS_MT_* bit rejects with -ENOTSUP without mutating caps_out. */
+    const unsigned int req_bits[4] = {
+        ABS_MT_SLOT,
+        ABS_MT_TRACKING_ID,
+        ABS_MT_POSITION_X,
+        ABS_MT_POSITION_Y,
+    };
+    for (size_t i = 0; i < 4; i++) {
+        p = valid;
+        clear_linux_bit(p.abs_bits, sizeof(p.abs_bits), req_bits[i]);
+        TPP_CHECK(!tpp_evdev_linux_has_mt_touchpad_bits(&p));
+        TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), -ENOTSUP);
+        TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
+    }
+
+    /* INPUT_PROP_DIRECT touchscreen rejects with -ENOTSUP without mutating caps_out. */
+    p = valid;
+    set_linux_bit(p.prop_bits, sizeof(p.prop_bits), INPUT_PROP_DIRECT);
+    TPP_CHECK(!tpp_evdev_linux_has_mt_touchpad_bits(&p));
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), -ENOTSUP);
+    TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    /* Degenerate X and Y ranges reject with -ENOTSUP without mutating caps_out. */
+    p = valid;
+    p.mt_x.maximum = p.mt_x.minimum;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), -ENOTSUP);
+    TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    p = valid;
+    p.mt_x.maximum = p.mt_x.minimum - 1;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), -ENOTSUP);
+    TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    p = valid;
+    p.mt_y.maximum = p.mt_y.minimum;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), -ENOTSUP);
+    TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    p = valid;
+    p.mt_y.maximum = p.mt_y.minimum - 5;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), -ENOTSUP);
+    TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    /* Full valid buttonpad probe populates caps_out and dev_out, and works with dev_out == NULL. */
+    TPP_CHECK(tpp_evdev_linux_has_mt_touchpad_bits(&valid));
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&valid, &out, &dev), 0);
+    TPP_CHECK_EQ_I64(out.x_min, 0);
+    TPP_CHECK_EQ_I64(out.x_max, 1200);
+    TPP_CHECK_EQ_I64(out.x_res, 10);
+    TPP_CHECK_EQ_I64(out.y_min, 0);
+    TPP_CHECK_EQ_I64(out.y_max, 800);
+    TPP_CHECK_EQ_I64(out.y_res, 10);
+    TPP_CHECK_EQ_I64(out.num_slots, 5);
+    TPP_CHECK_EQ_I64(out.major_min, 0);
+    TPP_CHECK_EQ_I64(out.major_max, 400);
+    TPP_CHECK_EQ_I64(out.major_res, 10);
+    TPP_CHECK(out.is_buttonpad);
+    TPP_CHECK(out.has_touch_major);
+    TPP_CHECK(out.has_distance);
+    TPP_CHECK(out.has_tool_type);
+    TPP_CHECK_NEAR(dev.width_mm, 120.0, 1e-6);
+    TPP_CHECK_NEAR(dev.height_mm, 80.0, 1e-6);
+    TPP_CHECK(dev.is_buttonpad);
+
+    tpp_evdev_caps_t out_no_dev;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&valid, &out_no_dev, NULL), 0);
+    TPP_CHECK(memcmp(&out, &out_no_dev, sizeof(out)) == 0);
+
+    /* Zero mt_x/mt_y resolution falls back to positive st_x/st_y only when ABS_X/ABS_Y is set. */
+    p = valid;
+    p.mt_x.resolution = 0;
+    p.mt_y.resolution = 0;
+    p.st_x.resolution = 12;
+    p.st_y.resolution = 15;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), 0);
+    TPP_CHECK_EQ_I64(out.x_res, 0);
+    TPP_CHECK_EQ_I64(out.y_res, 0);
+
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_X);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_Y);
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), 0);
+    TPP_CHECK_EQ_I64(out.x_res, 12);
+    TPP_CHECK_EQ_I64(out.y_res, 15);
+    TPP_CHECK_NEAR(dev.width_mm, 100.0, 1e-6);
+    TPP_CHECK_NEAR(dev.height_mm, 800.0 / 15.0, 1e-6);
+
+    /* Parser ignores negative st_x and st_y fallback resolutions. */
+    p.st_x.resolution = -12;
+    p.st_y.resolution = -15;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), 0);
+    TPP_CHECK_EQ_I64(out.x_res, 0);
+    TPP_CHECK_EQ_I64(out.y_res, 0);
+
+    /* Slot span overflow, inverted range, and negative range handling. */
+    p = valid;
+    p.mt_slot.minimum = 0;
+    p.mt_slot.maximum = INT32_MAX;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, NULL), 0);
+    TPP_CHECK_EQ_I64(out.num_slots, TPP_EVDEV_MAX_SLOTS);
+
+    p = valid;
+    p.mt_slot.minimum = 4;
+    p.mt_slot.maximum = 1;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, NULL), 0);
+    TPP_CHECK_EQ_I64(out.num_slots, TPP_EVDEV_DEFAULT_SLOTS);
+
+    p = valid;
+    p.mt_slot.minimum = -10;
+    p.mt_slot.maximum = -5;
+    TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, NULL), 0);
+    TPP_CHECK_EQ_I64(out.num_slots, TPP_EVDEV_DEFAULT_SLOTS);
 #endif
 }
 
@@ -536,6 +878,8 @@ int main(void) {
     TPP_RUN_TEST(test_out_of_range_slot_does_not_corrupt_previous_slot);
     TPP_RUN_TEST(test_null_frame_out_advances_slot_phase);
     TPP_RUN_TEST(test_hover_bounce_and_type_b_attribute_persistence);
+    TPP_RUN_TEST(test_decoder_boundary_limits_and_reset);
     TPP_RUN_TEST(test_linux_helper_invalid_fd);
+    TPP_RUN_TEST(test_linux_probe_capability_parsing);
     return tpp_test_finish();
 }

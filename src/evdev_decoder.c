@@ -4,7 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define TPP_EVDEV_PALM_SENTINEL_SIZE 10.0
+#define TPP_EVDEV_PALM_SENTINEL_SIZE  10.0
+#define TPP_EVDEV_FALLBACK_WIDTH_MM   100.0
+#define TPP_EVDEV_FALLBACK_HEIGHT_MM  70.0
+#define TPP_EVDEV_TYPICAL_FINGER_MM   10.0
+#define TPP_EVDEV_MAJOR_FALLBACK_FRAC 0.25
 
 typedef enum {
     TPP_SLOT_INACTIVE = 0,
@@ -83,8 +87,10 @@ static tpp_contact_state_t step_slot_phase(tpp_slot_phase_t *phase, bool hoverin
 void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info_t *dev_out) {
     if (!caps || !dev_out) return;
     memset(dev_out, 0, sizeof(*dev_out));
-    dev_out->width_mm = compute_dim_mm(caps->x_min, caps->x_max, caps->x_res, 100.0);
-    dev_out->height_mm = compute_dim_mm(caps->y_min, caps->y_max, caps->y_res, 70.0);
+    dev_out->width_mm = compute_dim_mm(caps->x_min, caps->x_max, caps->x_res,
+                                       TPP_EVDEV_FALLBACK_WIDTH_MM);
+    dev_out->height_mm = compute_dim_mm(caps->y_min, caps->y_max, caps->y_res,
+                                        TPP_EVDEV_FALLBACK_HEIGHT_MM);
     dev_out->lookback_ns = 0;
     dev_out->is_buttonpad = caps->is_buttonpad;
 }
@@ -117,16 +123,17 @@ tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps,
     dec->y_scale = dec->height_mm / (double)((int64_t)caps->y_max - (int64_t)caps->y_min);
 
     int32_t slots = caps->num_slots;
-    if (slots <= 0) slots = 5;
+    if (slots <= 0) slots = TPP_EVDEV_DEFAULT_SLOTS;
     if (slots > TPP_EVDEV_MAX_SLOTS) slots = TPP_EVDEV_MAX_SLOTS;
     dec->num_slots = slots;
 
     if (caps->has_touch_major) {
         if (caps->major_res > 0) {
-            /* Typical fingertip contact diameter (~10 mm) maps to normalized size 1.0. */
-            dec->typical_major = 10.0 * (double)caps->major_res;
+            /* Map a typical 10 mm fingertip diameter to normalized size 1.0. */
+            dec->typical_major = TPP_EVDEV_TYPICAL_FINGER_MM * (double)caps->major_res;
         } else if (caps->major_max > caps->major_min) {
-            dec->typical_major = 0.25 * (double)(caps->major_max - caps->major_min);
+            dec->typical_major = TPP_EVDEV_MAJOR_FALLBACK_FRAC *
+                                 (double)((int64_t)caps->major_max - (int64_t)caps->major_min);
         }
     }
 
