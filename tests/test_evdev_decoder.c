@@ -53,6 +53,11 @@ _Static_assert(offsetof(tpp_event_batch_t, need_vsync_tick) == 5, "tpp_event_bat
 _Static_assert(offsetof(tpp_event_batch_t, reserved) == 6, "tpp_event_batch_t.reserved");
 _Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events");
 
+_Static_assert(sizeof(tpp_evdev_button_t) == 16, "tpp_evdev_button_t size");
+_Static_assert(offsetof(tpp_evdev_button_t, t_ns) == 0, "tpp_evdev_button_t.t_ns");
+_Static_assert(offsetof(tpp_evdev_button_t, code) == 8, "tpp_evdev_button_t.code");
+_Static_assert(offsetof(tpp_evdev_button_t, pressed) == 12, "tpp_evdev_button_t.pressed");
+
 static tpp_evdev_caps_t sample_caps(void) {
     tpp_evdev_caps_t c;
     memset(&c, 0, sizeof(c));
@@ -184,7 +189,7 @@ static void test_hover_and_palm_and_buttons(void) {
     TPP_CHECK(f.contacts[0].size >= 9.9);
     TPP_CHECK_EQ_I64(f.n_buttons, 1);
     TPP_CHECK_EQ_U64(f.buttons[0].code, TPP_BTN_LEFT);
-    TPP_CHECK(f.buttons[0].down);
+    TPP_CHECK(f.buttons[0].pressed);
     TPP_CHECK_EQ_U64(f.buttons[0].t_ns, t);
 
     tpp_evdev_decoder_destroy(dec);

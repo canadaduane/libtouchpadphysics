@@ -820,9 +820,9 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *sc_p,
                 }
             }
         }
-        out->scroll_phase = TPP_PHASE_ENDED;
+        out->scroll_phase = TPP_MODEL_PHASE_ENDED;
     } else if (sc->state == TPP_SCROLL_HOLD_NORMAL || sc->state == TPP_SCROLL_HOLD_BEZEL) {
-        out->scroll_phase = TPP_PHASE_CANCELLED;
+        out->scroll_phase = TPP_MODEL_PHASE_CANCELLED;
     }
     sc->state = TPP_SCROLL_IDLE;
     scroll_fsm_reset_filters(sc);
@@ -884,7 +884,7 @@ static void scroll_fsm_unlock(const tpp_scroll_params_t *sc_p,
     else if (udx < -1e-6) sc->anchor_mm.x += h;
     if (udy > 1e-6) sc->anchor_mm.y -= h;
     else if (udy < -1e-6) sc->anchor_mm.y += h;
-    out->scroll_phase = TPP_PHASE_BEGAN;
+    out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
 }
 
 static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
@@ -912,10 +912,10 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
         if (sc->hold_s < 0.0) sc->hold_s = 0.0;
         if (!needs_hold) {
             sc->state = TPP_SCROLL_ACTIVE;
-            out->scroll_phase = TPP_PHASE_BEGAN;
+            out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
         } else {
             sc->state = in_bezel ? TPP_SCROLL_HOLD_BEZEL : TPP_SCROLL_HOLD_NORMAL;
-            out->scroll_phase = TPP_PHASE_MAY_BEGIN;
+            out->scroll_phase = TPP_MODEL_PHASE_MAY_BEGIN;
         }
         sc->anchor_mm = centroid;
         scroll_fsm_reset_filters(sc);
@@ -923,11 +923,11 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
         sc->contact_ids[0] = c0->contact.id;
         sc->contact_ids[1] = c1->contact.id;
         sc->anchor_mm = centroid;
-        out->scroll_phase = (sc->state == TPP_SCROLL_ACTIVE) ? TPP_PHASE_CHANGED : TPP_PHASE_MAY_BEGIN;
+        out->scroll_phase = (sc->state == TPP_SCROLL_ACTIVE) ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
     } else {
         double dt_s = ns_diff_s(hw_t_ns, sc->prev_hw_ns);
         if (dt_s < 0.001) {
-            out->scroll_phase = (sc->state == TPP_SCROLL_ACTIVE) ? TPP_PHASE_CHANGED : TPP_PHASE_MAY_BEGIN;
+            out->scroll_phase = (sc->state == TPP_SCROLL_ACTIVE) ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
             return;
         }
 
@@ -945,11 +945,11 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
                 if (ns_diff_s(hw_t_ns, sc->touchdown_hw_ns) >= sc->hold_s && dist >= sc_p->touchdown_mm) {
                     scroll_fsm_unlock(sc_p, natural_sign, sc, centroid, cancel_dir, out);
                 } else {
-                    out->scroll_phase = TPP_PHASE_MAY_BEGIN;
+                    out->scroll_phase = TPP_MODEL_PHASE_MAY_BEGIN;
                 }
             } else {
                 sc->anchor_mm = centroid;
-                out->scroll_phase = TPP_PHASE_CHANGED;
+                out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
             }
         } else {
             double raw_dx = centroid.x - sc->prev_centroid_mm.x;
@@ -973,7 +973,7 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
                 if (ns_diff_s(hw_t_ns, sc->touchdown_hw_ns) >= sc->hold_s && dist >= sc_p->touchdown_mm) {
                     scroll_fsm_unlock(sc_p, natural_sign, sc, centroid, cancel_dir, out);
                 } else {
-                    out->scroll_phase = TPP_PHASE_MAY_BEGIN;
+                    out->scroll_phase = TPP_MODEL_PHASE_MAY_BEGIN;
                 }
             } else {
                 tpp_vec2_t step = apply_axis_deadband(centroid, &sc->anchor_mm, sc_p->breakout_mm);
@@ -1005,7 +1005,7 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
                 tpp_vec2_t emitted = emit_scroll_delta(sc_p->quantize_integers, &sc->rem_pt, delta_pt);
                 out->scroll_dx_pt = emitted.x;
                 out->scroll_dy_pt = emitted.y;
-                out->scroll_phase = TPP_PHASE_CHANGED;
+                out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
             }
         }
     }
@@ -1158,7 +1158,7 @@ static void momentum_fsm_check_cancel(tpp_momentum_fsm_t *mom,
             mom->cancel_dir.x = prev_vel.x / sp;
             mom->cancel_dir.y = prev_vel.y / sp;
         }
-        if (phase_out && had_began) *phase_out = TPP_PHASE_CANCELLED;
+        if (phase_out && had_began) *phase_out = TPP_MODEL_PHASE_CANCELLED;
     }
 }
 
@@ -1166,10 +1166,10 @@ static void momentum_fsm_check_cancel(tpp_momentum_fsm_t *mom,
  * Internal entry points
  * ============================================================================ */
 
-void tpp_model_notify_click(tpp_model_t *m, uint64_t t_ns, bool is_down) {
+void tpp_model_notify_click(tpp_model_t *m, uint64_t t_ns, bool pressed) {
     if (!m) return;
-    m->ptr.button_down = is_down;
-    if (is_down) {
+    m->ptr.button_down = pressed;
+    if (pressed) {
         m->ptr.click_down_ns = t_ns;
         m->ptr.has_click_down = true;
         if (m->mode == TPP_MODE_POINTER &&
@@ -1277,7 +1277,7 @@ void tpp_model_step_momentum(tpp_model_t *m, uint64_t now_ns, tpp_model_output_t
     if (!isfinite(speed) || !(speed >= stop_v)) {
         bool had_began = mom->emitted_began;
         momentum_fsm_stop(mom);
-        if (had_began) out->momentum_phase = TPP_PHASE_ENDED;
+        if (had_began) out->momentum_phase = TPP_MODEL_PHASE_ENDED;
         return;
     }
 
@@ -1344,7 +1344,7 @@ void tpp_model_step_momentum(tpp_model_t *m, uint64_t now_ns, tpp_model_output_t
         momentum_fsm_stop(mom);
         out->in_momentum = false;
         out->momentum_speed_pt_s = 0.0;
-        if (had_began) out->momentum_phase = TPP_PHASE_ENDED;
+        if (had_began) out->momentum_phase = TPP_MODEL_PHASE_ENDED;
         return;
     }
 
@@ -1354,9 +1354,9 @@ void tpp_model_step_momentum(tpp_model_t *m, uint64_t now_ns, tpp_model_output_t
     out->momentum_speed_pt_s = speed;
     if (!mom->emitted_began) {
         mom->emitted_began = true;
-        out->momentum_phase = TPP_PHASE_BEGAN;
+        out->momentum_phase = TPP_MODEL_PHASE_BEGAN;
     } else {
-        out->momentum_phase = TPP_PHASE_CHANGED;
+        out->momentum_phase = TPP_MODEL_PHASE_CHANGED;
     }
 }
 
@@ -1366,7 +1366,7 @@ void tpp_model_cancel_momentum(tpp_model_t *m, tpp_model_output_t *out) {
     bool had_began = m->mom.emitted_began;
     momentum_fsm_stop(&m->mom);
     if (out && had_began) {
-        out->momentum_phase = TPP_PHASE_CANCELLED;
+        out->momentum_phase = TPP_MODEL_PHASE_CANCELLED;
     }
 }
 

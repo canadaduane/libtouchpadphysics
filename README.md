@@ -68,7 +68,7 @@ if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame))
     bool arm_vsync = tpp_push_contacts(eng, now_ns, frame.hw_t_ns, frame.contacts, frame.n_contacts);
     for (int i = 0; i < frame.n_buttons; i++) {
         tpp_event_batch_t batch;
-        arm_vsync |= tpp_push_button(eng, frame.buttons[i].t_ns, frame.buttons[i].code, frame.buttons[i].down, &batch);
+        arm_vsync |= tpp_push_button(eng, frame.buttons[i].t_ns, frame.buttons[i].code, frame.buttons[i].pressed, &batch);
         /* Dispatch batch.events[0..batch.count-1] in order immediately. */
     }
     if (arm_vsync) {

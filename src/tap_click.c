@@ -251,7 +251,7 @@ int tpp_tap_click_step_button(tpp_tap_click_t *tc,
                               bool is_buttonpad,
                               uint64_t t_ns,
                               uint32_t phys_btn_code,
-                              bool is_down,
+                              bool pressed,
                               tpp_event_button_t *out_btns,
                               int max_btns) {
     if (!tc || !model) return 0;
@@ -263,7 +263,7 @@ int tpp_tap_click_step_button(tpp_tap_click_t *tc,
 
     int n_out = 0;
 
-    if (is_down) {
+    if (pressed) {
         /* Keep BTN_LEFT pressed under physical button tracking when a click arrives mid-tap-drag. */
         if (tc->state == TPP_TAP_PENDING_DRAG || tc->state == TPP_TAP_DRAGGING) {
             reset_tap_tracking(tc);

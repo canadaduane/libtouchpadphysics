@@ -285,7 +285,7 @@ bool tpp_evdev_decoder_feed(tpp_evdev_decoder_t *dec,
                 tpp_evdev_button_t *b = &dec->pending_buttons[dec->pending_buttons_count++];
                 b->t_ns = ev_time_ns;
                 b->code = (uint32_t)code;
-                b->down = (value != 0);
+                b->pressed = (value != 0);
             }
         }
     }

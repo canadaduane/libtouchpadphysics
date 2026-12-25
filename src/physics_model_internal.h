@@ -71,6 +71,19 @@ typedef enum {
     TPP_MOM_COASTING
 } tpp_mom_state_t;
 
+/* Internal 6-state scroll/momentum phase emitted by physics_model.c.
+ * Numeric values are preserved for tools/replay_traces.py; engine.c maps
+ * these explicitly onto the 4-state public tpp_phase_t.
+ */
+typedef enum {
+    TPP_MODEL_PHASE_NONE = 0,
+    TPP_MODEL_PHASE_MAY_BEGIN = 1,
+    TPP_MODEL_PHASE_BEGAN = 2,
+    TPP_MODEL_PHASE_CHANGED = 3,
+    TPP_MODEL_PHASE_ENDED = 4,
+    TPP_MODEL_PHASE_CANCELLED = 5
+} tpp_model_phase_t;
+
 typedef struct {
     double ptr_dx_pt;
     double ptr_dy_pt;
@@ -81,8 +94,8 @@ typedef struct {
     int32_t gesture_fingers;     /* >= 3 when a 3+ finger gesture is active, else 0 */
     double gesture_dx_mm;        /* 1:1 centroid delta in mm for 3+ finger gestures */
     double gesture_dy_mm;
-    int32_t scroll_phase;        /* tpp_phase_t value */
-    int32_t momentum_phase;      /* tpp_phase_t value */
+    int32_t scroll_phase;        /* tpp_model_phase_t value */
+    int32_t momentum_phase;      /* tpp_model_phase_t value */
 } tpp_model_output_t;
 
 typedef struct {
@@ -179,7 +192,7 @@ void tpp_model_feed_frame_hw(tpp_model_t *m,
                              int n_contacts,
                              tpp_model_output_t *out);
 
-void tpp_model_notify_click(tpp_model_t *m, uint64_t t_ns, bool is_down);
+void tpp_model_notify_click(tpp_model_t *m, uint64_t t_ns, bool pressed);
 void tpp_model_step_momentum(tpp_model_t *m, uint64_t now_ns, tpp_model_output_t *out);
 void tpp_model_cancel_momentum(tpp_model_t *m, tpp_model_output_t *out);
 bool tpp_model_in_momentum(const tpp_model_t *m);

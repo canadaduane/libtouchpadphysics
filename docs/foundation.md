@@ -163,11 +163,9 @@ typedef struct {
 
 typedef enum {
     TPP_PHASE_NONE = 0,
-    TPP_PHASE_MAY_BEGIN,         // Fingers landed without starting a scroll yet
-    TPP_PHASE_BEGAN,
-    TPP_PHASE_CHANGED,
-    TPP_PHASE_ENDED,
-    TPP_PHASE_CANCELLED
+    TPP_PHASE_BEGAN = 1,
+    TPP_PHASE_CHANGED = 2,
+    TPP_PHASE_ENDED = 3
 } tpp_phase_t;
 
 typedef enum {
@@ -255,7 +253,7 @@ bool tpp_push_contacts(tpp_engine_t *eng,
 bool tpp_push_button(tpp_engine_t *eng,
                      uint64_t t_ns,
                      uint32_t phys_btn_code,
-                     bool is_down,
+                     bool pressed,
                      tpp_event_batch_t *out);
 
 // Records a non-modifier key press to arm disable-while-typing (DWT) for dwt_timeout_s. Emits no events.

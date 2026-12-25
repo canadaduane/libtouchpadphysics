@@ -56,7 +56,7 @@ typedef struct {
 typedef struct {
     uint64_t t_ns;
     uint32_t code;               /* TPP_BTN_LEFT, TPP_BTN_RIGHT, or TPP_BTN_MIDDLE */
-    bool down;
+    bool pressed;
 } tpp_evdev_button_t;
 
 typedef struct {

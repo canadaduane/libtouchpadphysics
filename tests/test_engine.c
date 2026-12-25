@@ -19,19 +19,30 @@ static tpp_engine_t *create_default_engine(bool is_buttonpad, const tpp_config_t
     return tpp_engine_create(&dev, cfg);
 }
 
+static void batch_check_scroll_phases(const tpp_event_batch_t *b) {
+    for (uint32_t i = 0; i < b->count; i++) {
+        if (b->events[i].type == TPP_EVENT_SCROLL) {
+            TPP_CHECK(b->events[i].data.scroll.scroll_phase <= TPP_PHASE_ENDED);
+            TPP_CHECK(b->events[i].data.scroll.momentum_phase <= TPP_PHASE_ENDED);
+        }
+    }
+}
+
 static tpp_event_batch_t tick_vsync_at(tpp_engine_t *eng, uint64_t present_ns) {
     tpp_event_batch_t out;
     bool need = tpp_tick_vsync(eng, present_ns, present_ns, &out);
     TPP_CHECK(need == out.need_vsync_tick);
     TPP_CHECK(!out.overflow);
+    batch_check_scroll_phases(&out);
     return out;
 }
 
-static tpp_event_batch_t push_btn_at(tpp_engine_t *eng, uint64_t t_ns, uint32_t code, bool down) {
+static tpp_event_batch_t push_btn_at(tpp_engine_t *eng, uint64_t t_ns, uint32_t code, bool pressed) {
     tpp_event_batch_t out;
-    bool need = tpp_push_button(eng, t_ns, code, down, &out);
+    bool need = tpp_push_button(eng, t_ns, code, pressed, &out);
     TPP_CHECK(need == out.need_vsync_tick);
     TPP_CHECK(!out.overflow);
+    batch_check_scroll_phases(&out);
     return out;
 }
 

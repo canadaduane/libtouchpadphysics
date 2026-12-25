@@ -58,7 +58,7 @@ int tpp_tap_click_step_button(tpp_tap_click_t *tc,
                               bool is_buttonpad,
                               uint64_t t_ns,
                               uint32_t phys_btn_code,
-                              bool is_down,
+                              bool pressed,
                               tpp_event_button_t *out_btns,
                               int max_btns);
 

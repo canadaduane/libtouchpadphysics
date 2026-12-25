@@ -171,25 +171,22 @@ impl Contact {
     }
 }
 
+#[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 pub enum Phase {
     #[default]
-    None,
-    MayBegin,
-    Began,
-    Changed,
-    Ended,
-    Cancelled,
+    None = sys::TPP_PHASE_NONE,
+    Began = sys::TPP_PHASE_BEGAN,
+    Changed = sys::TPP_PHASE_CHANGED,
+    Ended = sys::TPP_PHASE_ENDED,
 }
 
 impl Phase {
     fn from_raw(v: u32) -> Self {
         match v {
-            sys::TPP_PHASE_MAY_BEGIN => Self::MayBegin,
             sys::TPP_PHASE_BEGAN => Self::Began,
             sys::TPP_PHASE_CHANGED => Self::Changed,
             sys::TPP_PHASE_ENDED => Self::Ended,
-            sys::TPP_PHASE_CANCELLED => Self::Cancelled,
             _ => Self::None,
         }
     }
@@ -453,10 +450,10 @@ impl Engine {
         unsafe { sys::tpp_push_contacts(self.ptr.as_ptr(), t_ns, hw_t_ns, ptr, count) }
     }
 
-    pub fn push_button(&mut self, t_ns: u64, phys_btn_code: u32, is_down: bool) -> EventBatch {
+    pub fn push_button(&mut self, t_ns: u64, phys_btn_code: u32, pressed: bool) -> EventBatch {
         unsafe {
             Self::collect_batch(|out| {
-                sys::tpp_push_button(self.ptr.as_ptr(), t_ns, phys_btn_code, is_down, out);
+                sys::tpp_push_button(self.ptr.as_ptr(), t_ns, phys_btn_code, pressed, out);
             })
         }
     }
@@ -575,7 +572,7 @@ impl From<sys::tpp_evdev_caps_t> for EvdevCaps {
 pub struct EvdevButton {
     pub t_ns: u64,
     pub code: u32,
-    pub down: bool,
+    pub pressed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -668,7 +665,7 @@ impl EvdevDecoder {
             .map(|b| EvdevButton {
                 t_ns: b.t_ns,
                 code: b.code,
-                down: b.down,
+                pressed: b.pressed,
             })
             .collect();
 
@@ -777,6 +774,12 @@ mod tests {
         }
         assert_eq!(ContactState::from_raw(-1), ContactState::NotTouching);
         assert_eq!(ContactState::from_raw(99), ContactState::NotTouching);
+
+        assert_eq!(Phase::from_raw(Phase::None as u32), Phase::None);
+        assert_eq!(Phase::from_raw(Phase::Began as u32), Phase::Began);
+        assert_eq!(Phase::from_raw(Phase::Changed as u32), Phase::Changed);
+        assert_eq!(Phase::from_raw(Phase::Ended as u32), Phase::Ended);
+        assert_eq!(Phase::from_raw(99), Phase::None);
     }
 
     #[test]
@@ -807,12 +810,21 @@ mod tests {
         assert!(dec.feed(EV_ABS, ABS_MT_TRACKING_ID, 11, t).is_none());
         assert!(dec.feed(EV_ABS, ABS_MT_POSITION_X, 600, t).is_none());
         assert!(dec.feed(EV_ABS, ABS_MT_POSITION_Y, 200, t).is_none());
+        assert!(dec.feed(EV_KEY, BTN_LEFT as u16, 1, t).is_none());
         let frame = dec.feed(EV_SYN, SYN_REPORT, 0, t).expect("frame on SYN_REPORT");
         assert_eq!(frame.contacts.len(), 1);
         assert_eq!(frame.contacts[0].id(), 11);
         assert_eq!(frame.contacts[0].state(), ContactState::MakeTouch);
         assert!((frame.contacts[0].x_mm() - 60.0).abs() < 1e-6);
         assert!((frame.contacts[0].y_mm() - 60.0).abs() < 1e-6);
+        assert_eq!(
+            frame.buttons,
+            vec![EvdevButton {
+                t_ns: t,
+                code: BTN_LEFT,
+                pressed: true,
+            }]
+        );
     }
 
     #[test]

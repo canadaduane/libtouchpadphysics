@@ -97,10 +97,26 @@ static void batch_emit_pointer_motion(tpp_event_batch_t *out, double dx, double 
     batch_push(out, &ev);
 }
 
-static uint32_t merge_phase(uint32_t prev, uint32_t next) {
+static tpp_phase_t map_model_phase(tpp_model_phase_t model_phase) {
+    switch (model_phase) {
+    case TPP_MODEL_PHASE_NONE:
+    case TPP_MODEL_PHASE_MAY_BEGIN:
+    case TPP_MODEL_PHASE_CANCELLED:
+        return TPP_PHASE_NONE;
+    case TPP_MODEL_PHASE_BEGAN:
+        return TPP_PHASE_BEGAN;
+    case TPP_MODEL_PHASE_CHANGED:
+        return TPP_PHASE_CHANGED;
+    case TPP_MODEL_PHASE_ENDED:
+        return TPP_PHASE_ENDED;
+    }
+    return TPP_PHASE_NONE;
+}
+
+static tpp_phase_t merge_phase(tpp_phase_t prev, tpp_phase_t next) {
     if (next == TPP_PHASE_NONE) return prev;
     if (prev == TPP_PHASE_NONE) return next;
-    if (next == TPP_PHASE_ENDED || next == TPP_PHASE_CANCELLED) return next;
+    if (next == TPP_PHASE_ENDED) return next;
     if (prev == TPP_PHASE_BEGAN) return TPP_PHASE_BEGAN;
     return next;
 }
@@ -108,8 +124,8 @@ static uint32_t merge_phase(uint32_t prev, uint32_t next) {
 static void batch_emit_scroll(tpp_event_batch_t *out,
                               double dx,
                               double dy,
-                              uint32_t scroll_phase,
-                              uint32_t momentum_phase) {
+                              tpp_phase_t scroll_phase,
+                              tpp_phase_t momentum_phase) {
     if (!out) return;
     if (dx == 0.0 && dy == 0.0) {
         if (scroll_phase == TPP_PHASE_ENDED && out->count > 0) {
@@ -128,8 +144,10 @@ static void batch_emit_scroll(tpp_event_batch_t *out,
         if (tail->type == TPP_EVENT_SCROLL) {
             tail->data.scroll.dx += dx;
             tail->data.scroll.dy += dy;
-            tail->data.scroll.scroll_phase = merge_phase(tail->data.scroll.scroll_phase, scroll_phase);
-            tail->data.scroll.momentum_phase = merge_phase(tail->data.scroll.momentum_phase, momentum_phase);
+            tail->data.scroll.scroll_phase =
+                (uint32_t)merge_phase((tpp_phase_t)tail->data.scroll.scroll_phase, scroll_phase);
+            tail->data.scroll.momentum_phase =
+                (uint32_t)merge_phase((tpp_phase_t)tail->data.scroll.momentum_phase, momentum_phase);
             return;
         }
     }
@@ -139,8 +157,8 @@ static void batch_emit_scroll(tpp_event_batch_t *out,
     ev.type = TPP_EVENT_SCROLL;
     ev.data.scroll.dx = dx;
     ev.data.scroll.dy = dy;
-    ev.data.scroll.scroll_phase = scroll_phase;
-    ev.data.scroll.momentum_phase = momentum_phase;
+    ev.data.scroll.scroll_phase = (uint32_t)scroll_phase;
+    ev.data.scroll.momentum_phase = (uint32_t)momentum_phase;
     batch_push(out, &ev);
 }
 
@@ -219,8 +237,8 @@ static void batch_emit_gesture_swipe_end(tpp_event_batch_t *out,
 static void record_and_emit_scroll(tpp_engine_t *eng,
                                    double model_dx_pt,
                                    double model_dy_pt,
-                                   uint32_t scroll_phase,
-                                   uint32_t momentum_phase,
+                                   tpp_phase_t scroll_phase,
+                                   tpp_phase_t momentum_phase,
                                    tpp_event_batch_t *out) {
     double scale = (isfinite(eng->cfg.scroll_scale) && eng->cfg.scroll_scale > 0.0)
         ? eng->cfg.scroll_scale : 0.0;
@@ -314,7 +332,7 @@ static void feed_contact_frame(tpp_engine_t *eng,
         cancelled_by_gate = true;
     }
 
-    bool momentum_caught = touch_caught || (mout.momentum_phase == TPP_PHASE_CANCELLED);
+    bool momentum_caught = touch_caught || (mout.momentum_phase == TPP_MODEL_PHASE_CANCELLED);
     if (touch_caught && eng->scroll_seq_active) {
         batch_emit_scroll_stop(out, eng->scrolled_x, eng->scrolled_y, TPP_SCROLL_STOP_TOUCH_CAUGHT);
         eng->scrolled_x = false;
@@ -322,7 +340,7 @@ static void feed_contact_frame(tpp_engine_t *eng,
         eng->scroll_seq_active = false;
     }
 
-    if (mout.scroll_phase == TPP_PHASE_BEGAN) {
+    if (mout.scroll_phase == TPP_MODEL_PHASE_BEGAN) {
         eng->scroll_seq_active = true;
     }
 
@@ -333,8 +351,9 @@ static void feed_contact_frame(tpp_engine_t *eng,
     record_and_emit_scroll(eng,
                            mout.scroll_dx_pt,
                            mout.scroll_dy_pt,
-                           (uint32_t)mout.scroll_phase,
-                           touch_caught ? TPP_PHASE_NONE : (uint32_t)mout.momentum_phase,
+                           map_model_phase((tpp_model_phase_t)mout.scroll_phase),
+                           touch_caught ? TPP_PHASE_NONE
+                                        : map_model_phase((tpp_model_phase_t)mout.momentum_phase),
                            out);
 
     if (eng->scroll_seq_active) {
@@ -505,13 +524,13 @@ bool tpp_push_contacts(tpp_engine_t *eng,
 bool tpp_push_button(tpp_engine_t *eng,
                      uint64_t t_ns,
                      uint32_t phys_btn_code,
-                     bool is_down,
+                     bool pressed,
                      tpp_event_batch_t *out) {
     batch_init(out);
     if (!eng) return false;
 
     /* A physical switch press overrides any active DWT suppression. */
-    if (is_down) {
+    if (pressed) {
         eng->dwt_suppressed = false;
     }
 
@@ -531,7 +550,7 @@ bool tpp_push_button(tpp_engine_t *eng,
                                            eng->dev.is_buttonpad,
                                            t_ns,
                                            phys_btn_code,
-                                           is_down,
+                                           pressed,
                                            btns,
                                            4);
     batch_emit_buttons(out, btns, n_btns);
@@ -611,7 +630,7 @@ bool tpp_tick_vsync(tpp_engine_t *eng,
                                mout.scroll_dx_pt,
                                mout.scroll_dy_pt,
                                TPP_PHASE_NONE,
-                               (uint32_t)mout.momentum_phase,
+                               map_model_phase((tpp_model_phase_t)mout.momentum_phase),
                                out);
         emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_NATURAL);
     }

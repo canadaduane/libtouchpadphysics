@@ -98,9 +98,9 @@ static void test_scroll_lockout_and_reentry(void) {
             tpp_make_contact(11, st, 78.0, y, 0.6),
         };
         tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
-        if (out.scroll_phase == TPP_PHASE_MAY_BEGIN) saw_may_begin = true;
-        if (out.scroll_phase == TPP_PHASE_BEGAN) saw_began = true;
-        if (out.scroll_phase == TPP_PHASE_CHANGED) saw_changed = true;
+        if (out.scroll_phase == TPP_MODEL_PHASE_MAY_BEGIN) saw_may_begin = true;
+        if (out.scroll_phase == TPP_MODEL_PHASE_BEGAN) saw_began = true;
+        if (out.scroll_phase == TPP_MODEL_PHASE_CHANGED) saw_changed = true;
         tot_scroll += fabs(out.scroll_dy_pt);
     }
     TPP_CHECK(saw_may_begin && saw_began && saw_changed);
@@ -108,7 +108,7 @@ static void test_scroll_lockout_and_reentry(void) {
 
     tpp_contact_t c_end = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 60.0, 40.0, 0.6);
     tpp_model_output_t out_end = feed(&m, t + 10ULL * dt, t + 10ULL * dt, &c_end, 1);
-    TPP_CHECK_EQ_I64(out_end.scroll_phase, TPP_PHASE_ENDED);
+    TPP_CHECK_EQ_I64(out_end.scroll_phase, TPP_MODEL_PHASE_ENDED);
     TPP_CHECK(out_end.ptr_dx_pt == 0.0 && out_end.ptr_dy_pt == 0.0);
 
     for (int k = 11; k < 18; k++) {
@@ -177,7 +177,7 @@ static void test_bezel_quarantine_and_momentum_lifecycle(void) {
         };
         tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
         TPP_CHECK(out.scroll_dy_pt == 0.0);
-        TPP_CHECK_EQ_I64(out.scroll_phase, TPP_PHASE_MAY_BEGIN);
+        TPP_CHECK_EQ_I64(out.scroll_phase, TPP_MODEL_PHASE_MAY_BEGIN);
     }
 
     tpp_contact_t cs_b[2] = {
@@ -185,7 +185,7 @@ static void test_bezel_quarantine_and_momentum_lifecycle(void) {
         tpp_make_contact(21, TPP_CONTACT_TOUCHING, 78.0, 8.7, 0.5),
     };
     tpp_model_output_t out_b = feed(&m, t + 16ULL * dt, t + 16ULL * dt, cs_b, 2);
-    TPP_CHECK_EQ_I64(out_b.scroll_phase, TPP_PHASE_BEGAN);
+    TPP_CHECK_EQ_I64(out_b.scroll_phase, TPP_MODEL_PHASE_BEGAN);
     TPP_CHECK(out_b.scroll_dy_pt == 0.0);
 
     for (int k = 17; k < 23; k++) {
@@ -195,20 +195,20 @@ static void test_bezel_quarantine_and_momentum_lifecycle(void) {
             tpp_make_contact(21, TPP_CONTACT_TOUCHING, 78.0, y, 0.5),
         };
         tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
-        TPP_CHECK_EQ_I64(out.scroll_phase, TPP_PHASE_CHANGED);
+        TPP_CHECK_EQ_I64(out.scroll_phase, TPP_MODEL_PHASE_CHANGED);
     }
 
     uint64_t t_lift = t + 23ULL * dt;
     tpp_model_output_t out_lift = feed(&m, t_lift, t_lift, NULL, 0);
-    TPP_CHECK_EQ_I64(out_lift.scroll_phase, TPP_PHASE_ENDED);
+    TPP_CHECK_EQ_I64(out_lift.scroll_phase, TPP_MODEL_PHASE_ENDED);
     TPP_CHECK(out_lift.in_momentum && out_lift.momentum_speed_pt_s > 1000.0);
 
     tpp_model_output_t out_m1 = step_mom(&m, t_lift + 8333333ULL);
-    TPP_CHECK_EQ_I64(out_m1.momentum_phase, TPP_PHASE_BEGAN);
+    TPP_CHECK_EQ_I64(out_m1.momentum_phase, TPP_MODEL_PHASE_BEGAN);
     TPP_CHECK(out_m1.in_momentum);
 
     tpp_model_output_t out_m2 = step_mom(&m, t_lift + 16666666ULL);
-    TPP_CHECK_EQ_I64(out_m2.momentum_phase, TPP_PHASE_CHANGED);
+    TPP_CHECK_EQ_I64(out_m2.momentum_phase, TPP_MODEL_PHASE_CHANGED);
     TPP_CHECK(out_m2.in_momentum);
 
     tpp_contact_t c_bounce = tpp_make_contact(25, TPP_CONTACT_MAKE_TOUCH, 70.0, 50.0, 0.5);
@@ -218,7 +218,7 @@ static void test_bezel_quarantine_and_momentum_lifecycle(void) {
     tpp_contact_t c_cancel = tpp_make_contact(26, TPP_CONTACT_MAKE_TOUCH, 70.0, 50.0, 0.5);
     tpp_model_output_t out_cancel = feed(&m, t_lift + 80000000ULL, t_lift + 80000000ULL, &c_cancel, 1);
     TPP_CHECK(!out_cancel.in_momentum);
-    TPP_CHECK_EQ_I64(out_cancel.momentum_phase, TPP_PHASE_CANCELLED);
+    TPP_CHECK_EQ_I64(out_cancel.momentum_phase, TPP_MODEL_PHASE_CANCELLED);
 
     feed(&m, t_lift + 100000000ULL, t_lift + 100000000ULL, NULL, 0);
     uint64_t t3 = t_lift + 200000000ULL;
@@ -237,7 +237,7 @@ static void test_bezel_quarantine_and_momentum_lifecycle(void) {
     bool saw_ended = false;
     for (int step = 1; step < 200; step++) {
         tpp_model_output_t out = step_mom(&m, t_l2 + (uint64_t)step * 8333333ULL);
-        if (out.momentum_phase == TPP_PHASE_ENDED) {
+        if (out.momentum_phase == TPP_MODEL_PHASE_ENDED) {
             saw_ended = true;
             TPP_CHECK(!out.in_momentum);
             break;
@@ -496,7 +496,7 @@ static void test_scroll_deadband_and_breaktouch(void) {
     tpp_model_output_t out_s5_tiny = run_breaktouch_exit(s5_tiny, 2);
     tpp_model_output_t out_s5_nosize = run_breaktouch_exit(s5_nosize, 2);
 
-    TPP_CHECK_EQ_I64(out_s5_ok.scroll_phase, TPP_PHASE_ENDED);
+    TPP_CHECK_EQ_I64(out_s5_ok.scroll_phase, TPP_MODEL_PHASE_ENDED);
     TPP_CHECK(fabs(out_s5_ok.scroll_dy_pt) >= 5.0);
     TPP_CHECK(out_s5_tiny.scroll_dy_pt == 0.0);
     TPP_CHECK(out_s5_nosize.scroll_dy_pt == 0.0);
@@ -548,7 +548,7 @@ static void test_review_bug_regressions(void) {
     tpp_model_output_t out_pl = feed(&m, t_pause_lift, t_pause_lift, NULL, 0);
     TPP_CHECK(!out_pl.in_momentum);
 
-    /* 4. Lifting during scroll holdoff emits TPP_PHASE_CANCELLED. */
+    /* 4. Lifting during scroll holdoff emits TPP_MODEL_PHASE_CANCELLED. */
     init_model_macos(&m);
     t = 4000000000ULL;
     tpp_contact_t cs_mb[2] = {
@@ -556,9 +556,9 @@ static void test_review_bug_regressions(void) {
         tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 78.0, 40.0, 0.6),
     };
     tpp_model_output_t out_mb = feed(&m, t, t, cs_mb, 2);
-    TPP_CHECK_EQ_I64(out_mb.scroll_phase, TPP_PHASE_MAY_BEGIN);
+    TPP_CHECK_EQ_I64(out_mb.scroll_phase, TPP_MODEL_PHASE_MAY_BEGIN);
     tpp_model_output_t out_hc = feed(&m, t + dt, t + dt, NULL, 0);
-    TPP_CHECK_EQ_I64(out_hc.scroll_phase, TPP_PHASE_CANCELLED);
+    TPP_CHECK_EQ_I64(out_hc.scroll_phase, TPP_MODEL_PHASE_CANCELLED);
 
     /* 5. Hover contacts cannot crowd out an active touch past TPP_MAX_CONTACTS. */
     init_model_macos(&m);
@@ -641,7 +641,7 @@ static void test_review_bug_regressions(void) {
     tpp_model_output_t out_swap = feed(&m, t + 8ULL * dt, t + 8ULL * dt, cs_swap, 2);
     TPP_CHECK(out_swap.scroll_dy_pt == 0.0 && out_swap.scroll_dx_pt == 0.0);
 
-    /* 9. Cancelling momentum before BEGAN emits TPP_PHASE_NONE. */
+    /* 9. Cancelling momentum before BEGAN emits TPP_MODEL_PHASE_NONE. */
     init_model_macos(&m);
     t = 9000000000ULL;
     for (int k = 0; k < 10; k++) {
@@ -661,7 +661,7 @@ static void test_review_bug_regressions(void) {
     };
     tpp_model_output_t out_ec = feed(&m, t + 11ULL * dt, t + 11ULL * dt, cs_ec, 2);
     TPP_CHECK(!out_ec.in_momentum);
-    TPP_CHECK_EQ_I64(out_ec.momentum_phase, TPP_PHASE_NONE);
+    TPP_CHECK_EQ_I64(out_ec.momentum_phase, TPP_MODEL_PHASE_NONE);
 
     /* 10. NaN / Inf contact coordinates and sizes are sanitized without poisoning outputs. */
     init_model_macos(&m);
@@ -696,11 +696,11 @@ static void test_review_bug_regressions(void) {
     feed(&m, t_lift, t_lift, NULL, 0);
     TPP_CHECK(tpp_model_in_momentum(&m));
     tpp_model_output_t out_m = step_mom(&m, t_lift + 8333333ULL);
-    TPP_CHECK_EQ_I64(out_m.momentum_phase, TPP_PHASE_BEGAN);
+    TPP_CHECK_EQ_I64(out_m.momentum_phase, TPP_MODEL_PHASE_BEGAN);
     tpp_model_output_t out_c;
     tpp_model_cancel_momentum(&m, &out_c);
     TPP_CHECK(!tpp_model_in_momentum(&m));
-    TPP_CHECK_EQ_I64(out_c.momentum_phase, TPP_PHASE_CANCELLED);
+    TPP_CHECK_EQ_I64(out_c.momentum_phase, TPP_MODEL_PHASE_CANCELLED);
     tpp_model_output_t out_after = step_mom(&m, t_lift + 16666666ULL);
     TPP_CHECK(!out_after.in_momentum && out_after.scroll_dy_pt == 0.0);
 }

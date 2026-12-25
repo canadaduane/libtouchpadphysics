@@ -40,11 +40,9 @@ pub const TPP_CONTACT_TOUCHING: i32 = 4;
 pub const TPP_CONTACT_BREAK_TOUCH: i32 = 5;
 
 pub const TPP_PHASE_NONE: u32 = 0;
-pub const TPP_PHASE_MAY_BEGIN: u32 = 1;
-pub const TPP_PHASE_BEGAN: u32 = 2;
-pub const TPP_PHASE_CHANGED: u32 = 3;
-pub const TPP_PHASE_ENDED: u32 = 4;
-pub const TPP_PHASE_CANCELLED: u32 = 5;
+pub const TPP_PHASE_BEGAN: u32 = 1;
+pub const TPP_PHASE_CHANGED: u32 = 2;
+pub const TPP_PHASE_ENDED: u32 = 3;
 
 pub const TPP_EVENT_NONE: u32 = 0;
 pub const TPP_EVENT_POINTER_MOTION: u32 = 1;
@@ -214,7 +212,7 @@ pub struct tpp_evdev_caps_t {
 pub struct tpp_evdev_button_t {
     pub t_ns: u64,
     pub code: u32,
-    pub down: bool,
+    pub pressed: bool,
 }
 
 #[repr(C)]
@@ -256,7 +254,7 @@ extern "C" {
         eng: *mut tpp_engine_t,
         t_ns: u64,
         phys_btn_code: u32,
-        is_down: bool,
+        pressed: bool,
         out: *mut tpp_event_batch_t,
     ) -> bool;
 
@@ -380,5 +378,10 @@ mod tests {
         assert_eq!(offset_of!(tpp_event_batch_t, need_vsync_tick), 5);
         assert_eq!(offset_of!(tpp_event_batch_t, reserved), 6);
         assert_eq!(offset_of!(tpp_event_batch_t, events), 8);
+
+        assert_eq!(size_of::<tpp_evdev_button_t>(), 16);
+        assert_eq!(offset_of!(tpp_evdev_button_t, t_ns), 0);
+        assert_eq!(offset_of!(tpp_evdev_button_t, code), 8);
+        assert_eq!(offset_of!(tpp_evdev_button_t, pressed), 12);
     }
 }
