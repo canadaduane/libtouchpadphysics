@@ -12,6 +12,15 @@ TPP_BTN_RIGHT = 0x111
 TPP_BTN_MIDDLE = 0x112
 
 
+class ContactState(enum.IntEnum):
+    NOT_TOUCHING = 0
+    START_IN_RANGE = 1
+    HOVER = 2
+    MAKE_TOUCH = 3
+    TOUCHING = 4
+    BREAK_TOUCH = 5
+
+
 class Phase(enum.IntEnum):
     NONE = 0
     MAY_BEGIN = 1
@@ -206,8 +215,8 @@ def test_wayland_2d_scroll_signs_and_natural_toggle(lib):
                 x = 30.0 + k * 0.9
                 y = 15.0 + k * 0.9
                 push_contacts(lib, eng, next_s, [
-                    {"id": 1, "state": 3 if k == 0 else 4, "x_mm": x, "y_mm": y},
-                    {"id": 2, "state": 3 if k == 0 else 4, "x_mm": x + 16.0, "y_mm": y},
+                    {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": x, "y_mm": y},
+                    {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": x + 16.0, "y_mm": y},
                 ])
                 k += 1
                 next_s += sensor_dt
@@ -245,8 +254,8 @@ def test_per_axis_scroll_stop_and_momentum_coast(lib):
         ts = t0 + k * sensor_dt
         y = 10.0 + v_mm_s * ((ts - t0) / 1e9)
         events.append((ts, [
-            {"id": 10, "state": 3 if k == 0 else 4, "x_mm": 55.0, "y_mm": y},
-            {"id": 11, "state": 3 if k == 0 else 4, "x_mm": 73.0, "y_mm": y},
+            {"id": 10, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 55.0, "y_mm": y},
+            {"id": 11, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 73.0, "y_mm": y},
         ]))
     t_lift = t0 + 16 * sensor_dt
     events.append((t_lift, []))
@@ -301,8 +310,8 @@ def test_momentum_caught_and_modifier_and_focus_cancel(lib):
             x = (30.0 + d) if diagonal else 55.0
             y = 10.0 + d
             events.append((ts, [
-                {"id": 1, "state": 3 if k == 0 else 4, "x_mm": x, "y_mm": y},
-                {"id": 2, "state": 3 if k == 0 else 4, "x_mm": x + 18.0, "y_mm": y},
+                {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": x, "y_mm": y},
+                {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": x + 18.0, "y_mm": y},
             ]))
         t_lift = t0 + 15 * sensor_dt
         events.append((t_lift, []))
@@ -321,7 +330,7 @@ def test_momentum_caught_and_modifier_and_focus_cancel(lib):
     eng = create_engine(lib)
     v = start_flick(eng, 1_000_000_000, diagonal=False)
     t_catch = v + 60_000_000
-    push_contacts(lib, eng, t_catch, [{"id": 9, "state": 3, "x_mm": 60.0, "y_mm": 40.0}])
+    push_contacts(lib, eng, t_catch, [{"id": 9, "state": ContactState.MAKE_TOUCH, "x_mm": 60.0, "y_mm": 40.0}])
     act = tick_vsync(lib, eng, t_catch + 15_000_000)
     assert act.momentum_caught
     assert Phase(act.momentum_phase) == Phase.CANCELLED
@@ -362,9 +371,9 @@ def test_three_finger_gesture_retains_count_on_end(lib):
         ts = t0 + k * sensor_dt
         dx = k * 1.5
         cs = [
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 40.0 + dx, "y_mm": 40.0},
-            {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 58.0 + dx, "y_mm": 40.0},
-            {"id": 3, "state": 3 if k == 0 else 4, "x_mm": 76.0 + dx, "y_mm": 40.0},
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 40.0 + dx, "y_mm": 40.0},
+            {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 58.0 + dx, "y_mm": 40.0},
+            {"id": 3, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 76.0 + dx, "y_mm": 40.0},
         ]
         push_contacts(lib, eng, ts, cs)
     t_end = t0 + 12 * sensor_dt
@@ -396,22 +405,22 @@ def test_immediate_clickfinger_flush(lib):
 
     # Push 2 fingers then click BTN_LEFT immediately -> BTN_RIGHT with zero VSync tick needed.
     push_contacts(lib, eng, t0, [
-        {"id": 1, "state": 3, "x_mm": 50.0, "y_mm": 40.0},
-        {"id": 2, "state": 3, "x_mm": 68.0, "y_mm": 40.0},
+        {"id": 1, "state": ContactState.MAKE_TOUCH, "x_mm": 50.0, "y_mm": 40.0},
+        {"id": 2, "state": ContactState.MAKE_TOUCH, "x_mm": 68.0, "y_mm": 40.0},
     ])
     act_dn = push_button(lib, eng, t0, TPP_BTN_LEFT, True)
     assert act_dn.btn_code == TPP_BTN_RIGHT and BtnAction(act_dn.btn_action) == BtnAction.PRESS
 
     # Lift one finger before releasing switch -> still releases BTN_RIGHT.
-    push_contacts(lib, eng, t0 + 20_000_000, [{"id": 1, "state": 4, "x_mm": 50.0, "y_mm": 40.0}])
+    push_contacts(lib, eng, t0 + 20_000_000, [{"id": 1, "state": ContactState.TOUCHING, "x_mm": 50.0, "y_mm": 40.0}])
     act_up = push_button(lib, eng, t0 + 20_000_000, TPP_BTN_LEFT, False)
     assert act_up.btn_code == TPP_BTN_RIGHT and BtnAction(act_up.btn_action) == BtnAction.RELEASE
 
     # Wide palm pair (> 65 mm) + BTN_LEFT -> routes to BTN_LEFT, not BTN_RIGHT.
     t1 = 2_000_000_000
     push_contacts(lib, eng, t1, [
-        {"id": 3, "state": 3, "x_mm": 5.0, "y_mm": 25.0},
-        {"id": 4, "state": 3, "x_mm": 85.0, "y_mm": 45.0},
+        {"id": 3, "state": ContactState.MAKE_TOUCH, "x_mm": 5.0, "y_mm": 25.0},
+        {"id": 4, "state": ContactState.MAKE_TOUCH, "x_mm": 85.0, "y_mm": 45.0},
     ])
     act_palm = push_button(lib, eng, t1, TPP_BTN_LEFT, True)
     assert act_palm.btn_code == TPP_BTN_LEFT and BtnAction(act_palm.btn_action) == BtnAction.PRESS
@@ -434,8 +443,8 @@ def test_vsync_resampling_smoothness_141_to_60(lib):
         while next_s <= next_v:
             y = 10.0 + v_mm_s * ((next_s - t0) / 1e9)
             push_contacts(lib, eng, next_s, [
-                {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 55.0, "y_mm": y},
-                {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 73.0, "y_mm": y},
+                {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 55.0, "y_mm": y},
+                {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 73.0, "y_mm": y},
             ])
             k += 1
             next_s += sensor_dt
@@ -461,7 +470,7 @@ def test_tap_to_click_and_tap_drag(lib):
 
     def do_tap(t_base, n_fingers):
         for k in range(4):
-            cs = [{"id": 100 + i, "state": 3 if k == 0 else 4, "x_mm": 40.0 + i * 16.0, "y_mm": 40.0} for i in range(n_fingers)]
+            cs = [{"id": 100 + i, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 40.0 + i * 16.0, "y_mm": 40.0} for i in range(n_fingers)]
             push_contacts(lib, eng, t_base + k * sensor_dt, cs)
         push_contacts(lib, eng, t_base + 4 * sensor_dt, [])
         got = None
@@ -480,7 +489,7 @@ def test_tap_to_click_and_tap_drag(lib):
     eng2 = create_engine(lib)
     t0 = 1_000_000_000
     for k in range(3):
-        push_contacts(lib, eng2, t0 + k * sensor_dt, [{"id": 1, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": 40.0}])
+        push_contacts(lib, eng2, t0 + k * sensor_dt, [{"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": 40.0}])
     push_contacts(lib, eng2, t0 + 3 * sensor_dt, [])
 
     events = []
@@ -498,7 +507,7 @@ def test_tap_to_click_and_tap_drag(lib):
     # 3. Double-tap-and-hold: 1-finger tap, re-touch within 80 ms, drag across pad, lift -> holds BTN_LEFT during drag and releases on lift.
     t1 = 5_000_000_000
     for k in range(3):
-        push_contacts(lib, eng2, t1 + k * sensor_dt, [{"id": 2, "state": 3 if k == 0 else 4, "x_mm": 50.0, "y_mm": 40.0}])
+        push_contacts(lib, eng2, t1 + k * sensor_dt, [{"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 50.0, "y_mm": 40.0}])
     push_contacts(lib, eng2, t1 + 3 * sensor_dt, [])
 
     v = t1 + vsync_dt
@@ -516,7 +525,7 @@ def test_tap_to_click_and_tap_drag(lib):
     saw_release = False
     for k in range(15):
         ts = t_retouch + k * sensor_dt
-        push_contacts(lib, eng2, ts, [{"id": 3, "state": 3 if k == 0 else 4, "x_mm": 50.0 + k * 1.2, "y_mm": 40.0}])
+        push_contacts(lib, eng2, ts, [{"id": 3, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 50.0 + k * 1.2, "y_mm": 40.0}])
         while v <= ts + vsync_dt:
             act = tick_vsync(lib, eng2, v)
             assert act.btn_action == BtnAction.NONE, f"BTN_LEFT released early mid-drag: {act.btn_action}"
@@ -550,7 +559,7 @@ def test_disable_while_typing(lib):
     moved = 0.0
     for k in range(12):
         ts = t_brush + k * sensor_dt
-        push_contacts(lib, eng, ts, [{"id": 1, "state": 3 if k == 0 else 4, "x_mm": 50.0 + k * 1.5, "y_mm": 40.0}])
+        push_contacts(lib, eng, ts, [{"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 50.0 + k * 1.5, "y_mm": 40.0}])
         while v <= ts + vsync_dt:
             act = tick_vsync(lib, eng, v)
             moved += abs(act.ptr_dx) + abs(act.ptr_dy)
@@ -569,7 +578,7 @@ def test_disable_while_typing(lib):
     moved_after = 0.0
     for k in range(12):
         ts = t_ok + k * sensor_dt
-        push_contacts(lib, eng, ts, [{"id": 2, "state": 3 if k == 0 else 4, "x_mm": 50.0 + k * 1.5, "y_mm": 40.0}])
+        push_contacts(lib, eng, ts, [{"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 50.0 + k * 1.5, "y_mm": 40.0}])
         # Pressing a non-modifier key mid-tracking must NOT cancel the active touch.
         if k == 6:
             notify_kbd(lib, eng, ts, is_modifier=False, modifiers_held=False)

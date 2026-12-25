@@ -74,7 +74,7 @@ void tpp_tap_click_step_contacts(tpp_tap_click_t *tc,
     tpp_contact_t active[TPP_MAX_CONTACTS];
     int n_active = 0;
     for (int i = 0; i < n_contacts && n_active < TPP_MAX_CONTACTS; i++) {
-        if ((contacts[i].state == 3 || contacts[i].state == 4) &&
+        if (tpp_contact_is_touching(contacts[i].state) &&
             isfinite(contacts[i].x_mm) && isfinite(contacts[i].y_mm) &&
             contact_is_non_palm(model, contacts[i].id)) {
             active[n_active++] = contacts[i];

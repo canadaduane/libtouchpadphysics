@@ -166,10 +166,10 @@ static void emit_frame(tpp_evdev_decoder_t *dec, uint64_t ev_time_ns, tpp_evdev_
         int32_t contact_state;
         bool hovering = (dec->caps.has_distance && st->distance > 0);
         if (hovering) {
-            contact_state = st->seen_hover ? 2 : 1;
+            contact_state = st->seen_hover ? TPP_CONTACT_HOVER : TPP_CONTACT_START_IN_RANGE;
             st->seen_hover = true;
         } else {
-            contact_state = st->seen_touch ? 4 : 3;
+            contact_state = st->seen_touch ? TPP_CONTACT_TOUCHING : TPP_CONTACT_MAKE_TOUCH;
             st->seen_touch = true;
         }
 

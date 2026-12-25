@@ -15,6 +15,15 @@ import statistics
 from pathlib import Path
 
 
+class ContactState(enum.IntEnum):
+    NOT_TOUCHING = 0
+    START_IN_RANGE = 1
+    HOVER = 2
+    MAKE_TOUCH = 3
+    TOUCHING = 4
+    BREAK_TOUCH = 5
+
+
 class Phase(enum.IntEnum):
     NONE = 0
     MAY_BEGIN = 1
@@ -100,11 +109,11 @@ def test_contact_palm_and_inward_escape(lib):
     dt = 8_000_000
     t = 100_000_000
 
-    out = feed(lib, buf, t, t, [{"id": 1, "state": 3, "x_mm": 70.0, "y_mm": 50.0, "size": 2.2}])
+    out = feed(lib, buf, t, t, [{"id": 1, "state": ContactState.MAKE_TOUCH, "x_mm": 70.0, "y_mm": 50.0, "size": 2.2}])
     assert out.ptr_dx_pt == 0.0 and out.ptr_dy_pt == 0.0
     for k in range(1, 10):
         out = feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 1, "state": 4, "x_mm": 70.0 + k * 2.0, "y_mm": 50.0, "size": 0.8}
+            {"id": 1, "state": ContactState.TOUCHING, "x_mm": 70.0 + k * 2.0, "y_mm": 50.0, "size": 0.8}
         ])
         assert out.ptr_dx_pt == 0.0, f"PALM_LOCKED leaked pointer on frame {k}"
 
@@ -113,13 +122,13 @@ def test_contact_palm_and_inward_escape(lib):
     t2 = t + 20 * dt
     for k in range(5):
         out = feed(lib, buf, t2 + k * dt, t2 + k * dt, [
-            {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 5.0 + k * 1.2, "y_mm": 50.0, "size": 0.7}
+            {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 5.0 + k * 1.2, "y_mm": 50.0, "size": 0.7}
         ])
         assert out.ptr_dx_pt == 0.0, f"PALM_EDGE leaked pointer while in margin at x={5.0 + k*1.2}"
     moved = 0.0
     for k in range(5, 16):
         out = feed(lib, buf, t2 + k * dt, t2 + k * dt, [
-            {"id": 2, "state": 4, "x_mm": 13.0 + (k - 5) * 1.5, "y_mm": 50.0, "size": 0.7}
+            {"id": 2, "state": ContactState.TOUCHING, "x_mm": 13.0 + (k - 5) * 1.5, "y_mm": 50.0, "size": 0.7}
         ])
         moved += abs(out.ptr_dx_pt)
     assert moved > 20.0, f"Inward-escaped contact failed to track pointer (moved={moved})"
@@ -135,8 +144,8 @@ def test_scroll_lockout_and_reentry(lib):
     for k in range(10):
         y = 30.0 + k * 0.8
         cs = [
-            {"id": 10, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-            {"id": 11, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+            {"id": 10, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+            {"id": 11, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
         ]
         out = feed(lib, buf, t + k * dt, t + k * dt, cs)
         phases.append(Phase(out.scroll_phase))
@@ -145,13 +154,13 @@ def test_scroll_lockout_and_reentry(lib):
     assert tot_scroll > 10.0
 
     out_end = feed(lib, buf, t + 10 * dt, t + 10 * dt, [
-        {"id": 10, "state": 4, "x_mm": 60.0, "y_mm": 40.0, "size": 0.6}
+        {"id": 10, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": 40.0, "size": 0.6}
     ])
     assert Phase(out_end.scroll_phase) == Phase.ENDED
     assert out_end.ptr_dx_pt == 0.0 and out_end.ptr_dy_pt == 0.0
     for k in range(11, 18):
         out = feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 10, "state": 4, "x_mm": 60.0 + (k - 10) * 2.0, "y_mm": 40.0, "size": 0.6}
+            {"id": 10, "state": ContactState.TOUCHING, "x_mm": 60.0 + (k - 10) * 2.0, "y_mm": 40.0, "size": 0.6}
         ])
         assert out.ptr_dx_pt == 0.0 and out.ptr_dy_pt == 0.0
 
@@ -159,8 +168,8 @@ def test_scroll_lockout_and_reentry(lib):
     for k in range(18, 28):
         y = 40.0 + (k - 18) * 1.0
         cs = [
-            {"id": 10, "state": 4, "x_mm": 74.0, "y_mm": y, "size": 0.6},
-            {"id": 12, "state": 3 if k == 18 else 4, "x_mm": 90.0, "y_mm": y, "size": 0.6},
+            {"id": 10, "state": ContactState.TOUCHING, "x_mm": 74.0, "y_mm": y, "size": 0.6},
+            {"id": 12, "state": ContactState.MAKE_TOUCH if k == 18 else ContactState.TOUCHING, "x_mm": 90.0, "y_mm": y, "size": 0.6},
         ]
         out = feed(lib, buf, t + k * dt, t + k * dt, cs)
         reentry_scroll += abs(out.scroll_dy_pt)
@@ -174,7 +183,7 @@ def test_pointer_bloom_and_click_lock(lib):
 
     for k in range(6):
         out = feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 70.0 + k * 0.22, "y_mm": 50.0, "size": 0.30 + k * 0.08}
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 70.0 + k * 0.22, "y_mm": 50.0, "size": 0.30 + k * 0.08}
         ])
         assert out.ptr_dx_pt == 0.0
 
@@ -182,13 +191,13 @@ def test_pointer_bloom_and_click_lock(lib):
     notify_click(lib, buf, t_clk, True)
     for k in range(1, 5):
         out = feed(lib, buf, t_clk + k * dt, t_clk + k * dt, [
-            {"id": 1, "state": 4, "x_mm": 71.1 + k * 0.45, "y_mm": 50.0, "size": 0.70}
+            {"id": 1, "state": ContactState.TOUCHING, "x_mm": 71.1 + k * 0.45, "y_mm": 50.0, "size": 0.70}
         ])
         assert out.ptr_dx_pt == 0.0
     drag_moved = 0.0
     for k in range(5, 14):
         out = feed(lib, buf, t_clk + k * dt, t_clk + k * dt, [
-            {"id": 1, "state": 4, "x_mm": 71.1 + k * 0.60, "y_mm": 50.0, "size": 0.70}
+            {"id": 1, "state": ContactState.TOUCHING, "x_mm": 71.1 + k * 0.60, "y_mm": 50.0, "size": 0.70}
         ])
         drag_moved += abs(out.ptr_dx_pt)
     assert drag_moved > 5.0
@@ -203,24 +212,24 @@ def test_bezel_quarantine_and_momentum_lifecycle(lib):
     for k in range(15):
         y = 0.7 + k * 0.5
         cs = [
-            {"id": 20, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.5},
-            {"id": 21, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.5},
+            {"id": 20, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.5},
+            {"id": 21, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.5},
         ]
         out = feed(lib, buf, t + k * dt, t + k * dt, cs)
         assert out.scroll_dy_pt == 0.0
         assert Phase(out.scroll_phase) == Phase.MAY_BEGIN
 
     out_b = feed(lib, buf, t + 16 * dt, t + 16 * dt, [
-        {"id": 20, "state": 4, "x_mm": 60.0, "y_mm": 8.7, "size": 0.5},
-        {"id": 21, "state": 4, "x_mm": 78.0, "y_mm": 8.7, "size": 0.5},
+        {"id": 20, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": 8.7, "size": 0.5},
+        {"id": 21, "state": ContactState.TOUCHING, "x_mm": 78.0, "y_mm": 8.7, "size": 0.5},
     ])
     assert Phase(out_b.scroll_phase) == Phase.BEGAN and out_b.scroll_dy_pt == 0.0
 
     for k in range(17, 23):
         y = 8.7 + (k - 16) * 2.0
         out = feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 20, "state": 4, "x_mm": 60.0, "y_mm": y, "size": 0.5},
-            {"id": 21, "state": 4, "x_mm": 78.0, "y_mm": y, "size": 0.5},
+            {"id": 20, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.5},
+            {"id": 21, "state": ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.5},
         ])
         assert Phase(out.scroll_phase) == Phase.CHANGED
 
@@ -235,12 +244,12 @@ def test_bezel_quarantine_and_momentum_lifecycle(lib):
     assert Phase(out_m2.momentum_phase) == Phase.CHANGED and out_m2.in_momentum
 
     out_bounce = feed(lib, buf, t_lift + 24_000_000, t_lift + 24_000_000, [
-        {"id": 25, "state": 3, "x_mm": 70.0, "y_mm": 50.0, "size": 0.5}
+        {"id": 25, "state": ContactState.MAKE_TOUCH, "x_mm": 70.0, "y_mm": 50.0, "size": 0.5}
     ])
     assert out_bounce.in_momentum
 
     out_cancel = feed(lib, buf, t_lift + 80_000_000, t_lift + 80_000_000, [
-        {"id": 26, "state": 3, "x_mm": 70.0, "y_mm": 50.0, "size": 0.5}
+        {"id": 26, "state": ContactState.MAKE_TOUCH, "x_mm": 70.0, "y_mm": 50.0, "size": 0.5}
     ])
     assert not out_cancel.in_momentum and Phase(out_cancel.momentum_phase) == Phase.CANCELLED
 
@@ -249,8 +258,8 @@ def test_bezel_quarantine_and_momentum_lifecycle(lib):
     for k in range(10):
         y = 30.0 + k * 1.2
         feed(lib, buf, t3 + k * dt, t3 + k * dt, [
-            {"id": 30, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.5},
-            {"id": 31, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.5},
+            {"id": 30, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.5},
+            {"id": 31, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.5},
         ])
     t_l2 = t3 + 10 * dt
     feed(lib, buf, t_l2, t_l2, [])
@@ -272,8 +281,8 @@ def test_three_finger_gesture_and_span_guard(lib):
     moved = 0.0
     for k in range(10):
         cs = [
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 8.0, "y_mm": 20.0, "size": 0.8},
-            {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 103.0 + k * 1.2, "y_mm": 50.0, "size": 0.7},
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 8.0, "y_mm": 20.0, "size": 0.8},
+            {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 103.0 + k * 1.2, "y_mm": 50.0, "size": 0.7},
         ]
         out = feed(lib, buf, t + k * dt, t + k * dt, cs)
         assert out.scroll_dy_pt == 0.0
@@ -283,14 +292,14 @@ def test_three_finger_gesture_and_span_guard(lib):
     feed(lib, buf, t + 12 * dt, t + 12 * dt, [])
     t2 = t + 20 * dt
     feed(lib, buf, t2, t2, [
-        {"id": 3, "state": 3, "x_mm": 50.0, "y_mm": 40.0, "size": 0.6},
-        {"id": 4, "state": 3, "x_mm": 68.0, "y_mm": 40.0, "size": 0.6},
-        {"id": 5, "state": 3, "x_mm": 86.0, "y_mm": 40.0, "size": 0.6},
+        {"id": 3, "state": ContactState.MAKE_TOUCH, "x_mm": 50.0, "y_mm": 40.0, "size": 0.6},
+        {"id": 4, "state": ContactState.MAKE_TOUCH, "x_mm": 68.0, "y_mm": 40.0, "size": 0.6},
+        {"id": 5, "state": ContactState.MAKE_TOUCH, "x_mm": 86.0, "y_mm": 40.0, "size": 0.6},
     ])
     out_g = feed(lib, buf, t2 + dt, t2 + dt, [
-        {"id": 3, "state": 4, "x_mm": 52.0, "y_mm": 43.0, "size": 0.6},
-        {"id": 4, "state": 4, "x_mm": 70.0, "y_mm": 43.0, "size": 0.6},
-        {"id": 5, "state": 4, "x_mm": 88.0, "y_mm": 43.0, "size": 0.6},
+        {"id": 3, "state": ContactState.TOUCHING, "x_mm": 52.0, "y_mm": 43.0, "size": 0.6},
+        {"id": 4, "state": ContactState.TOUCHING, "x_mm": 70.0, "y_mm": 43.0, "size": 0.6},
+        {"id": 5, "state": ContactState.TOUCHING, "x_mm": 88.0, "y_mm": 43.0, "size": 0.6},
     ])
     assert out_g.gesture_fingers == 3
     assert abs(out_g.gesture_dx_mm - 2.0) < 1e-6
@@ -307,8 +316,8 @@ def test_scroll_reversal_damping(lib):
         for k in range(10):
             y = 30.0 + k * 2.0
             feed(lib, buf, t + k * dt, t + k * dt, [
-                {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-                {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+                {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+                {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
             ])
         t_lift1 = t + 10 * dt
         out_l1 = feed(lib, buf, t_lift1, t_lift1, [])
@@ -318,8 +327,8 @@ def test_scroll_reversal_damping(lib):
         t2 = t_lift1 + 60_000_000
         if pause_after_cancel_ms > 0:
             feed(lib, buf, t2, t2, [
-                {"id": 3, "state": 3, "x_mm": 60.0, "y_mm": 50.0, "size": 0.6},
-                {"id": 4, "state": 3, "x_mm": 78.0, "y_mm": 50.0, "size": 0.6},
+                {"id": 3, "state": ContactState.MAKE_TOUCH, "x_mm": 60.0, "y_mm": 50.0, "size": 0.6},
+                {"id": 4, "state": ContactState.MAKE_TOUCH, "x_mm": 78.0, "y_mm": 50.0, "size": 0.6},
             ])
             feed(lib, buf, t2 + dt, t2 + dt, [])
             t2 += pause_after_cancel_ms * 1_000_000
@@ -328,8 +337,8 @@ def test_scroll_reversal_damping(lib):
         for k in range(8):
             y = 50.0 + second_dir * k * 2.0
             out = feed(lib, buf, t2 + k * dt, t2 + k * dt, [
-                {"id": 5, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-                {"id": 6, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+                {"id": 5, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+                {"id": 6, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
             ])
             if first_act == 0.0 and out.scroll_dy_pt != 0.0:
                 first_act = abs(out.scroll_dy_pt)
@@ -356,8 +365,8 @@ def test_sustained_drag_launch_blend(lib):
         y = 15.0
         k = 0
         feed(lib, buf, t, t, [
-            {"id": 1, "state": 3, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-            {"id": 2, "state": 3, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+            {"id": 1, "state": ContactState.MAKE_TOUCH, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+            {"id": 2, "state": ContactState.MAKE_TOUCH, "x_mm": 78.0, "y_mm": y, "size": 0.6},
         ])
         for dur_s, speed_mm_s in segments:
             n_steps = max(1, int(round(dur_s * sensor_hz)))
@@ -365,8 +374,8 @@ def test_sustained_drag_launch_blend(lib):
                 k += 1
                 y += speed_mm_s * dt_s
                 feed(lib, buf, t + k * dt_ns, t + k * dt_ns, [
-                    {"id": 1, "state": 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-                    {"id": 2, "state": 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+                    {"id": 1, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+                    {"id": 2, "state": ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
                 ])
         t_lift = t + (k + 1) * dt_ns
         out_l = feed(lib, buf, t_lift, t_lift, [])
@@ -400,22 +409,22 @@ def test_scroll_deadband_and_breaktouch(lib):
     for k in range(10):
         y = 30.0 + k * 0.8
         feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-            {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+            {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
         ])
     for j in range(1, 4):
         y_rev = y - j * 0.10
         out = feed(lib, buf, t + (9 + j) * dt, t + (9 + j) * dt, [
-            {"id": 1, "state": 4, "x_mm": 60.0, "y_mm": y_rev, "size": 0.6},
-            {"id": 2, "state": 4, "x_mm": 78.0, "y_mm": y_rev, "size": 0.6},
+            {"id": 1, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y_rev, "size": 0.6},
+            {"id": 2, "state": ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y_rev, "size": 0.6},
         ])
         assert out.scroll_dy_pt == 0.0
     rev_out = 0.0
     for j in range(4, 9):
         y_rev = y - j * 0.15
         out = feed(lib, buf, t + (9 + j) * dt, t + (9 + j) * dt, [
-            {"id": 1, "state": 4, "x_mm": 60.0, "y_mm": y_rev, "size": 0.6},
-            {"id": 2, "state": 4, "x_mm": 78.0, "y_mm": y_rev, "size": 0.6},
+            {"id": 1, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y_rev, "size": 0.6},
+            {"id": 2, "state": ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y_rev, "size": 0.6},
         ])
         rev_out += out.scroll_dy_pt
     assert rev_out > 2.0
@@ -426,23 +435,23 @@ def test_scroll_deadband_and_breaktouch(lib):
         for k in range(10):
             yk = 30.0 + k * 1.5
             feed(lib, b, ts + k * dt, ts + k * dt, [
-                {"id": 10, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": yk, "size": 0.6},
-                {"id": 11, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": yk, "size": 0.6},
+                {"id": 10, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": yk, "size": 0.6},
+                {"id": 11, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": yk, "size": 0.6},
             ])
         return feed(lib, b, ts + 10 * dt, ts + 10 * dt, exit_contacts)
 
     out_empty = run_exit([])
     out_s5_ok = run_exit([
-        {"id": 10, "state": 4, "x_mm": 60.0, "y_mm": 45.0, "size": 0.25},
-        {"id": 11, "state": 5, "x_mm": 78.0, "y_mm": 45.0, "size": 0.14},
+        {"id": 10, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": 45.0, "size": 0.25},
+        {"id": 11, "state": ContactState.BREAK_TOUCH, "x_mm": 78.0, "y_mm": 45.0, "size": 0.14},
     ])
     out_s5_tiny = run_exit([
-        {"id": 10, "state": 4, "x_mm": 60.0, "y_mm": 45.0, "size": 0.25},
-        {"id": 11, "state": 5, "x_mm": 78.0, "y_mm": 45.0, "size": 0.08},
+        {"id": 10, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": 45.0, "size": 0.25},
+        {"id": 11, "state": ContactState.BREAK_TOUCH, "x_mm": 78.0, "y_mm": 45.0, "size": 0.08},
     ])
     out_s5_nosize = run_exit([
-        {"id": 10, "state": 4, "x_mm": 60.0, "y_mm": 45.0, "size": 0.0},
-        {"id": 11, "state": 5, "x_mm": 78.0, "y_mm": 45.0, "size": 0.0},
+        {"id": 10, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": 45.0, "size": 0.0},
+        {"id": 11, "state": ContactState.BREAK_TOUCH, "x_mm": 78.0, "y_mm": 45.0, "size": 0.0},
     ])
 
     assert Phase(out_s5_ok.scroll_phase) == Phase.ENDED
@@ -457,11 +466,11 @@ def test_review_bug_regressions(lib):
 
     buf = create_model_buffer(lib)
     t = 1_000_000_000
-    feed(lib, buf, t, t, [{"id": 1, "state": 3, "x_mm": 70.0, "y_mm": 50.0, "size": 0.6}])
+    feed(lib, buf, t, t, [{"id": 1, "state": ContactState.MAKE_TOUCH, "x_mm": 70.0, "y_mm": 50.0, "size": 0.6}])
     notify_click(lib, buf, t + dt, True)
-    feed(lib, buf, t + 2 * dt, t + 2 * dt, [{"id": 1, "state": 4, "x_mm": 71.8, "y_mm": 50.0, "size": 0.6}])
+    feed(lib, buf, t + 2 * dt, t + 2 * dt, [{"id": 1, "state": ContactState.TOUCHING, "x_mm": 71.8, "y_mm": 50.0, "size": 0.6}])
     notify_click(lib, buf, t + 3 * dt, False)
-    out_up = feed(lib, buf, t + 4 * dt, t + 4 * dt, [{"id": 1, "state": 4, "x_mm": 71.8, "y_mm": 50.0, "size": 0.6}])
+    out_up = feed(lib, buf, t + 4 * dt, t + 4 * dt, [{"id": 1, "state": ContactState.TOUCHING, "x_mm": 71.8, "y_mm": 50.0, "size": 0.6}])
     assert out_up.ptr_dx_pt == 0.0 and out_up.ptr_dy_pt == 0.0
 
     buf = create_model_buffer(lib)
@@ -470,7 +479,7 @@ def test_review_bug_regressions(lib):
     for k in range(120):
         tk = t + k * 400_000
         out = feed(lib, buf, tk, tk, [
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 40.0 + k * 0.1, "y_mm": 50.0, "size": 0.6}
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 40.0 + k * 0.1, "y_mm": 50.0, "size": 0.6}
         ])
         moved += abs(out.ptr_dx_pt)
     assert moved > 20.0
@@ -480,8 +489,8 @@ def test_review_bug_regressions(lib):
     for k in range(10):
         y = 30.0 + k * 1.5
         feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-            {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+            {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
         ])
     t_pause_lift = t + 9 * dt + 200_000_000
     out_pl = feed(lib, buf, t_pause_lift, t_pause_lift, [])
@@ -490,8 +499,8 @@ def test_review_bug_regressions(lib):
     buf = create_model_buffer(lib)
     t = 4_000_000_000
     out_mb = feed(lib, buf, t, t, [
-        {"id": 1, "state": 3, "x_mm": 60.0, "y_mm": 40.0, "size": 0.6},
-        {"id": 2, "state": 3, "x_mm": 78.0, "y_mm": 40.0, "size": 0.6},
+        {"id": 1, "state": ContactState.MAKE_TOUCH, "x_mm": 60.0, "y_mm": 40.0, "size": 0.6},
+        {"id": 2, "state": ContactState.MAKE_TOUCH, "x_mm": 78.0, "y_mm": 40.0, "size": 0.6},
     ])
     assert Phase(out_mb.scroll_phase) == Phase.MAY_BEGIN
     out_hc = feed(lib, buf, t + dt, t + dt, [])
@@ -501,26 +510,26 @@ def test_review_bug_regressions(lib):
     t = 5_000_000_000
     moved = 0.0
     for k in range(10):
-        cs = [{"id": 100 + h, "state": 2, "x_mm": 5.0, "y_mm": 10.0 + h * 5.0, "size": 0.5} for h in range(10)]
-        cs.append({"id": 200, "state": 3 if k == 0 else 4, "x_mm": 110.0 + k * 1.5, "y_mm": 60.0, "size": 0.6})
+        cs = [{"id": 100 + h, "state": ContactState.HOVER, "x_mm": 5.0, "y_mm": 10.0 + h * 5.0, "size": 0.5} for h in range(10)]
+        cs.append({"id": 200, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 110.0 + k * 1.5, "y_mm": 60.0, "size": 0.6})
         out = feed(lib, buf, t + k * dt, t + k * dt, cs)
         moved += abs(out.ptr_dx_pt)
     assert moved > 20.0
 
     buf = create_model_buffer(lib)
     t = 6_000_000_000
-    feed(lib, buf, t, t, [{"id": 1, "state": 3, "x_mm": 20.0, "y_mm": 50.0, "size": 2.2}])
+    feed(lib, buf, t, t, [{"id": 1, "state": ContactState.MAKE_TOUCH, "x_mm": 20.0, "y_mm": 50.0, "size": 2.2}])
     for k in range(1, 8):
         out = feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 1, "state": 4, "x_mm": 20.0, "y_mm": 50.0, "size": 0.8},
-            {"id": 2, "state": 3 if k == 1 else 4, "x_mm": 5.0, "y_mm": 50.0 + k * 2.0, "size": 0.7},
+            {"id": 1, "state": ContactState.TOUCHING, "x_mm": 20.0, "y_mm": 50.0, "size": 0.8},
+            {"id": 2, "state": ContactState.MAKE_TOUCH if k == 1 else ContactState.TOUCHING, "x_mm": 5.0, "y_mm": 50.0 + k * 2.0, "size": 0.7},
         ])
         assert out.ptr_dx_pt == 0.0 and out.ptr_dy_pt == 0.0
     moved = 0.0
     for k in range(8, 18):
         out = feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 1, "state": 2, "x_mm": 50.0, "y_mm": 50.0, "size": 0.8},
-            {"id": 3, "state": 3 if k == 8 else 4, "x_mm": 70.0 + (k - 8) * 1.5, "y_mm": 50.0, "size": 0.6},
+            {"id": 1, "state": ContactState.HOVER, "x_mm": 50.0, "y_mm": 50.0, "size": 0.8},
+            {"id": 3, "state": ContactState.MAKE_TOUCH if k == 8 else ContactState.TOUCHING, "x_mm": 70.0 + (k - 8) * 1.5, "y_mm": 50.0, "size": 0.6},
         ])
         moved += abs(out.ptr_dx_pt)
     assert moved > 15.0
@@ -530,13 +539,13 @@ def test_review_bug_regressions(lib):
     for k in range(8):
         y = 30.0 + k * 1.0
         feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 10, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-            {"id": 11, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+            {"id": 10, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+            {"id": 11, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
         ])
-    feed(lib, buf, t + 8 * dt, t + 8 * dt, [{"id": 10, "state": 2, "x_mm": 60.0, "y_mm": 38.0, "size": 0.6}])
+    feed(lib, buf, t + 8 * dt, t + 8 * dt, [{"id": 10, "state": ContactState.HOVER, "x_mm": 60.0, "y_mm": 38.0, "size": 0.6}])
     for k in range(9, 15):
         out = feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 10, "state": 4, "x_mm": 60.0 + (k - 8) * 2.0, "y_mm": 38.0, "size": 0.6}
+            {"id": 10, "state": ContactState.TOUCHING, "x_mm": 60.0 + (k - 8) * 2.0, "y_mm": 38.0, "size": 0.6}
         ])
         assert out.ptr_dx_pt == 0.0
 
@@ -545,12 +554,12 @@ def test_review_bug_regressions(lib):
     for k in range(8):
         y = 30.0 + k * 0.8
         feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-            {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+            {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
         ])
     out_swap = feed(lib, buf, t + 8 * dt, t + 8 * dt, [
-        {"id": 1, "state": 4, "x_mm": 60.0, "y_mm": 36.4, "size": 0.6},
-        {"id": 3, "state": 3, "x_mm": 78.0, "y_mm": 66.4, "size": 0.6},
+        {"id": 1, "state": ContactState.TOUCHING, "x_mm": 60.0, "y_mm": 36.4, "size": 0.6},
+        {"id": 3, "state": ContactState.MAKE_TOUCH, "x_mm": 78.0, "y_mm": 66.4, "size": 0.6},
     ])
     assert out_swap.scroll_dy_pt == 0.0 and out_swap.scroll_dx_pt == 0.0
 
@@ -559,14 +568,14 @@ def test_review_bug_regressions(lib):
     for k in range(10):
         y = 30.0 + k * 2.0
         feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-            {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+            {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
         ])
     out_launch = feed(lib, buf, t + 10 * dt, t + 10 * dt, [])
     assert out_launch.in_momentum
     out_early_cancel = feed(lib, buf, t + 11 * dt, t + 11 * dt, [
-        {"id": 3, "state": 3, "x_mm": 60.0, "y_mm": 40.0, "size": 0.6},
-        {"id": 4, "state": 3, "x_mm": 78.0, "y_mm": 40.0, "size": 0.6},
+        {"id": 3, "state": ContactState.MAKE_TOUCH, "x_mm": 60.0, "y_mm": 40.0, "size": 0.6},
+        {"id": 4, "state": ContactState.MAKE_TOUCH, "x_mm": 78.0, "y_mm": 40.0, "size": 0.6},
     ])
     assert not out_early_cancel.in_momentum and Phase(out_early_cancel.momentum_phase) == Phase.NONE
 
@@ -575,8 +584,8 @@ def test_review_bug_regressions(lib):
     moved = 0.0
     for k in range(10):
         out = feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 99, "state": 4, "x_mm": float("nan"), "y_mm": float("inf"), "size": float("nan")},
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 70.0 + k * 1.5, "y_mm": 50.0, "size": float("nan")},
+            {"id": 99, "state": ContactState.TOUCHING, "x_mm": float("nan"), "y_mm": float("inf"), "size": float("nan")},
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 70.0 + k * 1.5, "y_mm": 50.0, "size": float("nan")},
         ])
         assert math.isfinite(out.ptr_dx_pt) and math.isfinite(out.ptr_dy_pt)
         moved += abs(out.ptr_dx_pt)
@@ -588,8 +597,8 @@ def test_review_bug_regressions(lib):
     for k in range(10):
         y = 30.0 + k * 2.0
         feed(lib, buf, t + k * dt, t + k * dt, [
-            {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-            {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+            {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+            {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
         ])
     t_lift = t + 10 * dt
     feed(lib, buf, t_lift, t_lift, [])
@@ -619,8 +628,8 @@ def run_synthetic_rate_checks(lib):
         for k in range(n_steps + 1):
             y = 20.0 + v_mm_s * (k / sensor_hz)
             out = feed(lib, buf, t + k * dt_ns, t + k * dt_ns, [
-                {"id": 1, "state": 3 if k == 0 else 4, "x_mm": 60.0, "y_mm": y, "size": 0.6},
-                {"id": 2, "state": 3 if k == 0 else 4, "x_mm": 78.0, "y_mm": y, "size": 0.6},
+                {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 60.0, "y_mm": y, "size": 0.6},
+                {"id": 2, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": 78.0, "y_mm": y, "size": 0.6},
             ])
             act += abs(out.scroll_dy_pt)
         t_lift = t + (n_steps + 1) * dt_ns
@@ -645,7 +654,7 @@ def run_synthetic_rate_checks(lib):
         for k in range(n_steps + 1):
             x = 40.0 + v_mm_s * (k / sensor_hz)
             out = feed(lib, buf, t + k * dt_ns, t + k * dt_ns, [
-                {"id": 1, "state": 3 if k == 0 else 4, "x_mm": x, "y_mm": 50.0, "size": 0.6}
+                {"id": 1, "state": ContactState.MAKE_TOUCH if k == 0 else ContactState.TOUCHING, "x_mm": x, "y_mm": 50.0, "size": 0.6}
             ])
             tot += abs(out.ptr_dx_pt)
         return tot
@@ -690,9 +699,9 @@ def replay_at_rates(lib, evs, sensor_stride=1, display_hz=120.0, vrr=False, sens
     raw_evs = [e for e in evs if e.get("type") == "raw_touch"]
     raw_keep = set()
     for i, e in enumerate(raw_evs):
-        n_cur = sum(1 for c in e.get("contacts", []) if c.get("state") in (3, 4))
-        n_prev = sum(1 for c in raw_evs[i - 1].get("contacts", []) if c.get("state") in (3, 4)) if i > 0 else 0
-        n_next = sum(1 for c in raw_evs[i + 1].get("contacts", []) if c.get("state") in (3, 4)) if i + 1 < len(raw_evs) else 0
+        n_cur = sum(1 for c in e.get("contacts", []) if c.get("state") in (ContactState.MAKE_TOUCH, ContactState.TOUCHING))
+        n_prev = sum(1 for c in raw_evs[i - 1].get("contacts", []) if c.get("state") in (ContactState.MAKE_TOUCH, ContactState.TOUCHING)) if i > 0 else 0
+        n_next = sum(1 for c in raw_evs[i + 1].get("contacts", []) if c.get("state") in (ContactState.MAKE_TOUCH, ContactState.TOUCHING)) if i + 1 < len(raw_evs) else 0
         if sensor_stride == 1 or n_cur == 0 or n_cur != n_prev or n_cur != n_next or (i % sensor_stride == 0):
             raw_keep.add(i)
 

@@ -52,9 +52,18 @@ typedef struct {
     bool disable_while_typing;   /* default true */
 } tpp_config_t;
 
+typedef enum {
+    TPP_CONTACT_NOT_TOUCHING = 0,
+    TPP_CONTACT_START_IN_RANGE = 1,
+    TPP_CONTACT_HOVER = 2,
+    TPP_CONTACT_MAKE_TOUCH = 3,
+    TPP_CONTACT_TOUCHING = 4,
+    TPP_CONTACT_BREAK_TOUCH = 5
+} tpp_contact_state_t;
+
 typedef struct {
     int32_t id;                  /* unique per finger touch until lift-off */
-    int32_t state;               /* 1=StartInRange, 2=Hover, 3=MakeTouch, 4=Touching, 5=BreakTouch */
+    int32_t state;               /* tpp_contact_state_t value; emit MAKE_TOUCH on first touch frame, then TOUCHING */
     double x_mm;                 /* distance from left edge (mm) */
     double y_mm;                 /* distance from bottom edge (mm) */
     double size;                 /* normalized contact area; pass 0.0 when unavailable */

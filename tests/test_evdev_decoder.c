@@ -98,17 +98,17 @@ static void test_slot_switching_and_y_flip(void) {
     assert(f.n_contacts == 2);
     assert(!f.syn_dropped);
     assert(f.ev_time_ns == t1 && f.hw_t_ns == t1);
-    assert(f.contacts[0].id == 42 && f.contacts[0].state == 3);
+    assert(f.contacts[0].id == 42 && f.contacts[0].state == TPP_CONTACT_MAKE_TOUCH);
     assert(near(f.contacts[0].x_mm, 10.0, 1e-6));
     assert(near(f.contacts[0].y_mm, 80.0, 1e-6));
     assert(near(f.contacts[0].size, 0.6, 1e-6));
 
-    assert(f.contacts[1].id == 43 && f.contacts[1].state == 3);
+    assert(f.contacts[1].id == 43 && f.contacts[1].state == TPP_CONTACT_MAKE_TOUCH);
     assert(near(f.contacts[1].x_mm, 120.0, 1e-6));
     assert(near(f.contacts[1].y_mm, 0.0, 1e-6));
     assert(near(f.contacts[1].size, 1.0, 1e-6));
 
-    /* Next frame: slot 0 lifts, slot 1 moves and transitions state 3 -> 4. */
+    /* Next frame: slot 0 lifts, slot 1 moves and transitions MakeTouch -> Touching. */
     uint64_t t2 = t1 + 7000000ULL;
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t2, &f);
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, -1, t2, &f);
@@ -117,7 +117,7 @@ static void test_slot_switching_and_y_flip(void) {
     assert(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t2, &f));
 
     assert(f.n_contacts == 1);
-    assert(f.contacts[0].id == 43 && f.contacts[0].state == 4);
+    assert(f.contacts[0].id == 43 && f.contacts[0].state == TPP_CONTACT_TOUCHING);
     assert(near(f.contacts[0].x_mm, 120.0, 1e-6));
     assert(near(f.contacts[0].y_mm, 20.0, 1e-6));
 
@@ -132,31 +132,31 @@ static void test_hover_and_palm_and_buttons(void) {
     tpp_evdev_frame_t f;
     uint64_t t = 2000000000ULL;
 
-    /* Start hovering (distance > 0) -> state 1, then state 2. */
+    /* Start hovering (distance > 0) -> StartInRange, then Hover. */
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 7, t, &f);
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 500, t, &f);
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 400, t, &f);
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_DISTANCE, 5, t, &f);
     assert(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
-    assert(f.n_contacts == 1 && f.contacts[0].state == 1);
+    assert(f.n_contacts == 1 && f.contacts[0].state == TPP_CONTACT_START_IN_RANGE);
 
     t += 7000000ULL;
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_DISTANCE, 3, t, &f);
     assert(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
-    assert(f.n_contacts == 1 && f.contacts[0].state == 2);
+    assert(f.n_contacts == 1 && f.contacts[0].state == TPP_CONTACT_HOVER);
 
-    /* Touch down (distance == 0) -> state 3, then state 4. */
+    /* Touch down (distance == 0) -> MakeTouch, then Touching. */
     t += 7000000ULL;
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_DISTANCE, 0, t, &f);
     assert(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
-    assert(f.n_contacts == 1 && f.contacts[0].state == 3);
+    assert(f.n_contacts == 1 && f.contacts[0].state == TPP_CONTACT_MAKE_TOUCH);
 
     t += 7000000ULL;
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TOOL_TYPE, TPP_MT_TOOL_PALM, t, &f);
     tpp_evdev_decoder_feed(dec, TPP_EV_KEY, TPP_BTN_LEFT, 1, t, &f);
     assert(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
-    assert(f.n_contacts == 1 && f.contacts[0].state == 4);
+    assert(f.n_contacts == 1 && f.contacts[0].state == TPP_CONTACT_TOUCHING);
     assert(f.contacts[0].size >= 9.9);
     assert(f.n_buttons == 1);
     assert(f.buttons[0].code == TPP_BTN_LEFT && f.buttons[0].down == true && f.buttons[0].t_ns == t);
@@ -185,7 +185,7 @@ static void test_syn_dropped_and_sync_slot(void) {
     assert(f.syn_dropped == true);
     assert(f.n_buttons == 0);
     assert(f.n_contacts == 1);
-    assert(f.contacts[0].id == 99 && f.contacts[0].state == 3);
+    assert(f.contacts[0].id == 99 && f.contacts[0].state == TPP_CONTACT_MAKE_TOUCH);
     assert(near(f.contacts[0].x_mm, 60.0, 1e-6));
     assert(near(f.contacts[0].y_mm, 60.0, 1e-6));
     assert(near(f.contacts[0].size, 0.8, 1e-6));

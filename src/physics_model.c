@@ -359,7 +359,7 @@ static void contact_tracker_update(const tpp_params_t *p,
     int touch_idx[TPP_MAX_CONTACTS];
     int n_touch = 0;
     for (int i = 0; i < n_contacts && n_touch < TPP_MAX_CONTACTS; i++) {
-        if ((contacts[i].state == 3 || contacts[i].state == 4) && contact_coords_valid(&contacts[i])) {
+        if (tpp_contact_is_touching(contacts[i].state) && contact_coords_valid(&contacts[i])) {
             touch_idx[n_touch++] = i;
         }
     }
@@ -435,7 +435,7 @@ static void contact_tracker_update(const tpp_params_t *p,
 
     for (int i = 0; i < n_contacts && next.count < TPP_MAX_CONTACTS; i++) {
         const tpp_contact_t *c = &contacts[i];
-        if ((c->state != 1 && c->state != 2) || !contact_coords_valid(c)) continue;
+        if (!tpp_contact_is_hovering(c->state) || !contact_coords_valid(c)) continue;
 
         int prev_i = find_slot(tr, c->id);
         tpp_contact_role_t prev_role = (prev_i >= 0) ? tr->slots[prev_i].role : TPP_ROLE_ABSENT;
@@ -475,7 +475,7 @@ static bool has_second_finger_landing(const tpp_params_t *p,
                                       int n_contacts) {
     for (int i = 0; i < n_contacts; i++) {
         if (contacts[i].id == primary->id) continue;
-        if (contacts[i].state != 1 && contacts[i].state != 2) continue;
+        if (!tpp_contact_is_hovering(contacts[i].state)) continue;
         if (!contact_coords_valid(&contacts[i])) continue;
         if (prev_role_for(tr, contacts[i].id) == TPP_ROLE_PALM_LOCKED) continue;
         double sz = sanitize_size(contacts[i].size);
@@ -667,20 +667,21 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_params_t *p,
                 }
             }
         }
-        /* Emit one final active scroll step on BreakTouch (state 5) without altering launch velocity. */
+        /* Emit one final active scroll step on BreakTouch without altering launch velocity. */
         if (p->scroll_break_min_size > 0.0 && contacts && n_contacts > 0) {
             const tpp_contact_t *b0 = NULL;
             const tpp_contact_t *b1 = NULL;
             for (int i = 0; i < n_contacts; i++) {
-                int st = contacts[i].state;
-                if ((st == 4 || st == 5) &&
+                int32_t st = contacts[i].state;
+                if ((st == TPP_CONTACT_TOUCHING || st == TPP_CONTACT_BREAK_TOUCH) &&
                     contact_coords_valid(&contacts[i]) &&
                     sanitize_size(contacts[i].size) >= p->scroll_break_min_size) {
                     if (contacts[i].id == sc->contact_ids[0]) b0 = &contacts[i];
                     else if (contacts[i].id == sc->contact_ids[1]) b1 = &contacts[i];
                 }
             }
-            if (b0 && b1 && (b0->state == 5 || b1->state == 5)) {
+            if (b0 && b1 &&
+                (b0->state == TPP_CONTACT_BREAK_TOUCH || b1->state == TPP_CONTACT_BREAK_TOUCH)) {
                 double dt_s = ns_diff_s(hw_t_ns, sc->prev_hw_ns);
                 if (dt_s >= 0.001 && dt_s <= 0.1) {
                     tpp_vec2_t centroid = { 0.5 * (b0->x_mm + b1->x_mm), 0.5 * (b0->y_mm + b1->y_mm) };

@@ -109,15 +109,40 @@ impl From<sys::tpp_config_t> for Config {
     }
 }
 
+#[repr(i32)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum ContactState {
+    #[default]
+    NotTouching = sys::TPP_CONTACT_NOT_TOUCHING,
+    StartInRange = sys::TPP_CONTACT_START_IN_RANGE,
+    Hover = sys::TPP_CONTACT_HOVER,
+    MakeTouch = sys::TPP_CONTACT_MAKE_TOUCH,
+    Touching = sys::TPP_CONTACT_TOUCHING,
+    BreakTouch = sys::TPP_CONTACT_BREAK_TOUCH,
+}
+
+impl ContactState {
+    fn from_raw(v: i32) -> Self {
+        match v {
+            sys::TPP_CONTACT_START_IN_RANGE => Self::StartInRange,
+            sys::TPP_CONTACT_HOVER => Self::Hover,
+            sys::TPP_CONTACT_MAKE_TOUCH => Self::MakeTouch,
+            sys::TPP_CONTACT_TOUCHING => Self::Touching,
+            sys::TPP_CONTACT_BREAK_TOUCH => Self::BreakTouch,
+            _ => Self::NotTouching,
+        }
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(transparent)]
 pub struct Contact(sys::tpp_contact_t);
 
 impl Contact {
-    pub fn new(id: i32, state: i32, x_mm: f64, y_mm: f64, size: f64) -> Self {
+    pub fn new(id: i32, state: ContactState, x_mm: f64, y_mm: f64, size: f64) -> Self {
         Self(sys::tpp_contact_t {
             id,
-            state,
+            state: state as i32,
             x_mm,
             y_mm,
             size,
@@ -128,8 +153,8 @@ impl Contact {
         self.0.id
     }
 
-    pub fn state(&self) -> i32 {
-        self.0.state
+    pub fn state(&self) -> ContactState {
+        ContactState::from_raw(self.0.state)
     }
 
     pub fn x_mm(&self) -> f64 {
@@ -596,6 +621,24 @@ mod tests {
     }
 
     #[test]
+    fn contact_state_roundtrip_and_unknown_fallback() {
+        let all = [
+            ContactState::NotTouching,
+            ContactState::StartInRange,
+            ContactState::Hover,
+            ContactState::MakeTouch,
+            ContactState::Touching,
+            ContactState::BreakTouch,
+        ];
+        for state in all {
+            let c = Contact::new(1, state, 10.0, 20.0, 0.5);
+            assert_eq!(c.state(), state);
+        }
+        assert_eq!(ContactState::from_raw(-1), ContactState::NotTouching);
+        assert_eq!(ContactState::from_raw(99), ContactState::NotTouching);
+    }
+
+    #[test]
     fn evdev_decoder_roundtrip_and_y_flip() {
         let caps = EvdevCaps {
             x_min: 0,
@@ -626,7 +669,7 @@ mod tests {
         let frame = dec.feed(EV_SYN, SYN_REPORT, 0, t).expect("frame on SYN_REPORT");
         assert_eq!(frame.contacts.len(), 1);
         assert_eq!(frame.contacts[0].id(), 11);
-        assert_eq!(frame.contacts[0].state(), 3);
+        assert_eq!(frame.contacts[0].state(), ContactState::MakeTouch);
         assert!((frame.contacts[0].x_mm() - 60.0).abs() < 1e-6);
         assert!((frame.contacts[0].y_mm() - 60.0).abs() < 1e-6);
     }
@@ -649,7 +692,7 @@ mod tests {
         for k in 0..16u64 {
             let ts = t0 + k * sensor_dt;
             let y = 10.0 + 180.0 * ((ts - t0) as f64 / 1e9);
-            let st = if k == 0 { 3 } else { 4 };
+            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
             events.push((
                 ts,
                 vec![
@@ -688,7 +731,7 @@ mod tests {
         eng.reset();
         let t1 = 5_000_000_000u64;
         for k in 0..3u64 {
-            let st = if k == 0 { 3 } else { 4 };
+            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
             eng.push_contacts(t1 + k * sensor_dt, t1 + k * sensor_dt, &[Contact::new(5, st, 50.0, 40.0, 0.6)]);
         }
         eng.push_contacts(t1 + 3 * sensor_dt, t1 + 3 * sensor_dt, &[]);
@@ -708,7 +751,7 @@ mod tests {
         let mut moved = 0.0;
         for k in 0..12u64 {
             let ts = t_re + k * sensor_dt;
-            let st = if k == 0 { 3 } else { 4 };
+            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
             eng.push_contacts(ts, ts, &[Contact::new(6, st, 50.0 + k as f64 * 1.2, 40.0, 0.6)]);
             while tv <= ts + vsync_dt {
                 let act = eng.tick_vsync(tv, tv);

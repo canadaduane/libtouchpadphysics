@@ -15,6 +15,14 @@ extern "C" {
 #  define TPP_TEST_API
 #endif
 
+static inline bool tpp_contact_is_touching(int32_t state) {
+    return state == TPP_CONTACT_MAKE_TOUCH || state == TPP_CONTACT_TOUCHING;
+}
+
+static inline bool tpp_contact_is_hovering(int32_t state) {
+    return state == TPP_CONTACT_START_IN_RANGE || state == TPP_CONTACT_HOVER;
+}
+
 typedef struct {
     double x;
     double y;

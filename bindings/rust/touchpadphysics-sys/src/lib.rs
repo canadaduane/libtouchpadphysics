@@ -31,6 +31,13 @@ pub const TPP_MT_TOOL_FINGER: i32 = 0;
 pub const TPP_MT_TOOL_PEN: i32 = 1;
 pub const TPP_MT_TOOL_PALM: i32 = 2;
 
+pub const TPP_CONTACT_NOT_TOUCHING: i32 = 0;
+pub const TPP_CONTACT_START_IN_RANGE: i32 = 1;
+pub const TPP_CONTACT_HOVER: i32 = 2;
+pub const TPP_CONTACT_MAKE_TOUCH: i32 = 3;
+pub const TPP_CONTACT_TOUCHING: i32 = 4;
+pub const TPP_CONTACT_BREAK_TOUCH: i32 = 5;
+
 pub const TPP_PHASE_NONE: u32 = 0;
 pub const TPP_PHASE_MAY_BEGIN: u32 = 1;
 pub const TPP_PHASE_BEGAN: u32 = 2;
