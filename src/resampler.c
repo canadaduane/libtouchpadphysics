@@ -3,14 +3,19 @@
 #include <math.h>
 #include <string.h>
 
-static bool frames_same_topology(const tpp_resampler_slot_t *a, const tpp_resampler_slot_t *b) {
-    if (a->n_contacts != b->n_contacts) return false;
-    if (a->n_contacts == 0) return true;
-    for (int i = 0; i < a->n_contacts; i++) {
+#define TPP_RESAMPLER_MAX_LEAD_NS       25000000ULL
+#define TPP_RESAMPLER_MAX_INTERP_GAP_NS 25000000ULL
+#define TPP_RESAMPLER_LEAD_EMA_ALPHA    0.05
+
+static bool frames_same_topology(const tpp_resampler_slot_t *frame_before,
+                                 const tpp_resampler_slot_t *frame_after) {
+    if (frame_before->n_contacts != frame_after->n_contacts) return false;
+    if (frame_before->n_contacts == 0) return true;
+    for (int i = 0; i < frame_before->n_contacts; i++) {
         bool found = false;
-        for (int j = 0; j < b->n_contacts; j++) {
-            if (a->contacts[i].id == b->contacts[j].id &&
-                a->contacts[i].state == b->contacts[j].state) {
+        for (int j = 0; j < frame_after->n_contacts; j++) {
+            if (frame_before->contacts[i].id == frame_after->contacts[j].id &&
+                frame_before->contacts[i].state == frame_after->contacts[j].state) {
                 found = true;
                 break;
             }
@@ -20,30 +25,44 @@ static bool frames_same_topology(const tpp_resampler_slot_t *a, const tpp_resamp
     return true;
 }
 
-static const tpp_resampler_slot_t *ring_get(const tpp_resampler_t *r, uint64_t seq) {
-    if (seq == 0 || seq > r->raw_seq) return NULL;
-    if (r->raw_seq - seq >= TPP_RESAMPLER_RING_CAP) return NULL;
-    return &r->ring[(seq - 1) % TPP_RESAMPLER_RING_CAP];
+static bool can_interpolate_pair(const tpp_resampler_slot_t *frame_before,
+                                 const tpp_resampler_slot_t *frame_after,
+                                 uint64_t t_sample) {
+    return frame_before != NULL &&
+           frame_after != NULL &&
+           frame_before->t_ns <= t_sample &&
+           frame_after->t_ns >= t_sample &&
+           frame_after->t_ns > frame_before->t_ns &&
+           (frame_after->t_ns - frame_before->t_ns) <= TPP_RESAMPLER_MAX_INTERP_GAP_NS &&
+           frames_same_topology(frame_before, frame_after) &&
+           frame_before->n_contacts > 0;
 }
 
-void tpp_resampler_init(tpp_resampler_t *r, uint64_t lookback_ns) {
-    if (!r) return;
-    memset(r, 0, sizeof(*r));
-    r->lookback_ns = (lookback_ns > 0) ? lookback_ns : TPP_DEFAULT_LOOKBACK_NS;
+static const tpp_resampler_slot_t *ring_get(const tpp_resampler_t *resampler, uint64_t seq) {
+    if (seq == 0 || seq > resampler->raw_seq) return NULL;
+    if (resampler->raw_seq - seq >= TPP_RESAMPLER_RING_CAP) return NULL;
+    return &resampler->ring[(seq - 1) % TPP_RESAMPLER_RING_CAP];
 }
 
-void tpp_resampler_push(tpp_resampler_t *r,
+void tpp_resampler_init(tpp_resampler_t *resampler, uint64_t lookback_ns) {
+    if (!resampler) return;
+    memset(resampler, 0, sizeof(*resampler));
+    resampler->lookback_ns = (lookback_ns > 0) ? lookback_ns : TPP_DEFAULT_LOOKBACK_NS;
+}
+
+void tpp_resampler_push(tpp_resampler_t *resampler,
                         uint64_t t_ns,
                         uint64_t hw_t_ns,
                         const tpp_contact_t *contacts,
                         int n_contacts) {
-    if (!r) return;
+    if (!resampler) return;
     if (!contacts || n_contacts < 0) n_contacts = 0;
     if (n_contacts > TPP_MAX_CONTACTS) n_contacts = TPP_MAX_CONTACTS;
 
-    r->raw_seq++;
-    tpp_resampler_slot_t *slot = &r->ring[(r->raw_seq - 1) % TPP_RESAMPLER_RING_CAP];
-    slot->seq = r->raw_seq;
+    resampler->raw_seq++;
+    tpp_resampler_slot_t *slot =
+        &resampler->ring[(resampler->raw_seq - 1) % TPP_RESAMPLER_RING_CAP];
+    slot->seq = resampler->raw_seq;
     slot->t_ns = t_ns;
     slot->hw_t_ns = hw_t_ns;
     slot->n_contacts = n_contacts;
@@ -52,146 +71,161 @@ void tpp_resampler_push(tpp_resampler_t *r,
     }
 }
 
-const tpp_resampler_slot_t *tpp_resampler_latest(const tpp_resampler_t *r) {
-    if (!r || r->raw_seq == 0) return NULL;
-    return ring_get(r, r->raw_seq);
+const tpp_resampler_slot_t *tpp_resampler_latest(const tpp_resampler_t *resampler) {
+    if (!resampler || resampler->raw_seq == 0) return NULL;
+    return ring_get(resampler, resampler->raw_seq);
 }
 
-void tpp_resampler_mark_all_fed(tpp_resampler_t *r) {
-    if (!r) return;
-    r->fed_seq = r->raw_seq;
-    if (r->raw_seq > 0) {
-        const tpp_resampler_slot_t *latest = ring_get(r, r->raw_seq);
-        if (latest && latest->hw_t_ns > r->last_fed_hw_ns) {
-            r->last_fed_hw_ns = latest->hw_t_ns;
+void tpp_resampler_mark_all_fed(tpp_resampler_t *resampler) {
+    if (!resampler) return;
+    resampler->fed_seq = resampler->raw_seq;
+    if (resampler->raw_seq > 0) {
+        const tpp_resampler_slot_t *latest = ring_get(resampler, resampler->raw_seq);
+        if (latest && (!resampler->has_fed_hw || latest->hw_t_ns > resampler->last_fed_hw_ns)) {
+            resampler->last_fed_hw_ns = latest->hw_t_ns;
+            resampler->has_fed_hw = true;
         }
     }
 }
 
-bool tpp_resampler_has_unfed(const tpp_resampler_t *r) {
-    return (r != NULL && r->fed_seq < r->raw_seq);
+bool tpp_resampler_has_unfed(const tpp_resampler_t *resampler) {
+    return (resampler != NULL && resampler->fed_seq < resampler->raw_seq);
 }
 
-uint64_t tpp_resampler_compute_sample_time(tpp_resampler_t *r,
+uint64_t tpp_resampler_compute_sample_time(tpp_resampler_t *resampler,
                                            uint64_t vsync_ns,
                                            uint64_t now_ns,
                                            bool idle_now) {
-    if (!r) return vsync_ns;
+    if (!resampler) return vsync_ns;
     uint64_t cur_lead = (vsync_ns > now_ns) ? (vsync_ns - now_ns) : 0ULL;
-    if (cur_lead > 25000000ULL) cur_lead = 25000000ULL;
+    if (cur_lead > TPP_RESAMPLER_MAX_LEAD_NS) cur_lead = TPP_RESAMPLER_MAX_LEAD_NS;
 
     /* Track (vsync_ns - now_ns) only while idle so t_sample stays uniform mid-gesture. */
-    if (!r->vsync_lead_init) {
-        r->vsync_lead_ns = cur_lead;
-        r->vsync_lead_init = true;
+    if (!resampler->vsync_lead_init) {
+        resampler->vsync_lead_ns = cur_lead;
+        resampler->vsync_lead_init = true;
     } else if (idle_now) {
-        if (cur_lead > r->vsync_lead_ns) {
-            r->vsync_lead_ns = cur_lead;
+        if (cur_lead > resampler->vsync_lead_ns) {
+            resampler->vsync_lead_ns = cur_lead;
         } else {
-            r->vsync_lead_ns = (uint64_t)(0.95 * (double)r->vsync_lead_ns + 0.05 * (double)cur_lead);
+            double blended = (1.0 - TPP_RESAMPLER_LEAD_EMA_ALPHA) * (double)resampler->vsync_lead_ns +
+                             TPP_RESAMPLER_LEAD_EMA_ALPHA * (double)cur_lead;
+            resampler->vsync_lead_ns = (uint64_t)blended;
         }
     }
 
-    uint64_t total_back = r->vsync_lead_ns + r->lookback_ns;
+    uint64_t total_back = resampler->vsync_lead_ns + resampler->lookback_ns;
     return (vsync_ns > total_back) ? (vsync_ns - total_back) : 0ULL;
 }
 
-int tpp_resampler_sample(tpp_resampler_t *r,
+int tpp_resampler_sample(tpp_resampler_t *resampler,
                          uint64_t vsync_ns,
                          uint64_t now_ns,
                          bool idle_now,
                          tpp_resampled_frame_t *out,
                          int max_out,
                          uint64_t *t_sample_out) {
-    uint64_t t_sample = tpp_resampler_compute_sample_time(r, vsync_ns, now_ns, idle_now);
+    uint64_t t_sample = tpp_resampler_compute_sample_time(resampler, vsync_ns, now_ns, idle_now);
     if (t_sample_out) *t_sample_out = t_sample;
-    if (!r || !out || max_out <= 0 || r->raw_seq == 0) return 0;
+    if (!resampler || !out || max_out <= 0 || resampler->raw_seq == 0) return 0;
 
-    uint64_t oldest = (r->raw_seq > TPP_RESAMPLER_RING_CAP) ? (r->raw_seq - TPP_RESAMPLER_RING_CAP + 1) : 1;
-    if (r->fed_seq + 1 < oldest) {
-        r->fed_seq = oldest - 1;
+    uint64_t oldest = (resampler->raw_seq > TPP_RESAMPLER_RING_CAP)
+                          ? (resampler->raw_seq - TPP_RESAMPLER_RING_CAP + 1)
+                          : 1;
+    if (resampler->fed_seq + 1 < oldest) {
+        resampler->fed_seq = oldest - 1;
     }
 
-    uint64_t a_seq = 0;
-    for (uint64_t s = r->raw_seq; s >= oldest; s--) {
-        const tpp_resampler_slot_t *rf = ring_get(r, s);
-        if (rf && rf->t_ns <= t_sample) {
-            a_seq = s;
+    uint64_t bracket_seq = 0;
+    for (uint64_t seq = resampler->raw_seq; seq >= oldest; seq--) {
+        const tpp_resampler_slot_t *slot = ring_get(resampler, seq);
+        if (slot && slot->t_ns <= t_sample) {
+            bracket_seq = seq;
             break;
         }
-        if (s == oldest) break;
+        if (seq == oldest) break;
     }
-    if (a_seq == 0) return 0;
+    if (bracket_seq == 0) return 0;
 
     int n_out = 0;
 
-    /* Emit unfed transition frames through a_seq verbatim so landings and lift-offs are preserved. */
-    uint64_t next_s = r->fed_seq + 1;
-    while (next_s <= a_seq) {
-        const tpp_resampler_slot_t *cur = ring_get(r, next_s);
-        const tpp_resampler_slot_t *nxt = ring_get(r, next_s + 1);
-        bool can_interp_at_a = (next_s == a_seq && nxt != NULL &&
-                                nxt->t_ns >= t_sample &&
-                                nxt->t_ns > cur->t_ns &&
-                                (nxt->t_ns - cur->t_ns) <= 25000000ULL &&
-                                frames_same_topology(cur, nxt) &&
-                                cur->n_contacts > 0);
-        if (can_interp_at_a) {
+    /* Emit unfed transition frames through bracket_seq verbatim to preserve landings and lift-offs. */
+    uint64_t seq = resampler->fed_seq + 1;
+    while (seq <= bracket_seq) {
+        const tpp_resampler_slot_t *cur_slot = ring_get(resampler, seq);
+        const tpp_resampler_slot_t *next_slot = ring_get(resampler, seq + 1);
+        if (seq == bracket_seq && can_interpolate_pair(cur_slot, next_slot, t_sample)) {
             break;
         }
-        const tpp_resampler_slot_t *prev = (next_s > oldest) ? ring_get(r, next_s - 1) : NULL;
-        bool skip_interior = (next_s < a_seq && nxt != NULL &&
-                              frames_same_topology(cur, nxt) &&
-                              cur->n_contacts > 0 &&
-                              prev != NULL &&
-                              frames_same_topology(prev, cur));
-        if (!skip_interior && cur->hw_t_ns > r->last_fed_hw_ns) {
-            if (n_out < max_out) {
-                tpp_resampled_frame_t *dst = &out[n_out++];
-                dst->src = TPP_SAMPLE_RAW;
-                dst->t_ns = cur->t_ns;
-                dst->hw_t_ns = cur->hw_t_ns;
-                dst->n_contacts = cur->n_contacts;
-                if (cur->n_contacts > 0) {
-                    memcpy(dst->contacts, cur->contacts, (size_t)cur->n_contacts * sizeof(tpp_contact_t));
-                }
+        const tpp_resampler_slot_t *prev_slot = (seq > oldest) ? ring_get(resampler, seq - 1) : NULL;
+        bool skip_interior = (seq < bracket_seq && next_slot != NULL &&
+                              frames_same_topology(cur_slot, next_slot) &&
+                              cur_slot->n_contacts > 0 &&
+                              prev_slot != NULL &&
+                              frames_same_topology(prev_slot, cur_slot));
+        bool is_topology_change = (prev_slot == NULL) || !frames_same_topology(prev_slot, cur_slot);
+        bool allow_emit = !resampler->has_fed_hw ||
+                          (cur_slot->hw_t_ns > resampler->last_fed_hw_ns) ||
+                          (is_topology_change && cur_slot->hw_t_ns == resampler->last_fed_hw_ns);
+        if (!skip_interior && allow_emit) {
+            if (n_out >= max_out) {
+                return n_out;
             }
-            r->last_fed_hw_ns = cur->hw_t_ns;
+            tpp_resampled_frame_t *dst = &out[n_out++];
+            dst->src = TPP_SAMPLE_RAW;
+            dst->t_ns = cur_slot->t_ns;
+            dst->hw_t_ns = cur_slot->hw_t_ns;
+            dst->n_contacts = cur_slot->n_contacts;
+            if (cur_slot->n_contacts > 0) {
+                memcpy(dst->contacts, cur_slot->contacts,
+                       (size_t)cur_slot->n_contacts * sizeof(tpp_contact_t));
+            }
+            resampler->last_fed_hw_ns = cur_slot->hw_t_ns;
+            resampler->has_fed_hw = true;
         }
-        r->fed_seq = next_s;
-        next_s++;
+        resampler->fed_seq = seq;
+        seq++;
     }
 
-    const tpp_resampler_slot_t *a = ring_get(r, a_seq);
-    const tpp_resampler_slot_t *b = ring_get(r, a_seq + 1);
-    if (a && b && a->t_ns <= t_sample && b->t_ns >= t_sample &&
-        b->t_ns > a->t_ns && (b->t_ns - a->t_ns) <= 25000000ULL &&
-        frames_same_topology(a, b) && a->n_contacts > 0) {
-        double f = (double)(t_sample - a->t_ns) / (double)(b->t_ns - a->t_ns);
-        if (f < 0.0) f = 0.0;
-        if (f > 1.0) f = 1.0;
-        uint64_t hw_span = (b->hw_t_ns > a->hw_t_ns) ? (b->hw_t_ns - a->hw_t_ns) : 0ULL;
-        uint64_t hw_q = a->hw_t_ns + (uint64_t)llround(f * (double)hw_span);
-        if (hw_q > r->last_fed_hw_ns && n_out < max_out) {
+    const tpp_resampler_slot_t *frame_before = ring_get(resampler, bracket_seq);
+    const tpp_resampler_slot_t *frame_after = ring_get(resampler, bracket_seq + 1);
+    if (can_interpolate_pair(frame_before, frame_after, t_sample)) {
+        double alpha = (double)(t_sample - frame_before->t_ns) /
+                       (double)(frame_after->t_ns - frame_before->t_ns);
+        if (alpha < 0.0) alpha = 0.0;
+        if (alpha > 1.0) alpha = 1.0;
+        uint64_t hw_span = (frame_after->hw_t_ns > frame_before->hw_t_ns)
+                               ? (frame_after->hw_t_ns - frame_before->hw_t_ns)
+                               : 0ULL;
+        uint64_t interp_hw_ns = frame_before->hw_t_ns +
+                                (uint64_t)llround(alpha * (double)hw_span);
+        if (!resampler->has_fed_hw || interp_hw_ns > resampler->last_fed_hw_ns) {
+            if (n_out >= max_out) {
+                return n_out;
+            }
             tpp_resampled_frame_t *dst = &out[n_out++];
             dst->src = TPP_SAMPLE_VSYNC;
             dst->t_ns = t_sample;
-            dst->hw_t_ns = hw_q;
-            dst->n_contacts = b->n_contacts;
-            for (int i = 0; i < b->n_contacts; i++) {
-                dst->contacts[i] = b->contacts[i];
-                for (int j = 0; j < a->n_contacts; j++) {
-                    if (a->contacts[j].id == b->contacts[i].id) {
-                        dst->contacts[i].x_mm = a->contacts[j].x_mm + f * (b->contacts[i].x_mm - a->contacts[j].x_mm);
-                        dst->contacts[i].y_mm = a->contacts[j].y_mm + f * (b->contacts[i].y_mm - a->contacts[j].y_mm);
-                        dst->contacts[i].size = a->contacts[j].size + f * (b->contacts[i].size - a->contacts[j].size);
+            dst->hw_t_ns = interp_hw_ns;
+            dst->n_contacts = frame_after->n_contacts;
+            for (int i = 0; i < frame_after->n_contacts; i++) {
+                dst->contacts[i] = frame_after->contacts[i];
+                for (int j = 0; j < frame_before->n_contacts; j++) {
+                    if (frame_before->contacts[j].id == frame_after->contacts[i].id) {
+                        dst->contacts[i].x_mm = frame_before->contacts[j].x_mm +
+                            alpha * (frame_after->contacts[i].x_mm - frame_before->contacts[j].x_mm);
+                        dst->contacts[i].y_mm = frame_before->contacts[j].y_mm +
+                            alpha * (frame_after->contacts[i].y_mm - frame_before->contacts[j].y_mm);
+                        dst->contacts[i].size = frame_before->contacts[j].size +
+                            alpha * (frame_after->contacts[i].size - frame_before->contacts[j].size);
                         break;
                     }
                 }
             }
-            r->last_fed_hw_ns = hw_q;
+            resampler->last_fed_hw_ns = interp_hw_ns;
+            resampler->has_fed_hw = true;
         }
-        r->fed_seq = a_seq;
+        resampler->fed_seq = bracket_seq;
     }
 
     return n_out;

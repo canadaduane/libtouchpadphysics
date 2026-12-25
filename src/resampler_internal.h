@@ -42,28 +42,29 @@ typedef struct {
     uint64_t raw_seq;
     uint64_t fed_seq;
     uint64_t last_fed_hw_ns;
+    bool has_fed_hw;
 } tpp_resampler_t;
 
-void tpp_resampler_init(tpp_resampler_t *r, uint64_t lookback_ns);
+void tpp_resampler_init(tpp_resampler_t *resampler, uint64_t lookback_ns);
 
-void tpp_resampler_push(tpp_resampler_t *r,
+void tpp_resampler_push(tpp_resampler_t *resampler,
                         uint64_t t_ns,
                         uint64_t hw_t_ns,
                         const tpp_contact_t *contacts,
                         int n_contacts);
 
-const tpp_resampler_slot_t *tpp_resampler_latest(const tpp_resampler_t *r);
+const tpp_resampler_slot_t *tpp_resampler_latest(const tpp_resampler_t *resampler);
 
-void tpp_resampler_mark_all_fed(tpp_resampler_t *r);
+void tpp_resampler_mark_all_fed(tpp_resampler_t *resampler);
 
-bool tpp_resampler_has_unfed(const tpp_resampler_t *r);
+bool tpp_resampler_has_unfed(const tpp_resampler_t *resampler);
 
-uint64_t tpp_resampler_compute_sample_time(tpp_resampler_t *r,
+uint64_t tpp_resampler_compute_sample_time(tpp_resampler_t *resampler,
                                            uint64_t vsync_ns,
                                            uint64_t now_ns,
                                            bool idle_now);
 
-int tpp_resampler_sample(tpp_resampler_t *r,
+int tpp_resampler_sample(tpp_resampler_t *resampler,
                          uint64_t vsync_ns,
                          uint64_t now_ns,
                          bool idle_now,

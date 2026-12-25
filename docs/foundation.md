@@ -41,6 +41,7 @@ libtouchpadphysics/
     tpp_test.h                    # Minimal dependency-free C11 test macros and contact helper
     test_evdev_decoder.c          # Slot tracking, Y-flip, SYN_DROPPED resync, ABI layout asserts
     test_physics_model.c          # FSMs 1-5 unit tests and synthetic 40-240 Hz / VRR invariance
+    test_resampler.c              # VSync lookback resampling, ring recovery, max_out, zero/same-ts transitions
     test_engine.c                 # VSync resampling, tap/tap-drag, DWT, modifier/focus cancel, axis_stop
     check_zero_syscalls.py        # Verifies libtouchpadphysics.so has zero OS syscalls and only tpp_* exports
   tools/
