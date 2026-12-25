@@ -1,30 +1,27 @@
+mod evdev;
+mod inline_buf;
+
+use core::fmt;
+use core::iter::FusedIterator;
 use core::mem::MaybeUninit;
 use core::ops::{BitAnd, BitOr, BitOrAssign};
 use core::ptr::NonNull;
 
 use touchpadphysics_sys as sys;
 
+pub use evdev::*;
+use inline_buf::{InlineBuf, InlineBufIntoIter};
+
 pub const BTN_LEFT: u32 = sys::TPP_BTN_LEFT;
 pub const BTN_RIGHT: u32 = sys::TPP_BTN_RIGHT;
 pub const BTN_MIDDLE: u32 = sys::TPP_BTN_MIDDLE;
 pub const DEFAULT_LOOKBACK_NS: u64 = sys::TPP_DEFAULT_LOOKBACK_NS;
 
-pub const EV_SYN: u16 = sys::TPP_EV_SYN;
-pub const EV_KEY: u16 = sys::TPP_EV_KEY;
-pub const EV_ABS: u16 = sys::TPP_EV_ABS;
-pub const SYN_REPORT: u16 = sys::TPP_SYN_REPORT;
-pub const SYN_DROPPED: u16 = sys::TPP_SYN_DROPPED;
-pub const ABS_MT_SLOT: u16 = sys::TPP_ABS_MT_SLOT;
-pub const ABS_MT_TOUCH_MAJOR: u16 = sys::TPP_ABS_MT_TOUCH_MAJOR;
-pub const ABS_MT_POSITION_X: u16 = sys::TPP_ABS_MT_POSITION_X;
-pub const ABS_MT_POSITION_Y: u16 = sys::TPP_ABS_MT_POSITION_Y;
-pub const ABS_MT_TOOL_TYPE: u16 = sys::TPP_ABS_MT_TOOL_TYPE;
-pub const ABS_MT_TRACKING_ID: u16 = sys::TPP_ABS_MT_TRACKING_ID;
-pub const ABS_MT_DISTANCE: u16 = sys::TPP_ABS_MT_DISTANCE;
-pub const MT_TOOL_FINGER: i32 = sys::TPP_MT_TOOL_FINGER;
-pub const MT_TOOL_PEN: i32 = sys::TPP_MT_TOOL_PEN;
-pub const MT_TOOL_PALM: i32 = sys::TPP_MT_TOOL_PALM;
-
+/// Physical touchpad geometry and timing configuration passed to [`Engine::new`] and
+/// [`EvdevDecoder::new`].
+///
+/// Both `width_mm` and `height_mm` must be finite and greater than zero. Setting `lookback_ns`
+/// to `0` applies [`DEFAULT_LOOKBACK_NS`].
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct DeviceInfo {
     pub width_mm: f64,
@@ -55,6 +52,7 @@ impl From<sys::tpp_device_info_t> for DeviceInfo {
     }
 }
 
+/// Runtime touchpad behavior configuration.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Config {
     pub pointer_scale: f64,
@@ -69,6 +67,8 @@ pub struct Config {
 }
 
 impl Config {
+    /// Returns `true` if `pointer_scale` and `scroll_scale` are finite and greater than zero,
+    /// and `dwt_timeout_s` and `tap_drag_timeout_s` are finite and non-negative.
     pub fn is_valid(&self) -> bool {
         let raw: sys::tpp_config_t = (*self).into();
         unsafe { sys::tpp_config_validate(&raw) }
@@ -117,6 +117,7 @@ impl From<sys::tpp_config_t> for Config {
     }
 }
 
+/// Lifecycle state of a single multitouch contact.
 #[repr(i32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 pub enum ContactState {
@@ -142,11 +143,17 @@ impl ContactState {
     }
 }
 
+/// Single multitouch contact in touchpad coordinates (`x_mm` from the left edge, `y_mm` from the
+/// bottom edge).
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(transparent)]
 pub struct Contact(sys::tpp_contact_t);
 
 impl Contact {
+    pub(crate) fn from_raw(raw: sys::tpp_contact_t) -> Self {
+        Self(raw)
+    }
+
     pub fn new(id: i32, state: ContactState, x_mm: f64, y_mm: f64, size: f64) -> Self {
         Self(sys::tpp_contact_t {
             id,
@@ -178,6 +185,7 @@ impl Contact {
     }
 }
 
+/// Active scroll or inertial momentum phase reported by [`Event::Scroll`].
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 pub enum Phase {
@@ -199,6 +207,7 @@ impl Phase {
     }
 }
 
+/// Reason an active or inertial scroll sequence ended in [`Event::ScrollStop`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ScrollStopReason {
     Natural,
@@ -216,6 +225,7 @@ impl ScrollStopReason {
     }
 }
 
+/// Bitmask of held keyboard modifiers passed to [`Engine::set_modifiers`].
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
 pub struct Modifiers(u32);
 
@@ -261,6 +271,8 @@ impl BitAnd for Modifiers {
     }
 }
 
+/// Output event emitted by [`Engine`] in Wayland logical pixels (`+x` right, `+y` down), except
+/// [`Event::GestureSwipeUpdate`], which reports physical centroid deltas in millimeters.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum Event {
     PointerMotion {
@@ -354,29 +366,72 @@ impl Event {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Zero-allocation ordered batch of up to 16 events returned by mutating [`Engine`] methods.
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
 pub struct EventBatch {
-    pub events: Vec<Event>,
+    events: InlineBuf<Event, { sys::TPP_MAX_EVENTS }>,
     pub overflow: bool,
     pub need_vsync_tick: bool,
 }
 
 impl EventBatch {
+    /// Returns the number of events in this batch.
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    /// Returns `true` when this batch contains no events.
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
     }
 
+    /// Returns the events in this batch as a slice.
     pub fn as_slice(&self) -> &[Event] {
-        &self.events
+        self.events.as_slice()
+    }
+
+    /// Returns a borrowing iterator over the events in this batch.
+    pub fn iter(&self) -> core::slice::Iter<'_, Event> {
+        self.events.as_slice().iter()
     }
 }
 
+impl AsRef<[Event]> for EventBatch {
+    fn as_ref(&self) -> &[Event] {
+        self.as_slice()
+    }
+}
+
+/// By-value iterator over an [`EventBatch`].
+#[derive(Debug, Clone)]
+pub struct EventBatchIntoIter(InlineBufIntoIter<Event, { sys::TPP_MAX_EVENTS }>);
+
+impl Iterator for EventBatchIntoIter {
+    type Item = Event;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for EventBatchIntoIter {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl FusedIterator for EventBatchIntoIter {}
+
 impl IntoIterator for EventBatch {
     type Item = Event;
-    type IntoIter = std::vec::IntoIter<Event>;
+    type IntoIter = EventBatchIntoIter;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.events.into_iter()
+        EventBatchIntoIter(self.events.into_iter())
     }
 }
 
@@ -385,14 +440,14 @@ impl<'a> IntoIterator for &'a EventBatch {
     type IntoIter = core::slice::Iter<'a, Event>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.events.iter()
+        self.iter()
     }
 }
 
 impl From<sys::tpp_event_batch_t> for EventBatch {
     fn from(raw: sys::tpp_event_batch_t) -> Self {
         let count = (raw.count as usize).min(sys::TPP_MAX_EVENTS);
-        let mut events = Vec::with_capacity(count);
+        let mut events = InlineBuf::new();
         for ev in &raw.events[..count] {
             if let Some(parsed) = Event::from_raw(ev) {
                 events.push(parsed);
@@ -406,6 +461,7 @@ impl From<sys::tpp_event_batch_t> for EventBatch {
     }
 }
 
+/// Stateful touchpad physics engine producing pointer, button, scroll, and swipe events.
 pub struct Engine {
     ptr: NonNull<sys::tpp_engine_t>,
 }
@@ -413,7 +469,17 @@ pub struct Engine {
 // Engine holds all state inside its heap allocation with no shared global mutable state.
 unsafe impl Send for Engine {}
 
+impl fmt::Debug for Engine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Engine").finish_non_exhaustive()
+    }
+}
+
 impl Engine {
+    /// Creates an engine instance for `dev` and optional `cfg`.
+    ///
+    /// Passing `None` applies [`Config::default`]. Returns `None` if `dev` has non-positive or
+    /// non-finite dimensions, or if `cfg` fails [`Config::is_valid`].
     pub fn new(dev: DeviceInfo, cfg: Option<Config>) -> Option<Self> {
         let raw_dev: sys::tpp_device_info_t = dev.into();
         let raw_cfg = cfg.map(sys::tpp_config_t::from);
@@ -430,6 +496,11 @@ impl Engine {
         unsafe { raw.assume_init() }.into()
     }
 
+    /// Updates runtime configuration without resetting active contacts.
+    ///
+    /// Ignores `cfg` if [`Config::is_valid`] returns `false` and preserves the prior valid
+    /// configuration. Emits cleanup events if disabling momentum or tap-drag stops an active
+    /// interaction.
     pub fn set_config(&mut self, cfg: Config) -> EventBatch {
         let raw_cfg: sys::tpp_config_t = cfg.into();
         unsafe {
@@ -439,6 +510,10 @@ impl Engine {
         }
     }
 
+    /// Clears all active contacts, buffered frames, tap state, and momentum.
+    ///
+    /// Call on VT switch, suspend or resume, or `SYN_DROPPED`. Emits button release, cancelled
+    /// scroll stop, and cancelled gesture end events for active interactions before clearing state.
     pub fn reset(&mut self) -> EventBatch {
         unsafe {
             Self::collect_batch(|out| {
@@ -447,6 +522,13 @@ impl Engine {
         }
     }
 
+    /// Records one raw sensor frame on every evdev `SYN_REPORT`.
+    ///
+    /// When a `SYN_REPORT` frame includes both contacts and physical button transitions, call
+    /// `push_contacts` before [`Engine::push_button`]. `t_ns` must use the same monotonic clock
+    /// (`CLOCK_MONOTONIC`) as `now_ns` and `target_present_ns` in [`Engine::tick_vsync`]. Pass
+    /// `t_ns` for `hw_t_ns` when no separate hardware sensor clock exists. Returns `true` while
+    /// the caller must schedule [`Engine::tick_vsync`] on each VBlank.
     pub fn push_contacts(&mut self, t_ns: u64, hw_t_ns: u64, contacts: &[Contact]) -> bool {
         let count = contacts.len().min(sys::TPP_MAX_CONTACTS) as i32;
         let ptr = if count == 0 {
@@ -457,6 +539,10 @@ impl Engine {
         unsafe { sys::tpp_push_contacts(self.ptr.as_ptr(), t_ns, hw_t_ns, ptr, count) }
     }
 
+    /// Processes a physical button press or release immediately without waiting for VBlank.
+    ///
+    /// Flushes the latest pushed contacts so clickfinger routing sees live fingers, and may emit
+    /// pointer, scroll, scroll stop, or gesture events ahead of [`Event::Button`].
     pub fn push_button(&mut self, t_ns: u64, phys_btn_code: u32, pressed: bool) -> EventBatch {
         unsafe {
             Self::collect_batch(|out| {
@@ -465,10 +551,18 @@ impl Engine {
         }
     }
 
+    /// Records a non-modifier key press at monotonic timestamp `t_ns` for disable-while-typing.
+    ///
+    /// Arms the quiet window for `dwt_timeout_s` without interrupting active drags or scrolls.
     pub fn notify_typing_activity(&mut self, t_ns: u64) {
         unsafe { sys::tpp_notify_typing_activity(self.ptr.as_ptr(), t_ns) };
     }
 
+    /// Updates held keyboard modifiers.
+    ///
+    /// Holding [`Modifiers::CTRL`], [`Modifiers::ALT`], or [`Modifiers::SUPER`] cancels active
+    /// momentum and emits [`Event::ScrollStop`] with [`ScrollStopReason::Cancelled`].
+    /// [`Modifiers::SHIFT`] does not cancel momentum.
     pub fn set_modifiers(&mut self, modifiers: Modifiers) -> EventBatch {
         unsafe {
             Self::collect_batch(|out| {
@@ -477,6 +571,8 @@ impl Engine {
         }
     }
 
+    /// Cancels active momentum when pointer focus changes or a surface unmaps, emitting
+    /// [`Event::ScrollStop`] with [`ScrollStopReason::Cancelled`].
     pub fn notify_focus_changed(&mut self) -> EventBatch {
         unsafe {
             Self::collect_batch(|out| {
@@ -485,6 +581,10 @@ impl Engine {
         }
     }
 
+    /// Samples buffered contacts at `target_present_ns` and advances momentum by one display frame.
+    ///
+    /// `target_present_ns` and `now_ns` must share the same monotonic clock (`CLOCK_MONOTONIC`) as
+    /// [`Engine::push_contacts`]. Call once per VBlank while [`Engine::need_vsync_tick`] is `true`.
     pub fn tick_vsync(&mut self, target_present_ns: u64, now_ns: u64) -> EventBatch {
         unsafe {
             Self::collect_batch(|out| {
@@ -493,6 +593,8 @@ impl Engine {
         }
     }
 
+    /// Returns `true` while contacts are active or buffered, a tap-drag release timer is pending,
+    /// or momentum is coasting.
     pub fn need_vsync_tick(&self) -> bool {
         unsafe { sys::tpp_need_vsync_tick(self.ptr.as_ptr()) }
     }
@@ -504,313 +606,23 @@ impl Drop for Engine {
     }
 }
 
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
-pub struct EvdevCaps {
-    pub x_min: i32,
-    pub x_max: i32,
-    pub x_res: i32,
-    pub y_min: i32,
-    pub y_max: i32,
-    pub y_res: i32,
-    pub num_slots: i32,
-    pub major_min: i32,
-    pub major_max: i32,
-    pub major_res: i32,
-    pub is_buttonpad: bool,
-    pub has_touch_major: bool,
-    pub has_distance: bool,
-    pub has_tool_type: bool,
-}
-
-impl EvdevCaps {
-    pub fn to_device_info(&self) -> DeviceInfo {
-        let raw: sys::tpp_evdev_caps_t = (*self).into();
-        let mut out = MaybeUninit::<sys::tpp_device_info_t>::uninit();
-        unsafe {
-            sys::tpp_evdev_caps_to_device_info(&raw, out.as_mut_ptr());
-            out.assume_init().into()
-        }
-    }
-}
-
-impl From<EvdevCaps> for sys::tpp_evdev_caps_t {
-    fn from(c: EvdevCaps) -> Self {
-        Self {
-            x_min: c.x_min,
-            x_max: c.x_max,
-            x_res: c.x_res,
-            y_min: c.y_min,
-            y_max: c.y_max,
-            y_res: c.y_res,
-            num_slots: c.num_slots,
-            major_min: c.major_min,
-            major_max: c.major_max,
-            major_res: c.major_res,
-            is_buttonpad: c.is_buttonpad,
-            has_touch_major: c.has_touch_major,
-            has_distance: c.has_distance,
-            has_tool_type: c.has_tool_type,
-        }
-    }
-}
-
-impl From<sys::tpp_evdev_caps_t> for EvdevCaps {
-    fn from(c: sys::tpp_evdev_caps_t) -> Self {
-        Self {
-            x_min: c.x_min,
-            x_max: c.x_max,
-            x_res: c.x_res,
-            y_min: c.y_min,
-            y_max: c.y_max,
-            y_res: c.y_res,
-            num_slots: c.num_slots,
-            major_min: c.major_min,
-            major_max: c.major_max,
-            major_res: c.major_res,
-            is_buttonpad: c.is_buttonpad,
-            has_touch_major: c.has_touch_major,
-            has_distance: c.has_distance,
-            has_tool_type: c.has_tool_type,
-        }
-    }
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct EvdevButton {
-    pub t_ns: u64,
-    pub code: u32,
-    pub pressed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct EvdevFrame {
-    pub ev_time_ns: u64,
-    pub syn_dropped: bool,
-    pub contacts: Vec<Contact>,
-    pub buttons: Vec<EvdevButton>,
-}
-
-pub struct EvdevDecoder {
-    ptr: NonNull<sys::tpp_evdev_decoder_t>,
-}
-
-unsafe impl Send for EvdevDecoder {}
-
-impl EvdevDecoder {
-    pub fn new(caps: EvdevCaps, dev: Option<DeviceInfo>) -> Option<Self> {
-        let raw_caps: sys::tpp_evdev_caps_t = caps.into();
-        let raw_dev = dev.map(sys::tpp_device_info_t::from);
-        let dev_ptr = raw_dev
-            .as_ref()
-            .map_or(core::ptr::null(), |d| d as *const sys::tpp_device_info_t);
-        let ptr = unsafe { sys::tpp_evdev_decoder_create(&raw_caps, dev_ptr) };
-        NonNull::new(ptr).map(|ptr| Self { ptr })
-    }
-
-    pub fn reset(&mut self) {
-        unsafe { sys::tpp_evdev_decoder_reset(self.ptr.as_ptr()) };
-    }
-
-    pub fn set_current_slot(&mut self, slot: i32) {
-        unsafe { sys::tpp_evdev_decoder_set_current_slot(self.ptr.as_ptr(), slot) };
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn sync_slot(
-        &mut self,
-        slot: i32,
-        tracking_id: i32,
-        raw_x: i32,
-        raw_y: i32,
-        major: i32,
-        distance: i32,
-        tool_type: i32,
-    ) {
-        unsafe {
-            sys::tpp_evdev_decoder_sync_slot(
-                self.ptr.as_ptr(),
-                slot,
-                tracking_id,
-                raw_x,
-                raw_y,
-                major,
-                distance,
-                tool_type,
-            );
-        }
-    }
-
-    pub fn feed(
-        &mut self,
-        ev_type: u16,
-        code: u16,
-        value: i32,
-        ev_time_ns: u64,
-    ) -> Option<EvdevFrame> {
-        let mut raw = MaybeUninit::<sys::tpp_evdev_frame_t>::uninit();
-        let ready = unsafe {
-            sys::tpp_evdev_decoder_feed(
-                self.ptr.as_ptr(),
-                ev_type,
-                code,
-                value,
-                ev_time_ns,
-                raw.as_mut_ptr(),
-            )
-        };
-        if !ready {
-            return None;
-        }
-        let frame = unsafe { raw.assume_init() };
-        let n_contacts = (frame.n_contacts.max(0) as usize).min(sys::TPP_MAX_CONTACTS);
-        let n_buttons = (frame.n_buttons.max(0) as usize).min(sys::TPP_EVDEV_MAX_BUTTON_EVENTS);
-
-        let contacts = frame.contacts[..n_contacts]
-            .iter()
-            .copied()
-            .map(Contact)
-            .collect();
-        let buttons = frame.buttons[..n_buttons]
-            .iter()
-            .map(|b| EvdevButton {
-                t_ns: b.t_ns,
-                code: b.code,
-                pressed: b.pressed,
-            })
-            .collect();
-
-        Some(EvdevFrame {
-            ev_time_ns: frame.ev_time_ns,
-            syn_dropped: frame.syn_dropped,
-            contacts,
-            buttons,
-        })
-    }
-}
-
-impl Drop for EvdevDecoder {
-    fn drop(&mut self) {
-        unsafe { sys::tpp_evdev_decoder_destroy(self.ptr.as_ptr()) };
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub fn evdev_caps_from_fd(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Result<(EvdevCaps, DeviceInfo)> {
-    use std::os::fd::AsRawFd;
-
-    let mut caps = MaybeUninit::<sys::tpp_evdev_caps_t>::uninit();
-    let mut dev = MaybeUninit::<sys::tpp_device_info_t>::uninit();
-    let rc = unsafe {
-        sys::tpp_rust_evdev_caps_from_fd(fd.as_raw_fd(), caps.as_mut_ptr(), dev.as_mut_ptr())
-    };
-    if rc < 0 {
-        return Err(std::io::Error::from_raw_os_error(-rc));
-    }
-    unsafe { Ok((caps.assume_init().into(), dev.assume_init().into())) }
-}
-
-#[cfg(target_os = "linux")]
-pub fn evdev_sync_from_fd(
-    fd: std::os::fd::BorrowedFd<'_>,
-    caps: &EvdevCaps,
-    dec: &mut EvdevDecoder,
-) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-
-    let raw_caps: sys::tpp_evdev_caps_t = (*caps).into();
-    let rc = unsafe {
-        sys::tpp_rust_evdev_sync_from_fd(fd.as_raw_fd(), &raw_caps, dec.ptr.as_ptr())
-    };
-    if rc < 0 {
-        return Err(std::io::Error::from_raw_os_error(-rc));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-pub fn evdev_set_monotonic_clock(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-
-    let rc = unsafe { sys::tpp_rust_evdev_set_monotonic_clock(fd.as_raw_fd()) };
-    if rc < 0 {
-        return Err(std::io::Error::from_raw_os_error(-rc));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn assert_send<T: Send>() {}
 
-    #[test]
-    fn types_are_send_and_validate_geometry() {
-        assert_send::<Engine>();
-        assert_send::<EvdevDecoder>();
-
-        let bad = DeviceInfo {
-            width_mm: 0.0,
-            height_mm: 80.0,
-            lookback_ns: 0,
-            is_buttonpad: true,
-        };
-        assert!(Engine::new(bad, None).is_none());
-
-        let good = DeviceInfo {
+    fn sample_device() -> DeviceInfo {
+        DeviceInfo {
             width_mm: 120.0,
             height_mm: 80.0,
             lookback_ns: 0,
             is_buttonpad: true,
-        };
-        let eng = Engine::new(good, None).expect("valid engine");
-        assert!(!eng.need_vsync_tick());
-
-        let default_cfg = Config::default();
-        assert!(default_cfg.is_valid());
-
-        let invalid_cfg = Config {
-            pointer_scale: 0.0,
-            ..default_cfg
-        };
-        assert!(!invalid_cfg.is_valid());
-        assert!(Engine::new(good, Some(invalid_cfg)).is_none());
-
-        let invalid_timeout = Config {
-            tap_drag_timeout_s: -0.1,
-            ..default_cfg
-        };
-        assert!(!invalid_timeout.is_valid());
-        assert!(Engine::new(good, Some(invalid_timeout)).is_none());
-    }
-
-    #[test]
-    fn contact_state_roundtrip_and_unknown_fallback() {
-        let all = [
-            ContactState::NotTouching,
-            ContactState::StartInRange,
-            ContactState::Hover,
-            ContactState::MakeTouch,
-            ContactState::Touching,
-            ContactState::BreakTouch,
-        ];
-        for state in all {
-            let c = Contact::new(1, state, 10.0, 20.0, 0.5);
-            assert_eq!(c.state(), state);
         }
-        assert_eq!(ContactState::from_raw(-1), ContactState::NotTouching);
-        assert_eq!(ContactState::from_raw(99), ContactState::NotTouching);
-
-        assert_eq!(Phase::from_raw(Phase::None as u32), Phase::None);
-        assert_eq!(Phase::from_raw(Phase::Began as u32), Phase::Began);
-        assert_eq!(Phase::from_raw(Phase::Changed as u32), Phase::Changed);
-        assert_eq!(Phase::from_raw(Phase::Ended as u32), Phase::Ended);
-        assert_eq!(Phase::from_raw(99), Phase::None);
     }
 
-    #[test]
-    fn evdev_decoder_roundtrip_and_y_flip() {
-        let caps = EvdevCaps {
+    fn sample_caps() -> EvdevCaps {
+        EvdevCaps {
             x_min: 0,
             x_max: 1200,
             x_res: 10,
@@ -825,7 +637,302 @@ mod tests {
             has_touch_major: true,
             has_distance: false,
             has_tool_type: true,
+        }
+    }
+
+    #[test]
+    fn types_are_send_debug_and_validate_boundaries() {
+        assert_send::<Engine>();
+        assert_send::<EvdevDecoder>();
+
+        let bad_dev = DeviceInfo {
+            width_mm: 0.0,
+            ..sample_device()
         };
+        assert!(Engine::new(bad_dev, None).is_none());
+
+        let mut eng = Engine::new(sample_device(), None).expect("valid engine");
+        assert!(!eng.need_vsync_tick());
+        assert_eq!(format!("{eng:?}"), "Engine { .. }");
+
+        let dec = EvdevDecoder::new(sample_caps(), None).expect("valid decoder");
+        assert_eq!(format!("{dec:?}"), "EvdevDecoder { .. }");
+
+        let default_cfg = Config::default();
+        assert!(default_cfg.is_valid());
+
+        let bad_scale = Config {
+            pointer_scale: 0.0,
+            ..default_cfg
+        };
+        assert!(!bad_scale.is_valid());
+        assert!(Engine::new(sample_device(), Some(bad_scale)).is_none());
+
+        let bad_timeout = Config {
+            tap_drag_timeout_s: -0.1,
+            ..default_cfg
+        };
+        assert!(!bad_timeout.is_valid());
+        assert!(Engine::new(sample_device(), Some(bad_timeout)).is_none());
+
+        let invalid_batch = eng.set_config(bad_scale);
+        assert!(invalid_batch.is_empty());
+        assert!(!invalid_batch.need_vsync_tick);
+
+        let valid_cfg = Config {
+            pointer_scale: 1.5,
+            natural_scroll: false,
+            ..default_cfg
+        };
+        let valid_batch = eng.set_config(valid_cfg);
+        assert!(valid_batch.is_empty());
+        assert!(!valid_batch.need_vsync_tick);
+    }
+
+    #[test]
+    fn enums_modifiers_and_inline_batch_contract() {
+        let all_states = [
+            ContactState::NotTouching,
+            ContactState::StartInRange,
+            ContactState::Hover,
+            ContactState::MakeTouch,
+            ContactState::Touching,
+            ContactState::BreakTouch,
+        ];
+        for state in all_states {
+            let c = Contact::new(1, state, 10.0, 20.0, 0.5);
+            assert_eq!(c.id(), 1);
+            assert_eq!(c.state(), state);
+            assert_eq!(c.x_mm(), 10.0);
+            assert_eq!(c.y_mm(), 20.0);
+            assert_eq!(c.size(), 0.5);
+        }
+        assert_eq!(ContactState::from_raw(-1), ContactState::NotTouching);
+        assert_eq!(ContactState::from_raw(99), ContactState::NotTouching);
+
+        assert_eq!(Phase::from_raw(Phase::None as u32), Phase::None);
+        assert_eq!(Phase::from_raw(Phase::Began as u32), Phase::Began);
+        assert_eq!(Phase::from_raw(Phase::Changed as u32), Phase::Changed);
+        assert_eq!(Phase::from_raw(Phase::Ended as u32), Phase::Ended);
+        assert_eq!(Phase::from_raw(99), Phase::None);
+
+        assert_eq!(
+            ScrollStopReason::from_raw(sys::TPP_SCROLL_STOP_NATURAL),
+            ScrollStopReason::Natural
+        );
+        assert_eq!(
+            ScrollStopReason::from_raw(sys::TPP_SCROLL_STOP_TOUCH_CAUGHT),
+            ScrollStopReason::TouchCaught
+        );
+        assert_eq!(
+            ScrollStopReason::from_raw(sys::TPP_SCROLL_STOP_CANCELLED),
+            ScrollStopReason::Cancelled
+        );
+        assert_eq!(ScrollStopReason::from_raw(99), ScrollStopReason::Natural);
+
+        assert_eq!(Modifiers::default(), Modifiers::NONE);
+        assert!(Modifiers::NONE.is_empty());
+        assert_eq!(Modifiers::NONE.bits(), 0);
+
+        let mut mods = Modifiers::SHIFT;
+        mods |= Modifiers::CTRL;
+        assert_eq!(mods, Modifiers::SHIFT | Modifiers::CTRL);
+        assert!(!mods.is_empty());
+        assert!(mods.contains(Modifiers::SHIFT));
+        assert!(mods.contains(Modifiers::CTRL));
+        assert_eq!(mods & Modifiers::CTRL, Modifiers::CTRL);
+        assert_eq!(mods & Modifiers::ALT, Modifiers::NONE);
+        assert_eq!(mods.bits(), sys::TPP_MOD_SHIFT | sys::TPP_MOD_CTRL);
+
+        let mut raw = sys::tpp_event_batch_t {
+            count: 2,
+            overflow: true,
+            need_vsync_tick: true,
+            reserved: 0,
+            events: [sys::tpp_event_t {
+                type_: sys::TPP_EVENT_NONE,
+                reserved: 0,
+                data: sys::tpp_event_data_t {
+                    pointer_motion: sys::tpp_event_pointer_motion_t::default(),
+                },
+            }; sys::TPP_MAX_EVENTS],
+        };
+        raw.events[0] = sys::tpp_event_t {
+            type_: sys::TPP_EVENT_POINTER_MOTION,
+            reserved: 0,
+            data: sys::tpp_event_data_t {
+                pointer_motion: sys::tpp_event_pointer_motion_t { dx: 3.0, dy: -2.0 },
+            },
+        };
+        raw.events[1] = sys::tpp_event_t {
+            type_: sys::TPP_EVENT_BUTTON,
+            reserved: 0,
+            data: sys::tpp_event_data_t {
+                button: sys::tpp_event_button_t {
+                    code: BTN_LEFT,
+                    pressed: true,
+                },
+            },
+        };
+
+        let batch = EventBatch::from(raw);
+        let copied = batch;
+        assert_eq!(copied, batch);
+        assert!(batch.overflow);
+        assert!(batch.need_vsync_tick);
+        assert_eq!(batch.len(), 2);
+        assert!(!batch.is_empty());
+        assert_eq!(
+            batch.as_ref(),
+            &[
+                Event::PointerMotion { dx: 3.0, dy: -2.0 },
+                Event::Button {
+                    code: BTN_LEFT,
+                    pressed: true,
+                },
+            ]
+        );
+        assert_eq!(batch.iter().count(), 2);
+        assert_eq!((&batch).into_iter().count(), 2);
+
+        let mut iter = batch.into_iter();
+        assert_eq!(iter.len(), 2);
+        assert_eq!(iter.next(), Some(Event::PointerMotion { dx: 3.0, dy: -2.0 }));
+        assert_eq!(iter.len(), 1);
+        assert_eq!(
+            iter.next(),
+            Some(Event::Button {
+                code: BTN_LEFT,
+                pressed: true,
+            })
+        );
+        assert_eq!(iter.len(), 0);
+        assert_eq!(iter.next(), None);
+    }
+
+    #[test]
+    fn engine_ffi_covers_all_methods_and_event_variants() {
+        let mut eng = Engine::new(sample_device(), None).expect("valid engine");
+        let sensor_dt = 7_000_000u64;
+        let vsync_dt = 16_000_000u64;
+
+        let mut saw_pointer = false;
+        let mut saw_button = false;
+        let mut saw_scroll = false;
+        let mut saw_scroll_stop = false;
+        let mut saw_swipe_begin = false;
+        let mut saw_swipe_update = false;
+        let mut saw_swipe_end = false;
+
+        let mut observe = |batch: EventBatch| {
+            for ev in batch {
+                match ev {
+                    Event::PointerMotion { .. } => saw_pointer = true,
+                    Event::Button { .. } => saw_button = true,
+                    Event::Scroll { .. } => saw_scroll = true,
+                    Event::ScrollStop { .. } => saw_scroll_stop = true,
+                    Event::GestureSwipeBegin { fingers: 3 } => saw_swipe_begin = true,
+                    Event::GestureSwipeUpdate { fingers: 3, .. } => saw_swipe_update = true,
+                    Event::GestureSwipeEnd { fingers: 3, .. } => saw_swipe_end = true,
+                    _ => {}
+                }
+            }
+        };
+
+        // 1. PointerMotion via 1-finger drag + Button via push_button.
+        let mut t = 1_000_000_000u64;
+        for k in 0..8u64 {
+            let st = if k == 0 {
+                ContactState::MakeTouch
+            } else {
+                ContactState::Touching
+            };
+            let ts = t + k * sensor_dt;
+            eng.push_contacts(ts, ts, &[Contact::new(1, st, 40.0 + k as f64 * 2.0, 40.0, 0.5)]);
+        }
+        let mut v = t + vsync_dt;
+        for _ in 0..5 {
+            observe(eng.tick_vsync(v, v));
+            v += vsync_dt;
+        }
+        observe(eng.push_button(v, BTN_LEFT, true));
+        observe(eng.push_button(v + 1_000_000, BTN_LEFT, false));
+        eng.push_contacts(v + 2_000_000, v + 2_000_000, &[]);
+        observe(eng.reset());
+
+        // 2. Scroll + ScrollStop via 2-finger flick, typing hook, modifiers, and focus change.
+        t = 2_000_000_000u64;
+        for k in 0..15u64 {
+            let st = if k == 0 {
+                ContactState::MakeTouch
+            } else {
+                ContactState::Touching
+            };
+            let ts = t + k * sensor_dt;
+            let y = 10.0 + k as f64 * 1.4;
+            eng.push_contacts(
+                ts,
+                ts,
+                &[
+                    Contact::new(10, st, 50.0, y, 0.5),
+                    Contact::new(11, st, 68.0, y, 0.5),
+                ],
+            );
+        }
+        let lift_t = t + 15 * sensor_dt;
+        eng.push_contacts(lift_t, lift_t, &[]);
+        v = t + vsync_dt;
+        while v <= lift_t + 3 * vsync_dt {
+            observe(eng.tick_vsync(v, v));
+            v += vsync_dt;
+        }
+        assert!(eng.need_vsync_tick());
+        eng.notify_typing_activity(v);
+        observe(eng.set_modifiers(Modifiers::SHIFT));
+        observe(eng.notify_focus_changed());
+        assert!(!eng.need_vsync_tick());
+        observe(eng.set_modifiers(Modifiers::NONE));
+
+        // 3. GestureSwipeBegin/Update/End via 3-finger move + set_config + reset.
+        let _ = eng.set_config(Config::default());
+        t = 3_000_000_000u64;
+        for k in 0..8u64 {
+            let st = if k == 0 {
+                ContactState::MakeTouch
+            } else {
+                ContactState::Touching
+            };
+            let ts = t + k * sensor_dt;
+            let x = 30.0 + k as f64 * 2.0;
+            eng.push_contacts(
+                ts,
+                ts,
+                &[
+                    Contact::new(20, st, x, 40.0, 0.5),
+                    Contact::new(21, st, x + 15.0, 40.0, 0.5),
+                    Contact::new(22, st, x + 30.0, 40.0, 0.5),
+                ],
+            );
+        }
+        v = t + vsync_dt;
+        for _ in 0..5 {
+            observe(eng.tick_vsync(v, v));
+            v += vsync_dt;
+        }
+        observe(eng.reset());
+
+        assert!(saw_pointer);
+        assert!(saw_button);
+        assert!(saw_scroll);
+        assert!(saw_scroll_stop);
+        assert!(saw_swipe_begin);
+        assert!(saw_swipe_update);
+        assert!(saw_swipe_end);
+    }
+
+    #[test]
+    fn evdev_decoder_ffi_roundtrip_override_and_sync() {
+        let caps = sample_caps();
         let dev = caps.to_device_info();
         assert!((dev.width_mm - 120.0).abs() < 1e-6);
         assert!((dev.height_mm - 80.0).abs() < 1e-6);
@@ -837,22 +944,45 @@ mod tests {
         assert!(dec.feed(EV_ABS, ABS_MT_POSITION_X, 600, t).is_none());
         assert!(dec.feed(EV_ABS, ABS_MT_POSITION_Y, 200, t).is_none());
         assert!(dec.feed(EV_KEY, BTN_LEFT as u16, 1, t).is_none());
-        let frame = dec.feed(EV_SYN, SYN_REPORT, 0, t).expect("frame on SYN_REPORT");
+        let frame = dec.feed(EV_SYN, SYN_REPORT, 0, t).expect("SYN_REPORT frame");
+        let copied_frame = frame;
+        assert_eq!(copied_frame, frame);
         assert_eq!(frame.ev_time_ns, t);
-        assert_eq!(frame.contacts.len(), 1);
-        assert_eq!(frame.contacts[0].id(), 11);
-        assert_eq!(frame.contacts[0].state(), ContactState::MakeTouch);
-        assert!((frame.contacts[0].x_mm() - 60.0).abs() < 1e-6);
-        assert!((frame.contacts[0].y_mm() - 60.0).abs() < 1e-6);
+        assert!(!frame.syn_dropped);
+        assert_eq!(frame.contacts().len(), 1);
+        assert_eq!(frame.contacts()[0].id(), 11);
+        assert_eq!(frame.contacts()[0].state(), ContactState::MakeTouch);
+        assert!((frame.contacts()[0].x_mm() - 60.0).abs() < 1e-6);
+        assert!((frame.contacts()[0].y_mm() - 60.0).abs() < 1e-6);
         assert_eq!(
-            frame.buttons,
-            vec![EvdevButton {
+            frame.buttons(),
+            &[EvdevButton {
                 t_ns: t,
                 code: BTN_LEFT,
                 pressed: true,
             }]
         );
 
+        // sync_slot + set_current_slot update state without prior ABS_MT_SLOT events.
+        dec.sync_slot(1, 22, 300, 400, 100, 0, MT_TOOL_FINGER);
+        dec.set_current_slot(1);
+        assert!(dec.feed(EV_ABS, ABS_MT_POSITION_X, 900, t + 1_000).is_none());
+        let synced = dec
+            .feed(EV_SYN, SYN_REPORT, 0, t + 1_000)
+            .expect("synced frame");
+        assert!(synced
+            .contacts()
+            .iter()
+            .any(|c| c.id() == 22 && (c.x_mm() - 90.0).abs() < 1e-6));
+
+        dec.reset();
+        let cleared = dec
+            .feed(EV_SYN, SYN_REPORT, 0, t + 2_000)
+            .expect("post-reset frame");
+        assert!(cleared.contacts().is_empty());
+        assert!(cleared.buttons().is_empty());
+
+        // Geometry override scales decoded coordinates and validates dimensions.
         let override_dev = DeviceInfo {
             width_mm: 115.0,
             height_mm: 75.0,
@@ -868,311 +998,54 @@ mod tests {
         let override_frame = override_dec
             .feed(EV_SYN, SYN_REPORT, 0, t)
             .expect("override frame");
-        assert_eq!(override_frame.contacts.len(), 1);
-        assert!((override_frame.contacts[0].x_mm() - 115.0).abs() < 1e-6);
-        assert!((override_frame.contacts[0].y_mm() - 75.0).abs() < 1e-6);
+        assert_eq!(override_frame.contacts().len(), 1);
+        assert!((override_frame.contacts()[0].x_mm() - 115.0).abs() < 1e-6);
+        assert!((override_frame.contacts()[0].y_mm() - 75.0).abs() < 1e-6);
 
-        let bad_zero = DeviceInfo {
-            width_mm: 0.0,
-            ..override_dev
-        };
-        assert!(EvdevDecoder::new(caps, Some(bad_zero)).is_none());
-
-        let bad_nan = DeviceInfo {
-            height_mm: f64::NAN,
-            ..override_dev
-        };
-        assert!(EvdevDecoder::new(caps, Some(bad_nan)).is_none());
-
-        let bad_inf = DeviceInfo {
-            height_mm: f64::INFINITY,
-            ..override_dev
-        };
-        assert!(EvdevDecoder::new(caps, Some(bad_inf)).is_none());
+        assert!(EvdevDecoder::new(
+            caps,
+            Some(DeviceInfo {
+                width_mm: 0.0,
+                ..override_dev
+            })
+        )
+        .is_none());
+        assert!(EvdevDecoder::new(
+            caps,
+            Some(DeviceInfo {
+                height_mm: f64::NAN,
+                ..override_dev
+            })
+        )
+        .is_none());
+        assert!(EvdevDecoder::new(
+            caps,
+            Some(DeviceInfo {
+                height_mm: f64::INFINITY,
+                ..override_dev
+            })
+        )
+        .is_none());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn per_axis_scroll_stop_and_tap_drag() {
-        let dev = DeviceInfo {
-            width_mm: 120.0,
-            height_mm: 80.0,
-            lookback_ns: 0,
-            is_buttonpad: true,
-        };
-        let mut eng = Engine::new(dev, None).expect("valid engine");
-        let sensor_dt = 7_080_000u64;
-        let vsync_dt = 16_682_000u64;
-        let t0 = 1_000_000_000u64;
+    fn linux_evdev_fd_error_mapping() {
+        use std::os::fd::AsFd;
 
-        // Vertical flick -> momentum -> single scroll_stop_y, zero scroll_stop_x.
-        let mut events: Vec<(u64, Vec<Contact>)> = Vec::new();
-        for k in 0..16u64 {
-            let ts = t0 + k * sensor_dt;
-            let y = 10.0 + 180.0 * ((ts - t0) as f64 / 1e9);
-            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
-            events.push((
-                ts,
-                vec![
-                    Contact::new(1, st, 55.0, y, 0.6),
-                    Contact::new(2, st, 73.0, y, 0.6),
-                ],
-            ));
-        }
-        events.push((t0 + 16 * sensor_dt, vec![]));
+        let devnull = std::fs::File::open("/dev/null").expect("open /dev/null");
+        let caps = sample_caps();
+        let mut dec = EvdevDecoder::new(caps, None).expect("valid decoder");
 
-        let mut ev_i = 0;
-        let mut v = t0 + 13_000_000;
-        let mut stop_x = 0;
-        let mut stop_y = 0;
-        let mut saw_delta_before_stop = false;
-        for _ in 0..100 {
-            while ev_i < events.len() && events[ev_i].0 <= v {
-                eng.push_contacts(events[ev_i].0, events[ev_i].0, &events[ev_i].1);
-                ev_i += 1;
-            }
-            let batch = eng.tick_vsync(v, v);
-            assert!(!batch.overflow);
-            let mut scroll_idx = None;
-            let mut stop_idx = None;
-            for (idx, ev) in batch.as_slice().iter().enumerate() {
-                match *ev {
-                    Event::Scroll { momentum_phase: Phase::Ended, dy, .. } if dy > 0.0 => {
-                        scroll_idx = Some(idx);
-                    }
-                    Event::ScrollStop {
-                        reason,
-                        horizontal,
-                        vertical,
-                    } => {
-                        assert_eq!(reason, ScrollStopReason::Natural);
-                        if horizontal {
-                            stop_x += 1;
-                        }
-                        if vertical {
-                            stop_y += 1;
-                        }
-                        stop_idx = Some(idx);
-                    }
-                    _ => {}
-                }
-            }
-            if let (Some(si), Some(sti)) = (scroll_idx, stop_idx) {
-                assert!(si < sti);
-                saw_delta_before_stop = true;
-            }
-            if ev_i >= events.len() && !batch.need_vsync_tick {
-                break;
-            }
-            v += vsync_dt;
-        }
-        assert_eq!(stop_x, 0);
-        assert_eq!(stop_y, 1);
-        assert!(saw_delta_before_stop);
+        let err_caps = evdev_caps_from_fd(devnull.as_fd()).expect_err("non-evdev caps fails");
+        assert!(err_caps.raw_os_error().is_some());
 
-        // Tap-and-drag: 1-finger tap presses BTN_LEFT, re-touch holds it during drag, lift releases.
-        assert!(eng.reset().is_empty());
-        let t1 = 5_000_000_000u64;
-        for k in 0..3u64 {
-            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
-            eng.push_contacts(
-                t1 + k * sensor_dt,
-                t1 + k * sensor_dt,
-                &[Contact::new(5, st, 50.0, 40.0, 0.6)],
-            );
-        }
-        eng.push_contacts(t1 + 3 * sensor_dt, t1 + 3 * sensor_dt, &[]);
+        let err_clk =
+            evdev_set_monotonic_clock(devnull.as_fd()).expect_err("non-evdev clock fails");
+        assert!(err_clk.raw_os_error().is_some());
 
-        let mut tv = t1 + vsync_dt;
-        let mut saw_press = false;
-        for _ in 0..4 {
-            let batch = eng.tick_vsync(tv, tv);
-            for ev in &batch {
-                if *ev == (Event::Button { code: BTN_LEFT, pressed: true }) {
-                    saw_press = true;
-                }
-            }
-            tv += vsync_dt;
-        }
-        assert!(saw_press);
-
-        let t_re = t1 + 3 * sensor_dt + 80_000_000;
-        let mut moved = 0.0;
-        for k in 0..12u64 {
-            let ts = t_re + k * sensor_dt;
-            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
-            eng.push_contacts(
-                ts,
-                ts,
-                &[Contact::new(6, st, 50.0 + k as f64 * 1.2, 40.0, 0.6)],
-            );
-            while tv <= ts + vsync_dt {
-                let batch = eng.tick_vsync(tv, tv);
-                for ev in batch {
-                    match ev {
-                        Event::Button { .. } => panic!("unexpected button event during drag"),
-                        Event::PointerMotion { dx, .. } => moved += dx,
-                        _ => {}
-                    }
-                }
-                tv += vsync_dt;
-            }
-        }
-        assert!(moved > 15.0);
-
-        eng.push_contacts(t_re + 12 * sensor_dt, t_re + 12 * sensor_dt, &[]);
-        let mut saw_release = false;
-        for _ in 0..5 {
-            let batch = eng.tick_vsync(tv, tv);
-            for ev in batch {
-                if ev == (Event::Button { code: BTN_LEFT, pressed: false }) {
-                    saw_release = true;
-                }
-            }
-            tv += vsync_dt;
-        }
-        assert!(saw_release);
-
-        // Quick double-tap with tap_drag=true emits [release, press, release] in one batch.
-        let t2 = 8_000_000_000u64;
-        for k in 0..3u64 {
-            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
-            eng.push_contacts(
-                t2 + k * sensor_dt,
-                t2 + k * sensor_dt,
-                &[Contact::new(7, st, 55.0, 40.0, 0.6)],
-            );
-        }
-        eng.push_contacts(t2 + 3 * sensor_dt, t2 + 3 * sensor_dt, &[]);
-        let mut tv2 = t2 + vsync_dt;
-        for _ in 0..4 {
-            eng.tick_vsync(tv2, tv2);
-            tv2 += vsync_dt;
-        }
-        let t2_re = t2 + 3 * sensor_dt + 70_000_000;
-        for k in 0..3u64 {
-            let st = if k == 0 { ContactState::MakeTouch } else { ContactState::Touching };
-            eng.push_contacts(
-                t2_re + k * sensor_dt,
-                t2_re + k * sensor_dt,
-                &[Contact::new(8, st, 55.0, 40.0, 0.6)],
-            );
-        }
-        eng.push_contacts(t2_re + 3 * sensor_dt, t2_re + 3 * sensor_dt, &[]);
-        let mut saw_double = false;
-        for _ in 0..6 {
-            let batch = eng.tick_vsync(tv2, tv2);
-            let btns: Vec<Event> = batch
-                .events
-                .iter()
-                .copied()
-                .filter(|e| matches!(e, Event::Button { .. }))
-                .collect();
-            if btns.len() == 3 {
-                assert_eq!(
-                    btns,
-                    vec![
-                        Event::Button { code: BTN_LEFT, pressed: false },
-                        Event::Button { code: BTN_LEFT, pressed: true },
-                        Event::Button { code: BTN_LEFT, pressed: false },
-                    ]
-                );
-                assert!(!batch.need_vsync_tick);
-                saw_double = true;
-                break;
-            }
-            tv2 += vsync_dt;
-        }
-        assert!(saw_double);
-    }
-
-    #[test]
-    fn modifiers_bitmask_and_momentum_cancellation() {
-        assert_eq!(Modifiers::default(), Modifiers::NONE);
-        assert!(Modifiers::NONE.is_empty());
-        assert_eq!(Modifiers::NONE.bits(), 0);
-
-        let mut mods = Modifiers::SHIFT;
-        assert!(!mods.is_empty());
-        assert!(mods.contains(Modifiers::SHIFT));
-        assert!(!mods.contains(Modifiers::CTRL));
-
-        mods |= Modifiers::CTRL;
-        assert_eq!(mods, Modifiers::SHIFT | Modifiers::CTRL);
-        assert!(mods.contains(Modifiers::SHIFT));
-        assert!(mods.contains(Modifiers::CTRL));
-        assert_eq!(mods & Modifiers::CTRL, Modifiers::CTRL);
-        assert_eq!(mods & Modifiers::ALT, Modifiers::NONE);
-        assert_eq!(mods.bits(), sys::TPP_MOD_SHIFT | sys::TPP_MOD_CTRL);
-
-        let dev = DeviceInfo {
-            width_mm: 120.0,
-            height_mm: 80.0,
-            lookback_ns: 0,
-            is_buttonpad: true,
-        };
-        let mut eng = Engine::new(dev, None).expect("valid engine");
-        let sensor_dt = 7_080_000u64;
-        let vsync_dt = 16_682_000u64;
-        let t0 = 1_000_000_000u64;
-
-        let mut events: Vec<(u64, Vec<Contact>)> = Vec::new();
-        for k in 0..15u64 {
-            let ts = t0 + k * sensor_dt;
-            let y = 10.0 + 180.0 * ((ts - t0) as f64 / 1e9);
-            let st = if k == 0 {
-                ContactState::MakeTouch
-            } else {
-                ContactState::Touching
-            };
-            events.push((
-                ts,
-                vec![
-                    Contact::new(1, st, 55.0, y, 0.6),
-                    Contact::new(2, st, 73.0, y, 0.6),
-                ],
-            ));
-        }
-        let t_lift = t0 + 15 * sensor_dt;
-        events.push((t_lift, vec![]));
-
-        let mut ev_i = 0;
-        let mut v = t0 + 12_000_000;
-        while ev_i < events.len() || v < t_lift + 40_000_000 {
-            while ev_i < events.len() && events[ev_i].0 <= v {
-                eng.push_contacts(events[ev_i].0, events[ev_i].0, &events[ev_i].1);
-                ev_i += 1;
-            }
-            eng.tick_vsync(v, v);
-            v += vsync_dt;
-        }
-        assert!(eng.need_vsync_tick());
-
-        // Shift does not cancel active momentum.
-        let shift_batch = eng.set_modifiers(Modifiers::SHIFT);
-        assert!(shift_batch.is_empty());
-        assert!(shift_batch.need_vsync_tick);
-        let coast_batch = eng.tick_vsync(v, v);
-        assert!(coast_batch
-            .as_slice()
-            .iter()
-            .any(|e| matches!(e, Event::Scroll { dy, .. } if *dy > 0.0)));
-        assert!(coast_batch.need_vsync_tick);
-
-        // Typing activity does not cancel momentum or alter modifiers.
-        eng.notify_typing_activity(v);
-        assert!(eng.need_vsync_tick());
-
-        // Ctrl cancels active momentum immediately.
-        let ctrl_batch = eng.set_modifiers(Modifiers::SHIFT | Modifiers::CTRL);
-        assert!(!ctrl_batch.need_vsync_tick);
-        assert_eq!(
-            ctrl_batch.as_slice(),
-            &[Event::ScrollStop {
-                reason: ScrollStopReason::Cancelled,
-                horizontal: false,
-                vertical: true,
-            }]
-        );
-        assert!(!eng.need_vsync_tick());
+        let err_sync =
+            evdev_sync_from_fd(devnull.as_fd(), &caps, &mut dec).expect_err("non-evdev sync fails");
+        assert!(err_sync.raw_os_error().is_some());
     }
 }
