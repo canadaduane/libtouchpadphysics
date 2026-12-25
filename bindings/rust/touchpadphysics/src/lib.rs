@@ -1,4 +1,5 @@
 use core::mem::MaybeUninit;
+use core::ops::{BitAnd, BitOr, BitOrAssign};
 use core::ptr::NonNull;
 
 use touchpadphysics_sys as sys;
@@ -211,6 +212,51 @@ impl ScrollStopReason {
     }
 }
 
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct Modifiers(u32);
+
+impl Modifiers {
+    pub const NONE: Self = Self(sys::TPP_MOD_NONE);
+    pub const CTRL: Self = Self(sys::TPP_MOD_CTRL);
+    pub const ALT: Self = Self(sys::TPP_MOD_ALT);
+    pub const SUPER: Self = Self(sys::TPP_MOD_SUPER);
+    pub const SHIFT: Self = Self(sys::TPP_MOD_SHIFT);
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
+impl BitOr for Modifiers {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitOrAssign for Modifiers {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl BitAnd for Modifiers {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum Event {
     PointerMotion {
@@ -415,29 +461,22 @@ impl Engine {
         }
     }
 
-    pub fn notify_keyboard(
-        &mut self,
-        t_ns: u64,
-        is_modifier: bool,
-        modifiers_held: bool,
-    ) -> EventBatch {
+    pub fn notify_typing_activity(&mut self, t_ns: u64) {
+        unsafe { sys::tpp_notify_typing_activity(self.ptr.as_ptr(), t_ns) };
+    }
+
+    pub fn set_modifiers(&mut self, modifiers: Modifiers) -> EventBatch {
         let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
-            sys::tpp_notify_keyboard(
-                self.ptr.as_ptr(),
-                t_ns,
-                is_modifier,
-                modifiers_held,
-                raw.as_mut_ptr(),
-            );
+            sys::tpp_set_modifiers(self.ptr.as_ptr(), modifiers.bits(), raw.as_mut_ptr());
             raw.assume_init().into()
         }
     }
 
-    pub fn notify_focus_changed(&mut self, t_ns: u64) -> EventBatch {
+    pub fn notify_focus_changed(&mut self) -> EventBatch {
         let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         unsafe {
-            sys::tpp_notify_focus_changed(self.ptr.as_ptr(), t_ns, raw.as_mut_ptr());
+            sys::tpp_notify_focus_changed(self.ptr.as_ptr(), raw.as_mut_ptr());
             raw.assume_init().into()
         }
     }
@@ -973,5 +1012,96 @@ mod tests {
             tv2 += vsync_dt;
         }
         assert!(saw_double);
+    }
+
+    #[test]
+    fn modifiers_bitmask_and_momentum_cancellation() {
+        assert_eq!(Modifiers::default(), Modifiers::NONE);
+        assert!(Modifiers::NONE.is_empty());
+        assert_eq!(Modifiers::NONE.bits(), 0);
+
+        let mut mods = Modifiers::SHIFT;
+        assert!(!mods.is_empty());
+        assert!(mods.contains(Modifiers::SHIFT));
+        assert!(!mods.contains(Modifiers::CTRL));
+
+        mods |= Modifiers::CTRL;
+        assert_eq!(mods, Modifiers::SHIFT | Modifiers::CTRL);
+        assert!(mods.contains(Modifiers::SHIFT));
+        assert!(mods.contains(Modifiers::CTRL));
+        assert_eq!(mods & Modifiers::CTRL, Modifiers::CTRL);
+        assert_eq!(mods & Modifiers::ALT, Modifiers::NONE);
+        assert_eq!(mods.bits(), sys::TPP_MOD_SHIFT | sys::TPP_MOD_CTRL);
+
+        let dev = DeviceInfo {
+            width_mm: 120.0,
+            height_mm: 80.0,
+            lookback_ns: 0,
+            is_buttonpad: true,
+        };
+        let mut eng = Engine::new(dev, None).expect("valid engine");
+        let sensor_dt = 7_080_000u64;
+        let vsync_dt = 16_682_000u64;
+        let t0 = 1_000_000_000u64;
+
+        let mut events: Vec<(u64, Vec<Contact>)> = Vec::new();
+        for k in 0..15u64 {
+            let ts = t0 + k * sensor_dt;
+            let y = 10.0 + 180.0 * ((ts - t0) as f64 / 1e9);
+            let st = if k == 0 {
+                ContactState::MakeTouch
+            } else {
+                ContactState::Touching
+            };
+            events.push((
+                ts,
+                vec![
+                    Contact::new(1, st, 55.0, y, 0.6),
+                    Contact::new(2, st, 73.0, y, 0.6),
+                ],
+            ));
+        }
+        let t_lift = t0 + 15 * sensor_dt;
+        events.push((t_lift, vec![]));
+
+        let mut ev_i = 0;
+        let mut v = t0 + 12_000_000;
+        while ev_i < events.len() || v < t_lift + 40_000_000 {
+            while ev_i < events.len() && events[ev_i].0 <= v {
+                eng.push_contacts(events[ev_i].0, events[ev_i].0, &events[ev_i].1);
+                ev_i += 1;
+            }
+            eng.tick_vsync(v, v);
+            v += vsync_dt;
+        }
+        assert!(eng.need_vsync_tick());
+
+        // Shift does not cancel active momentum.
+        let shift_batch = eng.set_modifiers(Modifiers::SHIFT);
+        assert!(shift_batch.is_empty());
+        assert!(shift_batch.need_vsync_tick);
+        let coast_batch = eng.tick_vsync(v, v);
+        assert!(coast_batch
+            .as_slice()
+            .iter()
+            .any(|e| matches!(e, Event::Scroll { dy, .. } if *dy > 0.0)));
+        assert!(coast_batch.need_vsync_tick);
+
+        // Typing activity does not cancel momentum or alter modifiers.
+        eng.notify_typing_activity(v);
+        assert!(eng.need_vsync_tick());
+
+        // Ctrl cancels active momentum immediately.
+        let ctrl_batch = eng.set_modifiers(Modifiers::SHIFT | Modifiers::CTRL);
+        assert!(!ctrl_batch.need_vsync_tick);
+        assert_eq!(
+            ctrl_batch.as_slice(),
+            &[Event::ScrollStop {
+                reason: ScrollStopReason::Cancelled,
+                horizontal: false,
+                vertical: true,
+            }]
+        );
+        assert!(!eng.need_vsync_tick());
     }
 }

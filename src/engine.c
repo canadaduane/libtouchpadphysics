@@ -19,7 +19,7 @@ struct tpp_engine {
     int32_t prev_fed_n_contacts;
     int32_t active_gesture_fingers;
 
-    bool modifiers_held;
+    uint32_t modifiers;
     bool has_last_key;
     uint64_t last_key_ns;
     bool dwt_suppressed;
@@ -28,6 +28,14 @@ struct tpp_engine {
     bool scrolled_x;
     bool scrolled_y;
 };
+
+static bool has_cancel_modifiers(uint32_t modifiers) {
+    return (modifiers & (TPP_MOD_CTRL | TPP_MOD_ALT | TPP_MOD_SUPER)) != 0U;
+}
+
+static bool momentum_allowed(const tpp_engine_t *eng) {
+    return eng->cfg.momentum_enabled && !has_cancel_modifiers(eng->modifiers);
+}
 
 static double ns_diff_s(uint64_t later_ns, uint64_t earlier_ns) {
     return (later_ns > earlier_ns) ? ((double)(later_ns - earlier_ns) / 1e9) : 0.0;
@@ -236,6 +244,13 @@ static void emit_scroll_stop_if_ended(tpp_engine_t *eng,
     }
 }
 
+static void cancel_momentum_external(tpp_engine_t *eng, tpp_event_batch_t *out) {
+    if (tpp_model_in_momentum(&eng->model)) {
+        tpp_model_cancel_momentum(&eng->model, NULL);
+        emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_CANCELLED);
+    }
+}
+
 static void update_gesture_actions(tpp_engine_t *eng,
                                    const tpp_model_output_t *mout,
                                    tpp_event_batch_t *out) {
@@ -284,7 +299,7 @@ static void feed_contact_frame(tpp_engine_t *eng,
 
     bool touch_caught = had_momentum_before && !tpp_model_in_momentum(&eng->model);
     bool cancelled_by_gate = false;
-    if ((!eng->cfg.momentum_enabled || eng->modifiers_held) && tpp_model_in_momentum(&eng->model)) {
+    if (!momentum_allowed(eng) && tpp_model_in_momentum(&eng->model)) {
         tpp_model_cancel_momentum(&eng->model, NULL);
         mout.in_momentum = false;
         cancelled_by_gate = true;
@@ -399,9 +414,8 @@ bool tpp_engine_set_config(tpp_engine_t *eng,
     eng->cfg = *cfg;
     eng->model.params.scroll_natural_sign = eng->cfg.natural_scroll ? 1.0 : -1.0;
 
-    if (!eng->cfg.momentum_enabled && tpp_model_in_momentum(&eng->model)) {
-        tpp_model_cancel_momentum(&eng->model, NULL);
-        emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_CANCELLED);
+    if (!eng->cfg.momentum_enabled) {
+        cancel_momentum_external(eng, out);
     }
 
     tpp_event_button_t btns[4];
@@ -447,7 +461,7 @@ void tpp_engine_reset(tpp_engine_t *eng, tpp_event_batch_t *out) {
     eng->last_n_contacts = 0;
     eng->prev_fed_n_contacts = 0;
     eng->active_gesture_fingers = 0;
-    eng->modifiers_held = false;
+    eng->modifiers = TPP_MOD_NONE;
     eng->has_last_key = false;
     eng->last_key_ns = 0;
     eng->dwt_suppressed = false;
@@ -513,23 +527,21 @@ bool tpp_push_button(tpp_engine_t *eng,
     return need;
 }
 
-bool tpp_notify_keyboard(tpp_engine_t *eng,
-                         uint64_t t_ns,
-                         bool is_modifier,
-                         bool modifiers_held,
-                         tpp_event_batch_t *out) {
+void tpp_notify_typing_activity(tpp_engine_t *eng, uint64_t t_ns) {
+    if (!eng) return;
+    eng->has_last_key = true;
+    eng->last_key_ns = t_ns;
+}
+
+bool tpp_set_modifiers(tpp_engine_t *eng,
+                       uint32_t modifiers,
+                       tpp_event_batch_t *out) {
     batch_init(out);
     if (!eng) return false;
 
-    if (!is_modifier && eng->cfg.disable_while_typing) {
-        eng->has_last_key = true;
-        eng->last_key_ns = t_ns;
-    }
-
-    eng->modifiers_held = modifiers_held;
-    if (modifiers_held && tpp_model_in_momentum(&eng->model)) {
-        tpp_model_cancel_momentum(&eng->model, NULL);
-        emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_CANCELLED);
+    eng->modifiers = modifiers;
+    if (has_cancel_modifiers(modifiers)) {
+        cancel_momentum_external(eng, out);
     }
 
     bool need = tpp_need_vsync_tick(eng);
@@ -538,16 +550,11 @@ bool tpp_notify_keyboard(tpp_engine_t *eng,
 }
 
 bool tpp_notify_focus_changed(tpp_engine_t *eng,
-                              uint64_t t_ns,
                               tpp_event_batch_t *out) {
-    (void)t_ns;
     batch_init(out);
     if (!eng) return false;
 
-    if (tpp_model_in_momentum(&eng->model)) {
-        tpp_model_cancel_momentum(&eng->model, NULL);
-        emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_CANCELLED);
-    }
+    cancel_momentum_external(eng, out);
 
     bool need = tpp_need_vsync_tick(eng);
     if (out) out->need_vsync_tick = need;
@@ -587,11 +594,8 @@ bool tpp_tick_vsync(tpp_engine_t *eng,
     batch_emit_buttons(out, btns, n_btns);
 
     /* Advance momentum on the same unified monotonic t_sample timeline. */
-    if (!eng->cfg.momentum_enabled || eng->modifiers_held) {
-        if (tpp_model_in_momentum(&eng->model)) {
-            tpp_model_cancel_momentum(&eng->model, NULL);
-            emit_scroll_stop_if_ended(eng, out, TPP_SCROLL_STOP_CANCELLED);
-        }
+    if (!momentum_allowed(eng)) {
+        cancel_momentum_external(eng, out);
     } else if (tpp_model_in_momentum(&eng->model)) {
         tpp_model_output_t mout;
         tpp_model_step_momentum(&eng->model, t_sample, &mout);

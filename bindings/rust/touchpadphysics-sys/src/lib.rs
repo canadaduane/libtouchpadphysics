@@ -59,6 +59,12 @@ pub const TPP_SCROLL_STOP_NATURAL: u32 = 0;
 pub const TPP_SCROLL_STOP_TOUCH_CAUGHT: u32 = 1;
 pub const TPP_SCROLL_STOP_CANCELLED: u32 = 2;
 
+pub const TPP_MOD_NONE: u32 = 0;
+pub const TPP_MOD_CTRL: u32 = 1 << 0;
+pub const TPP_MOD_ALT: u32 = 1 << 1;
+pub const TPP_MOD_SUPER: u32 = 1 << 2;
+pub const TPP_MOD_SHIFT: u32 = 1 << 3;
+
 #[repr(C)]
 pub struct tpp_engine_t {
     _private: [u8; 0],
@@ -337,17 +343,16 @@ extern "C" {
         out: *mut tpp_event_batch_t,
     ) -> bool;
 
-    pub fn tpp_notify_keyboard(
+    pub fn tpp_notify_typing_activity(eng: *mut tpp_engine_t, t_ns: u64);
+
+    pub fn tpp_set_modifiers(
         eng: *mut tpp_engine_t,
-        t_ns: u64,
-        is_modifier: bool,
-        modifiers_held: bool,
+        modifiers: u32,
         out: *mut tpp_event_batch_t,
     ) -> bool;
 
     pub fn tpp_notify_focus_changed(
         eng: *mut tpp_engine_t,
-        t_ns: u64,
         out: *mut tpp_event_batch_t,
     ) -> bool;
 

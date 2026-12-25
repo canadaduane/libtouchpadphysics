@@ -96,6 +96,14 @@ typedef enum {
     TPP_SCROLL_STOP_CANCELLED = 2     /* modifier press, focus change, config disable, or engine reset */
 } tpp_scroll_stop_reason_t;
 
+typedef enum {
+    TPP_MOD_NONE  = 0,
+    TPP_MOD_CTRL  = 1U << 0,
+    TPP_MOD_ALT   = 1U << 1,
+    TPP_MOD_SUPER = 1U << 2,
+    TPP_MOD_SHIFT = 1U << 3
+} tpp_modifier_t;
+
 typedef struct {
     double dx;                        /* Wayland logical pixels (+x right) */
     double dy;                        /* Wayland logical pixels (+y down) */
@@ -320,24 +328,25 @@ TPP_API bool tpp_push_button(tpp_engine_t *eng,
                              bool is_down,
                              tpp_event_batch_t *out);
 
-/* Notify keyboard activity.
- * Non-modifier key presses arm disable-while-typing (DWT) for dwt_timeout_s.
- * Holding Ctrl/Alt/Super (modifiers_held == true) cancels active momentum and emits
- * TPP_EVENT_SCROLL_STOP with TPP_SCROLL_STOP_CANCELLED.
+/* Record a non-modifier key press for disable-while-typing (DWT).
+ * Arms DWT for dwt_timeout_s without interrupting active drags or scrolls. Emits no events.
+ */
+TPP_API void tpp_notify_typing_activity(tpp_engine_t *eng, uint64_t t_ns);
+
+/* Update held keyboard modifiers (bitmask of tpp_modifier_t).
+ * Holding TPP_MOD_CTRL, TPP_MOD_ALT, or TPP_MOD_SUPER cancels active momentum and emits
+ * TPP_EVENT_SCROLL_STOP with TPP_SCROLL_STOP_CANCELLED. TPP_MOD_SHIFT does not cancel momentum.
  * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
-TPP_API bool tpp_notify_keyboard(tpp_engine_t *eng,
-                                 uint64_t t_ns,
-                                 bool is_modifier,
-                                 bool modifiers_held,
-                                 tpp_event_batch_t *out);
+TPP_API bool tpp_set_modifiers(tpp_engine_t *eng,
+                               uint32_t modifiers,
+                               tpp_event_batch_t *out);
 
 /* Cancel active momentum when pointer focus changes or a surface unmaps.
  * Emits TPP_EVENT_SCROLL_STOP with TPP_SCROLL_STOP_CANCELLED into out for the previous surface.
  * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
 TPP_API bool tpp_notify_focus_changed(tpp_engine_t *eng,
-                                      uint64_t t_ns,
                                       tpp_event_batch_t *out);
 
 /* Sample buffered contacts at target_present_ns and advance momentum by one display frame.

@@ -324,9 +324,9 @@ static void test_momentum_caught_and_modifier_and_focus_cancel(void) {
     /* 2. Modifier press cancels active 2D momentum immediately with CANCELLED on both axes. */
     tpp_engine_t *eng2 = create_default_engine(true, NULL);
     TPP_REQUIRE(eng2 != NULL);
-    uint64_t v2 = start_momentum_flick(eng2, 2000000000ULL, true);
+    start_momentum_flick(eng2, 2000000000ULL, true);
     tpp_event_batch_t batch_mod;
-    bool need_mod = tpp_notify_keyboard(eng2, v2, true, true, &batch_mod);
+    bool need_mod = tpp_set_modifiers(eng2, TPP_MOD_CTRL, &batch_mod);
     const tpp_event_scroll_stop_t *stop_mod = batch_find_scroll_stop(&batch_mod);
     TPP_REQUIRE(stop_mod != NULL);
     TPP_CHECK_EQ_U64(stop_mod->reason, TPP_SCROLL_STOP_CANCELLED);
@@ -337,9 +337,9 @@ static void test_momentum_caught_and_modifier_and_focus_cancel(void) {
     /* 3. Focus change cancels active vertical momentum immediately with CANCELLED on vertical axis. */
     tpp_engine_t *eng3 = create_default_engine(true, NULL);
     TPP_REQUIRE(eng3 != NULL);
-    uint64_t v3 = start_momentum_flick(eng3, 3000000000ULL, false);
+    start_momentum_flick(eng3, 3000000000ULL, false);
     tpp_event_batch_t batch_foc;
-    bool need_foc = tpp_notify_focus_changed(eng3, v3, &batch_foc);
+    bool need_foc = tpp_notify_focus_changed(eng3, &batch_foc);
     const tpp_event_scroll_stop_t *stop_foc = batch_find_scroll_stop(&batch_foc);
     TPP_REQUIRE(stop_foc != NULL);
     TPP_CHECK_EQ_U64(stop_foc->reason, TPP_SCROLL_STOP_CANCELLED);
@@ -693,8 +693,7 @@ static void test_disable_while_typing(void) {
     const uint64_t t0 = 1000000000ULL;
 
     /* Non-modifier keypress arms DWT for 300 ms. */
-    tpp_event_batch_t kbatch;
-    tpp_notify_keyboard(eng, t0, false, false, &kbatch);
+    tpp_notify_typing_activity(eng, t0);
 
     /* Touch arriving at +50 ms (inside 300 ms DWT window) emits zero motion and zero tap. */
     uint64_t t_brush = t0 + 50000000ULL;
@@ -733,7 +732,7 @@ static void test_disable_while_typing(void) {
         tpp_contact_t c = tpp_make_contact(2, st, 50.0 + k * 1.5, 40.0, 0.6);
         tpp_push_contacts(eng, ts, ts, &c, 1);
         if (k == 6) {
-            tpp_notify_keyboard(eng, ts, false, false, &kbatch);
+            tpp_notify_typing_activity(eng, ts);
         }
         while (v <= ts + vsync_dt) {
             tpp_event_batch_t batch = tick_vsync_at(eng, v);
@@ -833,9 +832,9 @@ static void test_unified_stop_reasons(void) {
     /* 3. Modifier press and focus change emit CANCELLED. */
     tpp_engine_t *eng2 = create_default_engine(true, NULL);
     TPP_REQUIRE(eng2 != NULL);
-    uint64_t v2 = start_momentum_flick(eng2, 3000000000ULL, false);
+    start_momentum_flick(eng2, 3000000000ULL, false);
     tpp_event_batch_t b2;
-    tpp_notify_keyboard(eng2, v2, true, true, &b2);
+    tpp_set_modifiers(eng2, TPP_MOD_CTRL, &b2);
     const tpp_event_scroll_stop_t *stop2 = batch_find_scroll_stop(&b2);
     TPP_REQUIRE(stop2 != NULL);
     TPP_CHECK_EQ_U64(stop2->reason, TPP_SCROLL_STOP_CANCELLED);
@@ -843,9 +842,9 @@ static void test_unified_stop_reasons(void) {
 
     tpp_engine_t *eng3 = create_default_engine(true, NULL);
     TPP_REQUIRE(eng3 != NULL);
-    uint64_t v3 = start_momentum_flick(eng3, 4000000000ULL, false);
+    start_momentum_flick(eng3, 4000000000ULL, false);
     tpp_event_batch_t b3;
-    tpp_notify_focus_changed(eng3, v3, &b3);
+    tpp_notify_focus_changed(eng3, &b3);
     const tpp_event_scroll_stop_t *stop3 = batch_find_scroll_stop(&b3);
     TPP_REQUIRE(stop3 != NULL);
     TPP_CHECK_EQ_U64(stop3->reason, TPP_SCROLL_STOP_CANCELLED);
@@ -1016,22 +1015,158 @@ static void test_config_disable_and_reset_cleanup(void) {
     tpp_engine_destroy(eng5);
 }
 
+static void test_modifier_bitmask_policy_and_typing_isolation(void) {
+    const uint64_t sensor_dt = 7080000ULL;
+    const uint64_t vsync_dt = 16682000ULL;
+
+    /* 1. TPP_MOD_SHIFT does not cancel active momentum. */
+    tpp_engine_t *eng_shift = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng_shift != NULL);
+    uint64_t v_shift = start_momentum_flick(eng_shift, 1000000000ULL, false);
+    tpp_event_batch_t b_shift;
+    bool need_shift = tpp_set_modifiers(eng_shift, TPP_MOD_SHIFT, &b_shift);
+    TPP_CHECK(need_shift && b_shift.need_vsync_tick);
+    TPP_CHECK(batch_find_scroll_stop(&b_shift) == NULL);
+
+    tpp_event_batch_t b_coast = tick_vsync_at(eng_shift, v_shift);
+    double sy_coast = 0.0;
+    batch_sum_scroll(&b_coast, NULL, &sy_coast);
+    TPP_CHECK(sy_coast > 0.0);
+    TPP_CHECK(b_coast.need_vsync_tick);
+    tpp_engine_destroy(eng_shift);
+
+    /* 2. CTRL, ALT, and SUPER each cancel active momentum with TPP_SCROLL_STOP_CANCELLED. */
+    const uint32_t cancel_mods[3] = { TPP_MOD_CTRL, TPP_MOD_ALT, TPP_MOD_SUPER };
+    for (int i = 0; i < 3; i++) {
+        tpp_engine_t *eng = create_default_engine(true, NULL);
+        TPP_REQUIRE(eng != NULL);
+        start_momentum_flick(eng, 2000000000ULL + (uint64_t)i * 1000000000ULL, false);
+        tpp_event_batch_t b_cancel;
+        bool need = tpp_set_modifiers(eng, cancel_mods[i], &b_cancel);
+        const tpp_event_scroll_stop_t *stop = batch_find_scroll_stop(&b_cancel);
+        TPP_REQUIRE(stop != NULL);
+        TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_CANCELLED);
+        TPP_CHECK(stop->vertical && !stop->horizontal);
+        TPP_CHECK(!need && !b_cancel.need_vsync_tick);
+        tpp_engine_destroy(eng);
+    }
+
+    /* 3. Releasing modifiers via TPP_MOD_NONE restores momentum and does not arm DWT. */
+    tpp_engine_t *eng_rel = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng_rel != NULL);
+    uint64_t v_rel = start_momentum_flick(eng_rel, 5000000000ULL, false);
+    tpp_event_batch_t b_hold;
+    tpp_set_modifiers(eng_rel, TPP_MOD_CTRL, &b_hold);
+    TPP_CHECK(batch_find_scroll_stop(&b_hold) != NULL);
+
+    tpp_event_batch_t b_clear;
+    bool need_clear = tpp_set_modifiers(eng_rel, TPP_MOD_NONE, &b_clear);
+    TPP_CHECK(!need_clear && !b_clear.need_vsync_tick);
+    TPP_CHECK_EQ_U64(b_clear.count, 0);
+
+    /* Pointer stroke immediately after modifier release is not suppressed by DWT. */
+    uint64_t t_ptr = v_rel + 40000000ULL;
+    uint64_t v_ptr = t_ptr + vsync_dt;
+    double moved_x = 0.0;
+    for (int k = 0; k < 12; k++) {
+        uint64_t ts = t_ptr + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(20, st, 50.0 + k * 1.5, 40.0, 0.6);
+        tpp_push_contacts(eng_rel, ts, ts, &c, 1);
+        while (v_ptr <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng_rel, v_ptr);
+            double px = 0.0;
+            batch_sum_pointer(&b, &px, NULL);
+            moved_x += fabs(px);
+            v_ptr += vsync_dt;
+        }
+    }
+    tpp_push_contacts(eng_rel, t_ptr + 12ULL * sensor_dt, t_ptr + 12ULL * sensor_dt, NULL, 0);
+    tick_vsync_at(eng_rel, v_ptr);
+    TPP_CHECK(moved_x > 20.0);
+
+    /* Subsequent flick launches momentum again after modifiers were cleared. */
+    start_momentum_flick(eng_rel, t_ptr + 200000000ULL, false);
+    TPP_CHECK(tpp_need_vsync_tick(eng_rel));
+    tpp_engine_destroy(eng_rel);
+
+    /* 4. tpp_notify_typing_activity() arms DWT without altering held modifier state. */
+    tpp_engine_t *eng_iso = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng_iso != NULL);
+    uint64_t t_base = 8000000000ULL;
+    tpp_event_batch_t b_m;
+    tpp_set_modifiers(eng_iso, TPP_MOD_CTRL, &b_m);
+    tpp_notify_typing_activity(eng_iso, t_base);
+
+    /* Inside DWT window (+50 ms): touch is suppressed. */
+    uint64_t t_dwt = t_base + 50000000ULL;
+    uint64_t v_dwt = t_dwt + vsync_dt;
+    double dwt_moved = 0.0;
+    for (int k = 0; k < 10; k++) {
+        uint64_t ts = t_dwt + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(30, st, 50.0 + k * 1.5, 40.0, 0.6);
+        tpp_push_contacts(eng_iso, ts, ts, &c, 1);
+        while (v_dwt <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng_iso, v_dwt);
+            double px = 0.0;
+            batch_sum_pointer(&b, &px, NULL);
+            dwt_moved += fabs(px);
+            v_dwt += vsync_dt;
+        }
+    }
+    tpp_push_contacts(eng_iso, t_dwt + 10ULL * sensor_dt, t_dwt + 10ULL * sensor_dt, NULL, 0);
+    tick_vsync_at(eng_iso, v_dwt);
+    TPP_CHECK(dwt_moved == 0.0);
+
+    /* After DWT window (+450 ms): TPP_MOD_CTRL is still held, so a fast flick does not coast. */
+    uint64_t t_flick = t_base + 450000000ULL;
+    uint64_t v_f = t_flick + 12000000ULL;
+    for (int k = 0; k < 15; k++) {
+        uint64_t ts = t_flick + (uint64_t)k * sensor_dt;
+        double y = 10.0 + 180.0 * ((double)(ts - t_flick) / 1e9);
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(40, st, 55.0, y, 0.6),
+            tpp_make_contact(41, st, 73.0, y, 0.6),
+        };
+        tpp_push_contacts(eng_iso, ts, ts, cs, 2);
+        while (v_f <= ts + vsync_dt) {
+            tick_vsync_at(eng_iso, v_f);
+            v_f += vsync_dt;
+        }
+    }
+    uint64_t t_lift = t_flick + 15ULL * sensor_dt;
+    tpp_push_contacts(eng_iso, t_lift, t_lift, NULL, 0);
+    bool saw_stop_on_lift = false;
+    for (int i = 0; i < 4; i++) {
+        tpp_event_batch_t b = tick_vsync_at(eng_iso, v_f);
+        if (batch_find_scroll_stop(&b) != NULL) {
+            saw_stop_on_lift = true;
+        }
+        v_f += vsync_dt;
+    }
+    TPP_CHECK(saw_stop_on_lift);
+    TPP_CHECK(!tpp_need_vsync_tick(eng_iso));
+    tpp_engine_destroy(eng_iso);
+}
+
 static void test_out_null_contract(void) {
     tpp_engine_t *eng = create_default_engine(true, NULL);
     TPP_REQUIRE(eng != NULL);
 
-    /* Launch momentum, then cancel with out == NULL via notify_keyboard -> state still mutates. */
-    uint64_t v = start_momentum_flick(eng, 1000000000ULL, false);
+    /* Launch momentum, then cancel with out == NULL via set_modifiers -> state still mutates. */
+    start_momentum_flick(eng, 1000000000ULL, false);
     TPP_CHECK(tpp_need_vsync_tick(eng));
-    bool need_after_mod = tpp_notify_keyboard(eng, v, true, true, NULL);
+    bool need_after_mod = tpp_set_modifiers(eng, TPP_MOD_CTRL, NULL);
     TPP_CHECK(!need_after_mod);
     TPP_CHECK(!tpp_need_vsync_tick(eng));
 
     /* Clear modifiers, launch momentum again, cancel with out == NULL via focus_changed. */
-    tpp_notify_keyboard(eng, v + 10000000ULL, true, false, NULL);
-    uint64_t v2 = start_momentum_flick(eng, 2000000000ULL, false);
+    tpp_set_modifiers(eng, TPP_MOD_NONE, NULL);
+    start_momentum_flick(eng, 2000000000ULL, false);
     TPP_CHECK(tpp_need_vsync_tick(eng));
-    bool need_after_foc = tpp_notify_focus_changed(eng, v2, NULL);
+    bool need_after_foc = tpp_notify_focus_changed(eng, NULL);
     TPP_CHECK(!need_after_foc);
     TPP_CHECK(!tpp_need_vsync_tick(eng));
 
@@ -1080,6 +1215,7 @@ int main(void) {
     TPP_RUN_TEST(test_unified_stop_reasons);
     TPP_RUN_TEST(test_single_tick_three_finger_gesture);
     TPP_RUN_TEST(test_config_disable_and_reset_cleanup);
+    TPP_RUN_TEST(test_modifier_bitmask_policy_and_typing_isolation);
     TPP_RUN_TEST(test_out_null_contract);
     return tpp_test_finish();
 }

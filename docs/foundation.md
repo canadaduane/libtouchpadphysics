@@ -186,6 +186,14 @@ typedef enum {
     TPP_SCROLL_STOP_CANCELLED = 2     // Modifier press, focus change, config disable, or engine reset
 } tpp_scroll_stop_reason_t;
 
+typedef enum {
+    TPP_MOD_NONE  = 0,
+    TPP_MOD_CTRL  = 1U << 0,
+    TPP_MOD_ALT   = 1U << 1,
+    TPP_MOD_SUPER = 1U << 2,
+    TPP_MOD_SHIFT = 1U << 3
+} tpp_modifier_t;
+
 typedef struct { double dx; double dy; } tpp_event_pointer_motion_t;
 typedef struct { uint32_t code; bool pressed; } tpp_event_button_t;
 typedef struct { double dx; double dy; uint32_t scroll_phase; uint32_t momentum_phase; } tpp_event_scroll_t;
@@ -252,16 +260,17 @@ bool tpp_push_button(tpp_engine_t *eng,
                      bool is_down,
                      tpp_event_batch_t *out);
 
-// Updates keyboard state; holding Ctrl, Alt, or Super cancels momentum and emits SCROLL_STOP(CANCELLED).
-bool tpp_notify_keyboard(tpp_engine_t *eng,
-                         uint64_t t_ns,
-                         bool is_modifier,
-                         bool modifiers_held,
-                         tpp_event_batch_t *out);
+// Records a non-modifier key press to arm disable-while-typing (DWT) for dwt_timeout_s. Emits no events.
+void tpp_notify_typing_activity(tpp_engine_t *eng, uint64_t t_ns);
+
+// Updates held keyboard modifiers (tpp_modifier_t bitmask); holding Ctrl, Alt, or Super cancels
+// momentum and emits SCROLL_STOP(CANCELLED). Shift does not cancel momentum.
+bool tpp_set_modifiers(tpp_engine_t *eng,
+                       uint32_t modifiers,
+                       tpp_event_batch_t *out);
 
 // Cancels active momentum when pointer focus changes or a surface unmaps; emits SCROLL_STOP(CANCELLED).
 bool tpp_notify_focus_changed(tpp_engine_t *eng,
-                              uint64_t t_ns,
                               tpp_event_batch_t *out);
 
 // Samples buffered contacts at target_present_ns and advances momentum by one display frame.
@@ -291,9 +300,10 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
 
 1. **Claim touchpads without replacing `libinput`.** When `libinput` (or `udev`) discovers a touchpad, mute that device inside `libinput` (`SendEventsMode::DISABLED`) **before** calling `logind`/`seatd` `open()` on `/dev/input/<sysname>`. `systemd-logind`'s `TakeDevice(major, minor)` allows only one active handle per session, so `libinput` must close its fd via `close_restricted()` before the compositor opens the same devnode; if opening or probing fails, re-enable `SendEventsMode::ENABLED` to fall back to `libinput`. Mice, keyboards, trackpoints, and tablets remain on `libinput`.
 2. **Feed raw `evdev` frames on the main input loop.** On `SYN_REPORT`, decode `ABS_MT_*` slots into `tpp_contact_t[]` and call `tpp_push_contacts()` (before `tpp_push_button()` when both arrive in the same `SYN_REPORT`). If `need_vsync_tick` turns `true`, schedule a frame tick on the output currently holding the pointer cursor. Physical `BTN_LEFT`/`BTN_RIGHT`/`BTN_MIDDLE` events dispatch immediately via `tpp_push_button()`.
-3. **Wire two context hooks (and avoid re-entrant lock dispatch).**
-   * Keyboard handler: call `tpp_notify_keyboard()` with modifier state (`Ctrl`/`Alt`/`Super`). If the returned `tpp_event_batch_t` is non-empty (emitting `TPP_EVENT_SCROLL_STOP` with `TPP_SCROLL_STOP_CANCELLED`), schedule dispatch so momentum never enters `Ctrl+scroll` zoom.
-   * Pointer/keyboard focus change or surface unmap: call `tpp_notify_focus_changed()` synchronously to cancel C engine momentum, then defer Wayland `axis_stop` dispatch to the next event-loop turn (for example an idle callback) so the hook never re-enters compositor pointer dispatch while seat or keyboard locks are held.
+3. **Wire keyboard and focus context hooks (and avoid re-entrant lock dispatch).**
+   * Non-modifier key press: call `tpp_notify_typing_activity(eng, t_ns)` to arm disable-while-typing (DWT); this emits no events and needs no deferred dispatch.
+   * Modifier state change: call `tpp_set_modifiers(eng, modifiers, out)` with the held `tpp_modifier_t` bitmask (`TPP_MOD_CTRL`, `TPP_MOD_ALT`, `TPP_MOD_SUPER`, `TPP_MOD_SHIFT`). Holding `Ctrl`, `Alt`, or `Super` cancels active momentum and emits `TPP_EVENT_SCROLL_STOP` (`TPP_SCROLL_STOP_CANCELLED`), while `Shift` leaves momentum intact for `Shift+scroll`. If `out` is non-empty, schedule dispatch so momentum never enters `Ctrl+scroll` zoom.
+   * Pointer/keyboard focus change or surface unmap: call `tpp_notify_focus_changed(eng, out)` synchronously to cancel C engine momentum, then defer Wayland `axis_stop` dispatch to the next event-loop turn (for example an idle callback) so the hook never re-enters compositor pointer dispatch while seat or keyboard locks are held.
 4. **Tick once per VBlank right before sending Wayland frame callbacks.** On the output containing the pointer, call `tpp_tick_vsync(target_present_ns, now_ns)` and dispatch `out` immediately before sending `wl_surface::frame` callbacks to clients. Clients receive one resampled `wl_pointer::frame` in the same socket flush as their frame callback, eliminating compositor boundary races across 60 Hz, 144 Hz, and VRR. Add a fallback timer at the output's refresh period in case DPMS or mirroring suppresses frame callbacks.
 
 ### Concrete walkthrough: `cosmic-comp` (Smithay)
