@@ -8,6 +8,7 @@
 #include "physics_model_internal.h"
 #include "resampler_internal.h"
 #include "tap_click_internal.h"
+#include "tpp_internal.h"
 
 #define TPP_ENGINE_MAX_STEP_BUTTONS  4
 #define TPP_ENGINE_MAX_VSYNC_SAMPLES 16
@@ -41,15 +42,11 @@ static bool momentum_allowed(const tpp_engine_t *engine) {
     return engine->cfg.momentum_enabled && !has_cancel_modifiers(engine->modifiers);
 }
 
-static double ns_diff_s(uint64_t later_ns, uint64_t earlier_ns) {
-    return (later_ns > earlier_ns) ? ((double)(later_ns - earlier_ns) / 1e9) : 0.0;
-}
-
 static bool is_dwt_window_active(const tpp_engine_t *engine, uint64_t t_ns) {
     if (!engine->cfg.disable_while_typing || !engine->has_last_key || engine->cfg.dwt_timeout_s <= 0.0) {
         return false;
     }
-    return (t_ns >= engine->last_key_ns) && (ns_diff_s(t_ns, engine->last_key_ns) < engine->cfg.dwt_timeout_s);
+    return (t_ns >= engine->last_key_ns) && (tpp_ns_diff_s(t_ns, engine->last_key_ns) < engine->cfg.dwt_timeout_s);
 }
 
 static bool has_active_interaction(const tpp_engine_t *engine) {

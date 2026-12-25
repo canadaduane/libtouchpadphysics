@@ -26,7 +26,7 @@ libtouchpadphysics/
     touchpadphysics.h             # Pure C11 core API (zero syscalls, zero I/O, -lm only)
     touchpadphysics-tuning.h      # Advanced per-FSM physics tuning structs and validation API
     touchpadphysics-evdev.h       # Pure C11 evdev ABS_MT_* slot decoder (zero syscalls, OS-independent)
-    touchpadphysics-evdev-linux.h # Header-only static inline Linux ioctl capability gather helper
+    touchpadphysics-evdev-linux.h # Header-only static inline Linux ioctl capability, sync, and monotonic-clock helpers
   src/
     physics_model.c               # FSMs 1-5 and continuous-time math
     resampler.c                   # VSync lookback contact resampler

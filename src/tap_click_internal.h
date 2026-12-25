@@ -4,8 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "physics_model_internal.h"
 #include "touchpadphysics.h"
+#include "tpp_internal.h"
 
 #ifdef __cplusplus
 extern "C" {

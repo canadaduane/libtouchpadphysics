@@ -3,10 +3,6 @@
 #include <math.h>
 #include <string.h>
 
-static double ns_diff_s(uint64_t later_ns, uint64_t earlier_ns) {
-    return (later_ns > earlier_ns) ? ((double)(later_ns - earlier_ns) / 1e9) : 0.0;
-}
-
 static bool tap_drag_enabled(const tpp_config_t *cfg) {
     return cfg->tap_to_click && cfg->tap_drag && cfg->tap_drag_timeout_s > 0.0;
 }
@@ -15,7 +11,7 @@ static bool tap_drag_expired(const tpp_tap_click_t *tap,
                              const tpp_config_t *cfg,
                              uint64_t t_ns) {
     return !tap_drag_enabled(cfg) ||
-           (ns_diff_s(t_ns, tap->pending_lift_ns) >= cfg->tap_drag_timeout_s);
+           (tpp_ns_diff_s(t_ns, tap->pending_lift_ns) >= cfg->tap_drag_timeout_s);
 }
 
 static int find_anchor(const tpp_tap_click_t *tap, int32_t id) {
@@ -154,7 +150,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
 
     case TPP_TAP_TOUCHING:
         if (n_non_palm == 0) {
-            if (ns_diff_s(t_ns, tap->start_ns) <= TPP_TAP_MAX_DURATION_S) {
+            if (tpp_ns_diff_s(t_ns, tap->start_ns) <= TPP_TAP_MAX_DURATION_S) {
                 if (tap->max_fingers == 1) {
                     if (tap_drag_enabled(cfg)) {
                         n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, true);
@@ -177,7 +173,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
             return n_out;
         }
 
-        if (disqualify || ns_diff_s(t_ns, tap->start_ns) > TPP_TAP_MAX_DURATION_S) {
+        if (disqualify || tpp_ns_diff_s(t_ns, tap->start_ns) > TPP_TAP_MAX_DURATION_S) {
             tap->state = TPP_TAP_DEAD;
             return 0;
         }
@@ -225,7 +221,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
     case TPP_TAP_DRAGGING:
         if (n_non_palm == 0) {
             bool quick_double_tap = !tap->drag_moved &&
-                                    ns_diff_s(t_ns, tap->drag_start_ns) <= TPP_TAP_MAX_DURATION_S;
+                                    tpp_ns_diff_s(t_ns, tap->drag_start_ns) <= TPP_TAP_MAX_DURATION_S;
             n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             if (quick_double_tap) {
                 n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, true);
@@ -243,7 +239,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         }
 
         if (!tap->drag_moved) {
-            if (ns_diff_s(t_ns, tap->drag_start_ns) > TPP_TAP_MAX_DURATION_S ||
+            if (tpp_ns_diff_s(t_ns, tap->drag_start_ns) > TPP_TAP_MAX_DURATION_S ||
                 contacts_exceeded_tap_move(tap, non_palm_contacts, n_non_palm, false)) {
                 tap->drag_moved = true;
             }

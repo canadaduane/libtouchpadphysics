@@ -208,13 +208,13 @@ def run_trace_replay_checks(lib, traces_dir: Path):
         ("125 Hz + +-2ms jitter", 1, 2_000_000),
         ("62.5 Hz sensor", 2, 0),
     ]:
-        pr = [
-            (
-                replay_at_rates(lib, evs, stride, 120.0, sensor_jitter_ns=jitter_ns)["ptr_x"] +
-                replay_at_rates(lib, evs, stride, 120.0, sensor_jitter_ns=jitter_ns)["ptr_y"]
-            ) / max(1.0, base_ptr[name]["ptr_x"] + base_ptr[name]["ptr_y"])
-            for name, evs in ptr_evs.items()
-        ]
+        pr = []
+        for name, evs in ptr_evs.items():
+            res = replay_at_rates(lib, evs, stride, 120.0, sensor_jitter_ns=jitter_ns)
+            pr.append(
+                (res["ptr_x"] + res["ptr_y"])
+                / max(1.0, base_ptr[name]["ptr_x"] + base_ptr[name]["ptr_y"])
+            )
         sr_a, sr_m = [], []
         for name, evs in scroll_evs.items():
             res = replay_at_rates(lib, evs, stride, 120.0, sensor_jitter_ns=jitter_ns)

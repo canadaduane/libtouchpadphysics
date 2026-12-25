@@ -78,7 +78,7 @@ The language tradeoff is asymmetric:
 
 | Core language | Experience for Rust compositors (`cosmic-comp`, `niri`) | Experience for C/C++ compositors (`mutter`, `kwin`, `wlroots`, `libinput`) |
 | --- | --- | --- |
-| **Strict C11 core + `cc`-bundled Rust crate** | `cargo add touchpadphysics` compiles the ~1,200-line C11 core with zero external system dependencies and exposes a safe, Smithay-free Rust API. | Zero Rust toolchain required. ~25 KB shared library linking only `libm`, builds in under 0.2 seconds, trivial Meson/CMake and distro packaging on every architecture. |
+| **Strict C11 core + `cc`-bundled Rust crate** | `cargo add touchpadphysics` compiles the C11 core with zero external system dependencies and exposes a safe, Smithay-free Rust API. | Zero Rust toolchain required. ~25 KB shared library linking only `libm`, builds in under 0.2 seconds, trivial Meson/CMake and distro packaging on every architecture. |
 | **Rust core + `cargo-c` C ABI** | Native Rust enums and zero FFI wrapper. | Adds `rustc`, `cargo`, `cargo-c`, and offline crate vendoring to C/C++ build graphs and distro specs, creating high adoption resistance in `wlroots`, `kwin`, and `libinput`. |
 
 Choosing strict `-std=c11 -Wall -Wextra` for the math and state-machine core maximizes adoption across every compositor while still giving Rust compositors an idiomatic, zero-system-dependency crate.
@@ -91,4 +91,4 @@ Linux compositors already manage `evdev` file descriptors through `logind` or `s
 
 Instead:
 * `src/evdev_decoder.c` (`<touchpadphysics-evdev.h>`) is a pure, OS-independent state machine fed individual `(type, code, value, ev_time_ns)` tuples. It never includes `<sys/ioctl.h>`, keeping `libtouchpadphysics.so` auditable as zero-syscall (`nm -u`).
-* `include/touchpadphysics-evdev-linux.h` provides an optional, header-only `static inline` `ioctl` helper (`tpp_evdev_caps_from_fd`) so compositors holding a `libseat` fd do not need `libevdev` just to query `ABS_MT_*` axis ranges and resolutions.
+* `include/touchpadphysics-evdev-linux.h` provides optional, header-only `static inline` `ioctl` helpers (`tpp_evdev_caps_from_fd`, `tpp_evdev_sync_from_fd`, and `tpp_evdev_set_monotonic_clock`) so compositors holding a `libseat` fd do not need `libevdev` to query `ABS_MT_*` capabilities, synchronize slot state, or configure `CLOCK_MONOTONIC` timestamps.

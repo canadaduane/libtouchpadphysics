@@ -7,18 +7,11 @@
 
 #include "touchpadphysics.h"
 #include "touchpadphysics-tuning.h"
+#include "tpp_internal.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-static inline bool tpp_contact_is_touching(int32_t state) {
-    return state == TPP_CONTACT_MAKE_TOUCH || state == TPP_CONTACT_TOUCHING;
-}
-
-static inline bool tpp_contact_is_hovering(int32_t state) {
-    return state == TPP_CONTACT_START_IN_RANGE || state == TPP_CONTACT_HOVER;
-}
 
 typedef struct {
     double width_mm;
@@ -39,14 +32,6 @@ typedef enum {
     TPP_ROLE_ACTIVE,
     TPP_ROLE_SCROLL_LOCKED_OUT
 } tpp_contact_role_t;
-
-/* State machine 2: Top-level interaction mode. */
-typedef enum {
-    TPP_MODE_IDLE = 0,
-    TPP_MODE_POINTER,
-    TPP_MODE_SCROLL,
-    TPP_MODE_GESTURE
-} tpp_mode_t;
 
 /* State machine 3: Single-finger pointer state. */
 typedef enum {

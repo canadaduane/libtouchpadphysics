@@ -25,10 +25,6 @@ static double clamp_d(double v, double lo, double hi) {
     return v;
 }
 
-static double ns_diff_s(uint64_t later_ns, uint64_t earlier_ns) {
-    return (later_ns > earlier_ns) ? (double)(later_ns - earlier_ns) / 1e9 : 0.0;
-}
-
 static double smoothstep(double edge0, double edge1, double x) {
     if (edge1 <= edge0) return (x >= edge1) ? 1.0 : 0.0;
     double t = clamp_d((x - edge0) / (edge1 - edge0), 0.0, 1.0);
@@ -454,6 +450,10 @@ static tpp_contact_role_t prev_role_for(const tpp_contact_tracker_t *tracker, in
     return (idx >= 0) ? tracker->slots[idx].role : TPP_ROLE_ABSENT;
 }
 
+static bool contact_is_hovering(int32_t state) {
+    return state == TPP_CONTACT_START_IN_RANGE || state == TPP_CONTACT_HOVER;
+}
+
 static bool contact_coords_valid(const tpp_contact_t *contact) {
     return isfinite(contact->x_mm) && isfinite(contact->y_mm);
 }
@@ -560,7 +560,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
 
         bool first_touch = (prev_role == TPP_ROLE_ABSENT || prev_role == TPP_ROLE_PRE_TOUCH);
         if (first_touch) {
-            double since_birth_s = ns_diff_s(hw_t_ns, slot.birth_hw_ns);
+            double since_birth_s = tpp_ns_diff_s(hw_t_ns, slot.birth_hw_ns);
             slot.entry_vy_mm_s = (since_birth_s >= TPP_MODEL_MIN_ENTRY_VY_DT_S)
                 ? ((contact.y_mm - slot.birth_y_mm) / since_birth_s)
                 : 0.0;
@@ -592,7 +592,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
 
     for (int i = 0; i < n_contacts && next.count < TPP_MAX_CONTACTS; i++) {
         const tpp_contact_t *contact = &contacts[i];
-        if (!tpp_contact_is_hovering(contact->state) || !contact_coords_valid(contact)) continue;
+        if (!contact_is_hovering(contact->state) || !contact_coords_valid(contact)) continue;
 
         int prev_i = find_slot(tracker, contact->id);
         tpp_contact_role_t prev_role = (prev_i >= 0) ? tracker->slots[prev_i].role : TPP_ROLE_ABSENT;
@@ -635,7 +635,7 @@ static bool has_second_finger_landing(const tpp_pad_geometry_t *geom,
                                       int n_contacts) {
     for (int i = 0; i < n_contacts; i++) {
         if (contacts[i].id == primary->id) continue;
-        if (!tpp_contact_is_hovering(contacts[i].state)) continue;
+        if (!contact_is_hovering(contacts[i].state)) continue;
         if (!contact_coords_valid(&contacts[i])) continue;
         if (prev_role_for(tracker, contacts[i].id) == TPP_ROLE_PALM_LOCKED) continue;
         double size = sanitize_size(contacts[i].size);
@@ -694,7 +694,7 @@ static void pointer_try_unlock(tpp_pointer_fsm_t *ptr,
                                tpp_vec2_t pos,
                                double holdoff_s,
                                double radius_mm) {
-    double since_down_s = ns_diff_s(hw_t_ns, ptr->touchdown_hw_ns);
+    double since_down_s = tpp_ns_diff_s(hw_t_ns, ptr->touchdown_hw_ns);
     double dist = hypot(pos.x - ptr->anchor_mm.x, pos.y - ptr->anchor_mm.y);
     if (since_down_s >= holdoff_s && dist >= radius_mm) {
         ptr->state = TPP_PTR_TRACKING;
@@ -727,7 +727,7 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
             ptr->anchor_mm = pos;
         }
     } else {
-        double dt_s = ns_diff_s(hw_t_ns, ptr->prev_hw_ns);
+        double dt_s = tpp_ns_diff_s(hw_t_ns, ptr->prev_hw_ns);
         if (dt_s < TPP_MODEL_MIN_DT_S) {
             /* Keep prev_hw_ns and prev_pos_mm so sub-millisecond bursts accumulate to >= 1 ms. */
             return;
@@ -773,7 +773,7 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
                 if (step.x != 0.0 || step.y != 0.0) {
                     double gain = eval_curve(&ptr_params->curve, ptr->speed_ema_mm_s);
                     if (ptr->button_down && ptr_params->click_ramp_s > 0.0) {
-                        double ramp_t = ns_diff_s(t_ns, ptr->click_down_ns);
+                        double ramp_t = tpp_ns_diff_s(t_ns, ptr->click_down_ns);
                         if (ramp_t < ptr_params->click_ramp_s) {
                             gain *= smoothstep(0.0, ptr_params->click_ramp_s, ramp_t);
                         }
@@ -829,10 +829,10 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_pa
     if (scroll->state == TPP_SCROLL_ACTIVE) {
         release.released = true;
         /* Zero launch speed after a stationary pause (> 80 ms) on change-only sensors. */
-        if (ns_diff_s(hw_t_ns, scroll->prev_hw_ns) <= TPP_MODEL_STATIONARY_PAUSE_S) {
+        if (tpp_ns_diff_s(hw_t_ns, scroll->prev_hw_ns) <= TPP_MODEL_STATIONARY_PAUSE_S) {
             release.raw_vel_mm_s = scroll->launch_vel_stage2;
             if (mom_params->launch_slow_ema_s > 1e-6) {
-                double gesture_dur_s = ns_diff_s(scroll->prev_hw_ns, scroll->touchdown_hw_ns);
+                double gesture_dur_s = tpp_ns_diff_s(scroll->prev_hw_ns, scroll->touchdown_hw_ns);
                 double slow_blend = smoothstep(mom_params->launch_slow_t_lo_s,
                                                mom_params->launch_slow_t_hi_s,
                                                gesture_dur_s);
@@ -860,7 +860,7 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_pa
             if (break_c0 && break_c1 &&
                 (break_c0->state == TPP_CONTACT_BREAK_TOUCH ||
                  break_c1->state == TPP_CONTACT_BREAK_TOUCH)) {
-                double dt_s = ns_diff_s(hw_t_ns, scroll->prev_hw_ns);
+                double dt_s = tpp_ns_diff_s(hw_t_ns, scroll->prev_hw_ns);
                 if (dt_s >= TPP_MODEL_MIN_DT_S && dt_s <= TPP_MODEL_MAX_DT_S) {
                     tpp_vec2_t centroid = {
                         0.5 * (break_c0->x_mm + break_c1->x_mm),
@@ -960,7 +960,7 @@ static void scroll_try_unlock(const tpp_scroll_params_t *scroll_params,
                               const tpp_vec2_t *cancel_dir,
                               tpp_model_output_t *out) {
     double dist = hypot(centroid.x - scroll->anchor_mm.x, centroid.y - scroll->anchor_mm.y);
-    if (ns_diff_s(hw_t_ns, scroll->touchdown_hw_ns) >= scroll->hold_s &&
+    if (tpp_ns_diff_s(hw_t_ns, scroll->touchdown_hw_ns) >= scroll->hold_s &&
         dist >= scroll_params->touchdown_mm) {
         scroll_fsm_unlock(scroll_params, natural_sign, scroll, centroid, cancel_dir, out);
     } else {
@@ -1007,7 +1007,7 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
         out->scroll_phase = (scroll->state == TPP_SCROLL_ACTIVE)
             ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
     } else {
-        double dt_s = ns_diff_s(hw_t_ns, scroll->prev_hw_ns);
+        double dt_s = tpp_ns_diff_s(hw_t_ns, scroll->prev_hw_ns);
         if (dt_s < TPP_MODEL_MIN_DT_S) {
             out->scroll_phase = (scroll->state == TPP_SCROLL_ACTIVE)
                 ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
@@ -1166,7 +1166,7 @@ static bool momentum_cancel_active(const tpp_momentum_params_t *mom_params,
                                    uint64_t t_ns) {
     return mom->has_cancel_dir &&
            mom_params->reversal_window_s > 0.0 &&
-           ns_diff_s(t_ns, mom->cancel_ns) <= mom_params->reversal_window_s;
+           tpp_ns_diff_s(t_ns, mom->cancel_ns) <= mom_params->reversal_window_s;
 }
 
 static void momentum_fsm_launch(const tpp_momentum_params_t *mom_params,
@@ -1354,8 +1354,8 @@ void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_outp
         return;
     }
 
-    double prev_elapsed_s = ns_diff_s(mom->last_step_ns, mom->start_ns);
-    double dt_total_s = ns_diff_s(now_ns, mom->last_step_ns);
+    double prev_elapsed_s = tpp_ns_diff_s(mom->last_step_ns, mom->start_ns);
+    double dt_total_s = tpp_ns_diff_s(now_ns, mom->last_step_ns);
     if (dt_total_s > TPP_MODEL_MAX_DT_S) dt_total_s = TPP_MODEL_MAX_DT_S;
     mom->last_step_ns = now_ns;
 

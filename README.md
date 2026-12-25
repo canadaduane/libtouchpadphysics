@@ -47,20 +47,30 @@ cargo test --manifest-path bindings/rust/Cargo.toml --workspace
 #include <touchpadphysics-evdev.h>
 #include <touchpadphysics-evdev-linux.h>
 
-/* 1. Probe touchpad capabilities from a compositor-opened evdev fd. */
+/* 1. Configure monotonic timestamps and probe capabilities on a compositor-opened evdev fd. */
+if (tpp_evdev_set_monotonic_clock(fd) < 0) {
+    return;
+}
+
 tpp_evdev_caps_t caps;
 tpp_device_info_t dev;
 if (tpp_evdev_caps_from_fd(fd, &caps, &dev) < 0) {
     return;
 }
-tpp_evdev_set_monotonic_clock(fd);
 
 tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, &dev);
+if (!dec) {
+    return;
+}
 tpp_evdev_sync_from_fd(fd, &caps, dec);
 
 tpp_config_t cfg;
 tpp_config_default(&cfg);
 tpp_engine_t *eng = tpp_engine_create(&dev, &cfg);
+if (!eng) {
+    tpp_evdev_decoder_destroy(dec);
+    return;
+}
 
 /* 2. On each input_event from the evdev fd: */
 tpp_evdev_frame_t frame;
@@ -106,10 +116,15 @@ touchpadphysics = { path = "../libtouchpadphysics/bindings/rust/touchpadphysics"
 ```
 
 ```rust
-use touchpadphysics::{Config, Engine, EvdevDecoder, evdev_caps_from_fd};
+use touchpadphysics::{
+    Config, Engine, EvdevDecoder, evdev_caps_from_fd, evdev_set_monotonic_clock,
+    evdev_sync_from_fd,
+};
 
+evdev_set_monotonic_clock(fd)?;
 let (caps, dev) = evdev_caps_from_fd(fd)?;
 let mut decoder = EvdevDecoder::new(caps, Some(dev)).expect("valid evdev caps");
+let _ = evdev_sync_from_fd(fd, &caps, &mut decoder);
 let mut engine = Engine::new(dev, Some(Config::default())).expect("valid device info");
 ```
 

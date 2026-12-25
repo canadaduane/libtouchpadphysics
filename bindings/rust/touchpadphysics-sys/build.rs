@@ -28,6 +28,7 @@ fn main() {
         src_dir.join("physics_model_internal.h"),
         src_dir.join("resampler_internal.h"),
         src_dir.join("tap_click_internal.h"),
+        src_dir.join("tpp_internal.h"),
     ];
 
     for p in c_sources.iter().chain(headers.iter()) {
