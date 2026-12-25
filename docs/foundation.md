@@ -225,7 +225,7 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
 
 ## 5. Origin and empirical basis
 
-The physics model and default parameters in `libtouchpadphysics` originate from `touchpad-quest` (part of [linuxtouchpad.org](https://linuxtouchpad.org)), a clean-room black-box study of an Apple Silicon Force Touch trackpad. No proprietary source code or binaries were inspected or used.
+The physics model and default parameters in `libtouchpadphysics` originate from `touchpad-quest` (part of [linuxtouchpad.org](https://linuxtouchpad.org)), a clean-room black-box study of an Apple Silicon MacBook trackpad. No proprietary source code or binaries were inspected or used.
 
 Across 52 synchronized telemetry sessions pairing raw physical millimeter finger coordinates and hardware timestamps against native macOS pointer and scroll output, the resulting model achieved:
 * **Pointer fidelity:** `3.30 pt` RMSE and `+0.12%` / `+0.17%` aggregate scale across 441 single-finger strokes spanning slow micro-positioning, ballistic sweeps, click-and-drag, and fingertip landing flatten/shift ([fingertip landing bloom](glossary.md#touchpad-ergonomics-and-state-machines)).
