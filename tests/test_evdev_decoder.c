@@ -230,6 +230,170 @@ static void test_syn_dropped_and_sync_slot(void) {
     tpp_evdev_decoder_destroy(dec);
 }
 
+static void test_out_of_range_slot_does_not_corrupt_previous_slot(void) {
+    tpp_evdev_caps_t caps = sample_caps();
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+    TPP_REQUIRE(dec != NULL);
+
+    tpp_evdev_frame_t f;
+    uint64_t t = 4000000000ULL;
+
+    /* Land contact 11 in slot 0 at (20 mm, 50 mm). */
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 11, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 200, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 300, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_EQ_I64(f.contacts[0].id, 11);
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_MAKE_TOUCH);
+    TPP_CHECK_NEAR(f.contacts[0].x_mm, 20.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].y_mm, 50.0, 1e-6);
+
+    /* Out-of-range ABS_MT_SLOT (>= num_slots) must not write into slot 0. */
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, caps.num_slots, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, -1, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 999, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 700, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_EQ_I64(f.contacts[0].id, 11);
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_TOUCHING);
+    TPP_CHECK_NEAR(f.contacts[0].x_mm, 20.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].y_mm, 50.0, 1e-6);
+
+    /* Negative slot via tpp_evdev_decoder_set_current_slot() must also ignore updates. */
+    t += 7000000ULL;
+    tpp_evdev_decoder_set_current_slot(dec, 0);
+    tpp_evdev_decoder_set_current_slot(dec, -1);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 99, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 1100, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 100, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_EQ_I64(f.contacts[0].id, 11);
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_TOUCHING);
+    TPP_CHECK_NEAR(f.contacts[0].x_mm, 20.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].y_mm, 50.0, 1e-6);
+
+    tpp_evdev_decoder_destroy(dec);
+}
+
+static void test_null_frame_out_advances_slot_phase(void) {
+    tpp_evdev_caps_t caps = sample_caps();
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+    TPP_REQUIRE(dec != NULL);
+
+    tpp_evdev_frame_t f;
+    uint64_t t = 5000000000ULL;
+
+    /* Feed SYN_DROPPED, a landing contact, and a button, then commit with frame_out == NULL. */
+    TPP_CHECK(!tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_DROPPED, 0, t, NULL));
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, NULL);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 55, t, NULL);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 500, t, NULL);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 400, t, NULL);
+    tpp_evdev_decoder_feed(dec, TPP_EV_KEY, TPP_BTN_LEFT, 1, t, NULL);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, NULL));
+
+    /* Next SYN_REPORT with &f sees advanced TOUCHING state and cleared button/syn_dropped. */
+    t += 7000000ULL;
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK(!f.syn_dropped);
+    TPP_CHECK_EQ_I64(f.n_buttons, 0);
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_EQ_I64(f.contacts[0].id, 55);
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_TOUCHING);
+    TPP_CHECK_NEAR(f.contacts[0].x_mm, 50.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].y_mm, 40.0, 1e-6);
+
+    tpp_evdev_decoder_destroy(dec);
+}
+
+static void test_hover_bounce_and_type_b_attribute_persistence(void) {
+    tpp_evdev_caps_t caps = sample_caps();
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+    TPP_REQUIRE(dec != NULL);
+
+    tpp_evdev_frame_t f;
+    uint64_t t = 6000000000ULL;
+
+    /* MAKE_TOUCH -> TOUCHING -> START_IN_RANGE -> HOVER -> MAKE_TOUCH -> TOUCHING. */
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 10, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 400, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 400, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MAJOR, 80, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_MAKE_TOUCH);
+    TPP_CHECK_NEAR(f.contacts[0].size, 0.8, 1e-6);
+
+    t += 7000000ULL;
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_TOUCHING);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_DISTANCE, 4, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_START_IN_RANGE);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_DISTANCE, 2, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_HOVER);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_DISTANCE, 0, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_MAKE_TOUCH);
+
+    t += 7000000ULL;
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_TOUCHING);
+
+    /* Palm flag persists across TRACKING_ID transitions until explicitly changed to finger. */
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TOOL_TYPE, TPP_MT_TOOL_PALM, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK(f.contacts[0].size >= 9.9);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, -1, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 0);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 20, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_EQ_I64(f.contacts[0].id, 20);
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_MAKE_TOUCH);
+    TPP_CHECK(f.contacts[0].size >= 9.9);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TOOL_TYPE, TPP_MT_TOOL_FINGER, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_NEAR(f.contacts[0].size, 0.8, 1e-6);
+
+    /* sync_slot() with tracking_id < 0 still updates cached attributes for subsequent landings. */
+    tpp_evdev_decoder_sync_slot(dec, 0, -1, 300, 200, 60, 0, TPP_MT_TOOL_FINGER);
+    tpp_evdev_decoder_set_current_slot(dec, 0);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 30, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK_EQ_I64(f.contacts[0].id, 30);
+    TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_MAKE_TOUCH);
+    TPP_CHECK_NEAR(f.contacts[0].x_mm, 30.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].y_mm, 60.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].size, 0.6, 1e-6);
+
+    tpp_evdev_decoder_destroy(dec);
+}
+
 static void test_linux_helper_invalid_fd(void) {
 #ifdef __linux__
     tpp_evdev_caps_t caps;
@@ -243,6 +407,9 @@ int main(void) {
     TPP_RUN_TEST(test_slot_switching_and_y_flip);
     TPP_RUN_TEST(test_hover_and_palm_and_buttons);
     TPP_RUN_TEST(test_syn_dropped_and_sync_slot);
+    TPP_RUN_TEST(test_out_of_range_slot_does_not_corrupt_previous_slot);
+    TPP_RUN_TEST(test_null_frame_out_advances_slot_phase);
+    TPP_RUN_TEST(test_hover_bounce_and_type_b_attribute_persistence);
     TPP_RUN_TEST(test_linux_helper_invalid_fd);
     return tpp_test_finish();
 }

@@ -3,10 +3,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define TPP_EVDEV_PALM_SENTINEL_SIZE 10.0
+
+typedef enum {
+    TPP_SLOT_INACTIVE = 0,
+    TPP_SLOT_NEW,      /* TRACKING_ID >= 0 received; first SYN_REPORT not yet emitted */
+    TPP_SLOT_HOVERING, /* emitted START_IN_RANGE; further hover frames emit HOVER */
+    TPP_SLOT_TOUCHING  /* emitted MAKE_TOUCH; further touch frames emit TOUCHING */
+} tpp_slot_phase_t;
+
 typedef struct {
-    bool active;
-    bool seen_touch;
-    bool seen_hover;
+    tpp_slot_phase_t phase;
     int32_t tracking_id;
     int32_t raw_x;
     int32_t raw_y;
@@ -38,6 +45,38 @@ static double compute_dim_mm(int32_t min_v, int32_t max_v, int32_t res, double f
     return fallback_mm;
 }
 
+static void select_slot(tpp_evdev_decoder_t *dec, int32_t slot) {
+    dec->cur_slot = (slot >= 0 && slot < dec->num_slots) ? slot : -1;
+}
+
+static tpp_evdev_slot_state_t *current_slot(tpp_evdev_decoder_t *dec) {
+    if (dec->cur_slot < 0 || dec->cur_slot >= dec->num_slots) return NULL;
+    return &dec->slots[dec->cur_slot];
+}
+
+static tpp_contact_state_t step_slot_phase(tpp_slot_phase_t *phase, bool hovering) {
+    switch (*phase) {
+        case TPP_SLOT_INACTIVE:
+            return TPP_CONTACT_NOT_TOUCHING;
+        case TPP_SLOT_NEW:
+            *phase = hovering ? TPP_SLOT_HOVERING : TPP_SLOT_TOUCHING;
+            return hovering ? TPP_CONTACT_START_IN_RANGE : TPP_CONTACT_MAKE_TOUCH;
+        case TPP_SLOT_HOVERING:
+            if (hovering) {
+                return TPP_CONTACT_HOVER;
+            }
+            *phase = TPP_SLOT_TOUCHING;
+            return TPP_CONTACT_MAKE_TOUCH;
+        case TPP_SLOT_TOUCHING:
+            if (hovering) {
+                *phase = TPP_SLOT_HOVERING;
+                return TPP_CONTACT_START_IN_RANGE;
+            }
+            return TPP_CONTACT_TOUCHING;
+    }
+    return TPP_CONTACT_NOT_TOUCHING;
+}
+
 void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info_t *dev_out) {
     if (!caps || !dev_out) return;
     memset(dev_out, 0, sizeof(*dev_out));
@@ -56,9 +95,12 @@ tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps) {
     tpp_evdev_decoder_t *dec = (tpp_evdev_decoder_t *)calloc(1, sizeof(*dec));
     if (!dec) return NULL;
 
+    tpp_device_info_t dev_info;
+    tpp_evdev_caps_to_device_info(caps, &dev_info);
+
     dec->caps = *caps;
-    dec->width_mm = compute_dim_mm(caps->x_min, caps->x_max, caps->x_res, 100.0);
-    dec->height_mm = compute_dim_mm(caps->y_min, caps->y_max, caps->y_res, 70.0);
+    dec->width_mm = dev_info.width_mm;
+    dec->height_mm = dev_info.height_mm;
 
     int32_t slots = caps->num_slots;
     if (slots <= 0) slots = 5;
@@ -89,6 +131,7 @@ void tpp_evdev_decoder_reset(tpp_evdev_decoder_t *dec) {
     dec->pending_buttons_count = 0;
     memset(dec->slots, 0, sizeof(dec->slots));
     for (int i = 0; i < TPP_EVDEV_MAX_SLOTS; i++) {
+        dec->slots[i].phase = TPP_SLOT_INACTIVE;
         dec->slots[i].tracking_id = -1;
         dec->slots[i].tool_type = TPP_MT_TOOL_FINGER;
     }
@@ -96,9 +139,7 @@ void tpp_evdev_decoder_reset(tpp_evdev_decoder_t *dec) {
 
 void tpp_evdev_decoder_set_current_slot(tpp_evdev_decoder_t *dec, int32_t slot) {
     if (!dec) return;
-    if (slot >= 0 && slot < dec->num_slots) {
-        dec->cur_slot = slot;
-    }
+    select_slot(dec, slot);
 }
 
 void tpp_evdev_decoder_sync_slot(tpp_evdev_decoder_t *dec,
@@ -113,44 +154,52 @@ void tpp_evdev_decoder_sync_slot(tpp_evdev_decoder_t *dec,
     if (slot < 0 || slot >= dec->num_slots) return;
 
     tpp_evdev_slot_state_t *st = &dec->slots[slot];
-    bool was_active = st->active && (st->tracking_id == tracking_id);
+    bool same_active = (st->phase != TPP_SLOT_INACTIVE) && (st->tracking_id == tracking_id);
 
-    st->tracking_id = tracking_id;
-    st->active = (tracking_id >= 0);
-    if (!st->active) {
-        st->seen_touch = false;
-        st->seen_hover = false;
-        st->distance = 0;
-        st->tool_type = TPP_MT_TOOL_FINGER;
-        return;
-    }
-
-    if (!was_active) {
-        st->seen_touch = false;
-        st->seen_hover = false;
-    }
     st->raw_x = raw_x;
     st->raw_y = raw_y;
     st->touch_major = dec->caps.has_touch_major ? major : 0;
     st->distance = dec->caps.has_distance ? distance : 0;
     st->tool_type = dec->caps.has_tool_type ? tool_type : TPP_MT_TOOL_FINGER;
+
+    if (tracking_id < 0) {
+        st->tracking_id = -1;
+        st->phase = TPP_SLOT_INACTIVE;
+        return;
+    }
+
+    st->tracking_id = tracking_id;
+    if (!same_active) {
+        st->phase = TPP_SLOT_NEW;
+    }
 }
 
-static void emit_frame(tpp_evdev_decoder_t *dec, uint64_t ev_time_ns, tpp_evdev_frame_t *out) {
-    memset(out, 0, sizeof(*out));
-    out->ev_time_ns = ev_time_ns;
-    out->hw_t_ns = ev_time_ns;
-    out->syn_dropped = dec->saw_syn_dropped;
+static void commit_syn_report(tpp_evdev_decoder_t *dec,
+                              uint64_t ev_time_ns,
+                              tpp_evdev_frame_t *out) {
+    double x_span = 1.0;
+    double y_span = 1.0;
+    if (out) {
+        memset(out, 0, sizeof(*out));
+        out->ev_time_ns = ev_time_ns;
+        out->hw_t_ns = ev_time_ns;
+        out->syn_dropped = dec->saw_syn_dropped;
 
-    double x_span = (double)((int64_t)dec->caps.x_max - (int64_t)dec->caps.x_min);
-    double y_span = (double)((int64_t)dec->caps.y_max - (int64_t)dec->caps.y_min);
-    if (x_span <= 0.0) x_span = 1.0;
-    if (y_span <= 0.0) y_span = 1.0;
+        x_span = (double)((int64_t)dec->caps.x_max - (int64_t)dec->caps.x_min);
+        y_span = (double)((int64_t)dec->caps.y_max - (int64_t)dec->caps.y_min);
+        if (x_span <= 0.0) x_span = 1.0;
+        if (y_span <= 0.0) y_span = 1.0;
+    }
 
     int32_t n_out = 0;
-    for (int32_t s = 0; s < dec->num_slots && n_out < TPP_MAX_CONTACTS; s++) {
+    for (int32_t s = 0; s < dec->num_slots; s++) {
         tpp_evdev_slot_state_t *st = &dec->slots[s];
-        if (!st->active) continue;
+        if (st->phase == TPP_SLOT_INACTIVE) continue;
+
+        bool hovering = (dec->caps.has_distance && st->distance > 0);
+        tpp_contact_state_t contact_state = step_slot_phase(&st->phase, hovering);
+
+        if (!out || n_out >= TPP_MAX_CONTACTS) continue;
 
         double dx = (double)((int64_t)st->raw_x - (int64_t)dec->caps.x_min);
         double dy = (double)((int64_t)st->raw_y - (int64_t)dec->caps.y_min);
@@ -163,36 +212,28 @@ static void emit_frame(tpp_evdev_decoder_t *dec, uint64_t ev_time_ns, tpp_evdev_
             ? (dec->height_mm - (dy / (double)dec->caps.y_res))
             : ((1.0 - (dy / y_span)) * dec->height_mm);
 
-        int32_t contact_state;
-        bool hovering = (dec->caps.has_distance && st->distance > 0);
-        if (hovering) {
-            contact_state = st->seen_hover ? TPP_CONTACT_HOVER : TPP_CONTACT_START_IN_RANGE;
-            st->seen_hover = true;
-        } else {
-            contact_state = st->seen_touch ? TPP_CONTACT_TOUCHING : TPP_CONTACT_MAKE_TOUCH;
-            st->seen_touch = true;
-        }
-
         double norm_size = 0.0;
         if (dec->caps.has_tool_type && st->tool_type == TPP_MT_TOOL_PALM) {
             /* Exceed palm_max_size (1.85) so contact tracker locks out firmware-flagged palms. */
-            norm_size = 10.0;
+            norm_size = TPP_EVDEV_PALM_SENTINEL_SIZE;
         } else if (dec->caps.has_touch_major && dec->typical_major > 0.0 && st->touch_major > 0) {
             norm_size = (double)st->touch_major / dec->typical_major;
         }
 
         tpp_contact_t *c = &out->contacts[n_out++];
         c->id = st->tracking_id;
-        c->state = contact_state;
+        c->state = (int32_t)contact_state;
         c->x_mm = x_mm;
         c->y_mm = y_mm;
         c->size = norm_size;
     }
-    out->n_contacts = n_out;
 
-    out->n_buttons = dec->pending_buttons_count;
-    for (int32_t i = 0; i < dec->pending_buttons_count; i++) {
-        out->buttons[i] = dec->pending_buttons[i];
+    if (out) {
+        out->n_contacts = n_out;
+        out->n_buttons = dec->pending_buttons_count;
+        for (int32_t i = 0; i < dec->pending_buttons_count; i++) {
+            out->buttons[i] = dec->pending_buttons[i];
+        }
     }
 
     dec->saw_syn_dropped = false;
@@ -214,12 +255,7 @@ bool tpp_evdev_decoder_feed(tpp_evdev_decoder_t *dec,
             return false;
         }
         if (code == TPP_SYN_REPORT) {
-            if (frame_out) {
-                emit_frame(dec, ev_time_ns, frame_out);
-            } else {
-                dec->saw_syn_dropped = false;
-                dec->pending_buttons_count = 0;
-            }
+            commit_syn_report(dec, ev_time_ns, frame_out);
             return true;
         }
         return false;
@@ -227,33 +263,21 @@ bool tpp_evdev_decoder_feed(tpp_evdev_decoder_t *dec,
 
     if (type == TPP_EV_ABS) {
         if (code == TPP_ABS_MT_SLOT) {
-            if (value >= 0 && value < dec->num_slots) {
-                dec->cur_slot = value;
-            }
+            select_slot(dec, value);
             return false;
         }
-        if (dec->cur_slot < 0 || dec->cur_slot >= dec->num_slots) {
-            return false;
-        }
+        tpp_evdev_slot_state_t *st = current_slot(dec);
+        if (!st) return false;
 
-        tpp_evdev_slot_state_t *st = &dec->slots[dec->cur_slot];
         switch (code) {
             case TPP_ABS_MT_TRACKING_ID:
                 if (value < 0) {
-                    st->active = false;
+                    st->phase = TPP_SLOT_INACTIVE;
                     st->tracking_id = -1;
-                    st->seen_touch = false;
-                    st->seen_hover = false;
-                    st->distance = 0;
-                    st->tool_type = TPP_MT_TOOL_FINGER;
                 } else {
-                    if (!st->active || st->tracking_id != value) {
-                        st->seen_touch = false;
-                        st->seen_hover = false;
-                        st->distance = 0;
-                        st->tool_type = TPP_MT_TOOL_FINGER;
+                    if (st->phase == TPP_SLOT_INACTIVE || st->tracking_id != value) {
+                        st->phase = TPP_SLOT_NEW;
                     }
-                    st->active = true;
                     st->tracking_id = value;
                 }
                 break;

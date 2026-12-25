@@ -93,11 +93,15 @@ TPP_API void tpp_evdev_decoder_sync_slot(tpp_evdev_decoder_t *dec,
                                          int32_t distance,
                                          int32_t tool_type);
 
-/* Update the currently selected MT slot (for example after reading EVIOCGABS(ABS_MT_SLOT)). */
+/* Update the currently selected MT slot (for example after reading EVIOCGABS(ABS_MT_SLOT)).
+ * Out-of-range slot indices place the decoder in an untracked-slot state that ignores
+ * ABS_MT_* updates until a valid slot is selected.
+ */
 TPP_API void tpp_evdev_decoder_set_current_slot(tpp_evdev_decoder_t *dec, int32_t slot);
 
 /* Feed one Linux input_event tuple (type, code, value, ev_time_ns).
- * Returns true on SYN_REPORT when a complete frame has been written to frame_out.
+ * Returns true on SYN_REPORT. Accepts frame_out == NULL; internal slot state still
+ * advances and SYN_DROPPED and pending buttons are cleared on SYN_REPORT.
  */
 TPP_API bool tpp_evdev_decoder_feed(tpp_evdev_decoder_t *dec,
                                     uint16_t type,
