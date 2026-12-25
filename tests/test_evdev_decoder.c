@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -79,11 +80,11 @@ static tpp_evdev_caps_t sample_caps(void) {
 }
 
 static void test_invalid_caps_and_device_info(void) {
-    TPP_CHECK(tpp_evdev_decoder_create(NULL) == NULL);
+    TPP_CHECK(tpp_evdev_decoder_create(NULL, NULL) == NULL);
 
     tpp_evdev_caps_t bad = sample_caps();
     bad.x_max = bad.x_min;
-    TPP_CHECK(tpp_evdev_decoder_create(&bad) == NULL);
+    TPP_CHECK(tpp_evdev_decoder_create(&bad, NULL) == NULL);
 
     tpp_evdev_caps_t caps = sample_caps();
     tpp_device_info_t info;
@@ -94,9 +95,92 @@ static void test_invalid_caps_and_device_info(void) {
     TPP_CHECK(info.is_buttonpad);
 }
 
+static void test_device_info_override_and_validation(void) {
+    tpp_evdev_caps_t caps = sample_caps();
+    tpp_device_info_t bad_dev = { .width_mm = 0.0, .height_mm = 75.0, .lookback_ns = 0, .is_buttonpad = true };
+    TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
+
+    bad_dev.width_mm = -10.0;
+    TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
+
+    bad_dev.width_mm = 115.0;
+    bad_dev.height_mm = 0.0;
+    TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
+
+    bad_dev.height_mm = NAN;
+    TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
+
+    bad_dev.height_mm = INFINITY;
+    TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
+
+    bad_dev.width_mm = NAN;
+    bad_dev.height_mm = 75.0;
+    TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
+
+    /* Override non-zero kernel resolution (120 x 80 mm) with 115 x 75 mm. */
+    tpp_device_info_t override_dev = {
+        .width_mm = 115.0,
+        .height_mm = 75.0,
+        .lookback_ns = 0,
+        .is_buttonpad = true,
+    };
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, &override_dev);
+    TPP_REQUIRE(dec != NULL);
+
+    tpp_evdev_frame_t f;
+    uint64_t t = 1500000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 1, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, caps.x_max, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, caps.y_min, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 1, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 2, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, caps.x_min, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, caps.y_max, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+
+    TPP_CHECK_EQ_I64(f.n_contacts, 2);
+    TPP_CHECK_NEAR(f.contacts[0].x_mm, 115.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].y_mm, 75.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[1].x_mm, 0.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[1].y_mm, 0.0, 1e-6);
+    tpp_evdev_decoder_destroy(dec);
+
+    /* Override zero kernel resolution (would otherwise fall back to 100 x 70 mm) with 115 x 75 mm. */
+    tpp_evdev_caps_t zero_res_caps = caps;
+    zero_res_caps.x_res = 0;
+    zero_res_caps.y_res = 0;
+
+    tpp_evdev_decoder_t *dec_zero = tpp_evdev_decoder_create(&zero_res_caps, &override_dev);
+    TPP_REQUIRE(dec_zero != NULL);
+
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 3, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, zero_res_caps.x_max, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, zero_res_caps.y_min, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_SLOT, 1, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 4, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, zero_res_caps.x_min, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, zero_res_caps.y_max, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_SLOT, 2, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 5, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 600, t, &f);
+    tpp_evdev_decoder_feed(dec_zero, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 400, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec_zero, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+
+    TPP_CHECK_EQ_I64(f.n_contacts, 3);
+    TPP_CHECK_NEAR(f.contacts[0].x_mm, 115.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].y_mm, 75.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[1].x_mm, 0.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[1].y_mm, 0.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[2].x_mm, 57.5, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[2].y_mm, 37.5, 1e-6);
+    tpp_evdev_decoder_destroy(dec_zero);
+}
+
 static void test_slot_switching_and_y_flip(void) {
     tpp_evdev_caps_t caps = sample_caps();
-    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, NULL);
     TPP_REQUIRE(dec != NULL);
 
     tpp_evdev_frame_t f;
@@ -151,7 +235,7 @@ static void test_slot_switching_and_y_flip(void) {
 
 static void test_hover_and_palm_and_buttons(void) {
     tpp_evdev_caps_t caps = sample_caps();
-    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, NULL);
     TPP_REQUIRE(dec != NULL);
 
     tpp_evdev_frame_t f;
@@ -197,7 +281,7 @@ static void test_hover_and_palm_and_buttons(void) {
 
 static void test_syn_dropped_and_sync_slot(void) {
     tpp_evdev_caps_t caps = sample_caps();
-    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, NULL);
     TPP_REQUIRE(dec != NULL);
 
     tpp_evdev_frame_t f;
@@ -232,7 +316,7 @@ static void test_syn_dropped_and_sync_slot(void) {
 
 static void test_out_of_range_slot_does_not_corrupt_previous_slot(void) {
     tpp_evdev_caps_t caps = sample_caps();
-    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, NULL);
     TPP_REQUIRE(dec != NULL);
 
     tpp_evdev_frame_t f;
@@ -282,7 +366,7 @@ static void test_out_of_range_slot_does_not_corrupt_previous_slot(void) {
 
 static void test_null_frame_out_advances_slot_phase(void) {
     tpp_evdev_caps_t caps = sample_caps();
-    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, NULL);
     TPP_REQUIRE(dec != NULL);
 
     tpp_evdev_frame_t f;
@@ -313,7 +397,7 @@ static void test_null_frame_out_advances_slot_phase(void) {
 
 static void test_hover_bounce_and_type_b_attribute_persistence(void) {
     tpp_evdev_caps_t caps = sample_caps();
-    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, NULL);
     TPP_REQUIRE(dec != NULL);
 
     tpp_evdev_frame_t f;
@@ -404,6 +488,7 @@ static void test_linux_helper_invalid_fd(void) {
 
 int main(void) {
     TPP_RUN_TEST(test_invalid_caps_and_device_info);
+    TPP_RUN_TEST(test_device_info_override_and_validation);
     TPP_RUN_TEST(test_slot_switching_and_y_flip);
     TPP_RUN_TEST(test_hover_and_palm_and_buttons);
     TPP_RUN_TEST(test_syn_dropped_and_sync_slot);

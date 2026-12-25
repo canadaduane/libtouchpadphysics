@@ -55,7 +55,7 @@ if (tpp_evdev_caps_from_fd(fd, &caps, &dev) < 0) {
 }
 tpp_evdev_set_monotonic_clock(fd);
 
-tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps);
+tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, &dev);
 tpp_evdev_sync_from_fd(fd, &caps, dec);
 
 tpp_config_t cfg;
@@ -109,7 +109,7 @@ touchpadphysics = { path = "../libtouchpadphysics/bindings/rust/touchpadphysics"
 use touchpadphysics::{Config, Engine, EvdevDecoder, evdev_caps_from_fd};
 
 let (caps, dev) = evdev_caps_from_fd(fd)?;
-let mut decoder = EvdevDecoder::new(caps).expect("valid evdev caps");
+let mut decoder = EvdevDecoder::new(caps, Some(dev)).expect("valid evdev caps");
 let mut engine = Engine::new(dev, Some(Config::default())).expect("valid device info");
 ```
 

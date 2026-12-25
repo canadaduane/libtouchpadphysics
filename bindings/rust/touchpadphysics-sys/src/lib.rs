@@ -285,7 +285,10 @@ extern "C" {
         caps: *const tpp_evdev_caps_t,
         dev_out: *mut tpp_device_info_t,
     );
-    pub fn tpp_evdev_decoder_create(caps: *const tpp_evdev_caps_t) -> *mut tpp_evdev_decoder_t;
+    pub fn tpp_evdev_decoder_create(
+        caps: *const tpp_evdev_caps_t,
+        dev: *const tpp_device_info_t,
+    ) -> *mut tpp_evdev_decoder_t;
     pub fn tpp_evdev_decoder_destroy(dec: *mut tpp_evdev_decoder_t);
     pub fn tpp_evdev_decoder_reset(dec: *mut tpp_evdev_decoder_t);
     pub fn tpp_evdev_decoder_set_current_slot(dec: *mut tpp_evdev_decoder_t, slot: i32);

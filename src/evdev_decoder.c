@@ -1,5 +1,6 @@
 #include "touchpadphysics-evdev.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,6 +27,8 @@ struct tpp_evdev_decoder {
     tpp_evdev_caps_t caps;
     double width_mm;
     double height_mm;
+    double x_scale;
+    double y_scale;
     double typical_major;
     int32_t num_slots;
 
@@ -86,21 +89,32 @@ void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info
     dev_out->is_buttonpad = caps->is_buttonpad;
 }
 
-tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps) {
+tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps,
+                                              const tpp_device_info_t *dev) {
     if (!caps) return NULL;
     if (caps->x_max <= caps->x_min || caps->y_max <= caps->y_min) {
         return NULL;
     }
 
+    tpp_device_info_t dev_info;
+    if (dev) {
+        if (!isfinite(dev->width_mm) || !isfinite(dev->height_mm) ||
+            dev->width_mm <= 0.0 || dev->height_mm <= 0.0) {
+            return NULL;
+        }
+        dev_info = *dev;
+    } else {
+        tpp_evdev_caps_to_device_info(caps, &dev_info);
+    }
+
     tpp_evdev_decoder_t *dec = (tpp_evdev_decoder_t *)calloc(1, sizeof(*dec));
     if (!dec) return NULL;
-
-    tpp_device_info_t dev_info;
-    tpp_evdev_caps_to_device_info(caps, &dev_info);
 
     dec->caps = *caps;
     dec->width_mm = dev_info.width_mm;
     dec->height_mm = dev_info.height_mm;
+    dec->x_scale = dec->width_mm / (double)((int64_t)caps->x_max - (int64_t)caps->x_min);
+    dec->y_scale = dec->height_mm / (double)((int64_t)caps->y_max - (int64_t)caps->y_min);
 
     int32_t slots = caps->num_slots;
     if (slots <= 0) slots = 5;
@@ -177,18 +191,11 @@ void tpp_evdev_decoder_sync_slot(tpp_evdev_decoder_t *dec,
 static void commit_syn_report(tpp_evdev_decoder_t *dec,
                               uint64_t ev_time_ns,
                               tpp_evdev_frame_t *out) {
-    double x_span = 1.0;
-    double y_span = 1.0;
     if (out) {
         memset(out, 0, sizeof(*out));
         out->ev_time_ns = ev_time_ns;
         out->hw_t_ns = ev_time_ns;
         out->syn_dropped = dec->saw_syn_dropped;
-
-        x_span = (double)((int64_t)dec->caps.x_max - (int64_t)dec->caps.x_min);
-        y_span = (double)((int64_t)dec->caps.y_max - (int64_t)dec->caps.y_min);
-        if (x_span <= 0.0) x_span = 1.0;
-        if (y_span <= 0.0) y_span = 1.0;
     }
 
     int32_t n_out = 0;
@@ -205,12 +212,8 @@ static void commit_syn_report(tpp_evdev_decoder_t *dec,
         double dy = (double)((int64_t)st->raw_y - (int64_t)dec->caps.y_min);
 
         /* Flip Y so (0, 0) is bottom-left and +y points toward the keyboard. */
-        double x_mm = (dec->caps.x_res > 0)
-            ? (dx / (double)dec->caps.x_res)
-            : ((dx / x_span) * dec->width_mm);
-        double y_mm = (dec->caps.y_res > 0)
-            ? (dec->height_mm - (dy / (double)dec->caps.y_res))
-            : ((1.0 - (dy / y_span)) * dec->height_mm);
+        double x_mm = dx * dec->x_scale;
+        double y_mm = dec->height_mm - (dy * dec->y_scale);
 
         double norm_size = 0.0;
         if (dec->caps.has_tool_type && st->tool_type == TPP_MT_TOOL_PALM) {

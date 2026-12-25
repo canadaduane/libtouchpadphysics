@@ -598,9 +598,13 @@ pub struct EvdevDecoder {
 unsafe impl Send for EvdevDecoder {}
 
 impl EvdevDecoder {
-    pub fn new(caps: EvdevCaps) -> Option<Self> {
-        let raw: sys::tpp_evdev_caps_t = caps.into();
-        let ptr = unsafe { sys::tpp_evdev_decoder_create(&raw) };
+    pub fn new(caps: EvdevCaps, dev: Option<DeviceInfo>) -> Option<Self> {
+        let raw_caps: sys::tpp_evdev_caps_t = caps.into();
+        let raw_dev = dev.map(sys::tpp_device_info_t::from);
+        let dev_ptr = raw_dev
+            .as_ref()
+            .map_or(core::ptr::null(), |d| d as *const sys::tpp_device_info_t);
+        let ptr = unsafe { sys::tpp_evdev_decoder_create(&raw_caps, dev_ptr) };
         NonNull::new(ptr).map(|ptr| Self { ptr })
     }
 
@@ -828,7 +832,7 @@ mod tests {
         assert!((dev.width_mm - 120.0).abs() < 1e-6);
         assert!((dev.height_mm - 80.0).abs() < 1e-6);
 
-        let mut dec = EvdevDecoder::new(caps).expect("valid decoder");
+        let mut dec = EvdevDecoder::new(caps, None).expect("valid decoder");
         let t = 1_000_000_000u64;
         assert!(dec.feed(EV_ABS, ABS_MT_SLOT, 0, t).is_none());
         assert!(dec.feed(EV_ABS, ABS_MT_TRACKING_ID, 11, t).is_none());
@@ -849,6 +853,43 @@ mod tests {
                 pressed: true,
             }]
         );
+
+        let override_dev = DeviceInfo {
+            width_mm: 115.0,
+            height_mm: 75.0,
+            lookback_ns: 0,
+            is_buttonpad: true,
+        };
+        let mut override_dec =
+            EvdevDecoder::new(caps, Some(override_dev)).expect("valid override decoder");
+        assert!(override_dec.feed(EV_ABS, ABS_MT_SLOT, 0, t).is_none());
+        assert!(override_dec.feed(EV_ABS, ABS_MT_TRACKING_ID, 12, t).is_none());
+        assert!(override_dec.feed(EV_ABS, ABS_MT_POSITION_X, 1200, t).is_none());
+        assert!(override_dec.feed(EV_ABS, ABS_MT_POSITION_Y, 0, t).is_none());
+        let override_frame = override_dec
+            .feed(EV_SYN, SYN_REPORT, 0, t)
+            .expect("override frame");
+        assert_eq!(override_frame.contacts.len(), 1);
+        assert!((override_frame.contacts[0].x_mm() - 115.0).abs() < 1e-6);
+        assert!((override_frame.contacts[0].y_mm() - 75.0).abs() < 1e-6);
+
+        let bad_zero = DeviceInfo {
+            width_mm: 0.0,
+            ..override_dev
+        };
+        assert!(EvdevDecoder::new(caps, Some(bad_zero)).is_none());
+
+        let bad_nan = DeviceInfo {
+            height_mm: f64::NAN,
+            ..override_dev
+        };
+        assert!(EvdevDecoder::new(caps, Some(bad_nan)).is_none());
+
+        let bad_inf = DeviceInfo {
+            height_mm: f64::INFINITY,
+            ..override_dev
+        };
+        assert!(EvdevDecoder::new(caps, Some(bad_inf)).is_none());
     }
 
     #[test]

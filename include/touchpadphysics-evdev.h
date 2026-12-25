@@ -73,9 +73,13 @@ typedef struct {
 TPP_API void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info_t *dev_out);
 
 /* Create a pure, zero-syscall evdev Type B multitouch decoder.
- * Returns NULL if caps is NULL or X/Y ranges are invalid (x_max <= x_min or y_max <= y_min).
+ * Pass the same tpp_device_info_t used for tpp_engine_create() so decoder coordinates match
+ * engine geometry even when dimensions are overridden (for example from libinput_device_get_size()).
+ * Passing dev == NULL derives width_mm and height_mm via tpp_evdev_caps_to_device_info().
+ * Returns NULL if caps is NULL, X/Y ranges are invalid, or dev has non-positive/non-finite dimensions.
  */
-TPP_API tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps);
+TPP_API tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps,
+                                                      const tpp_device_info_t *dev);
 TPP_API void tpp_evdev_decoder_destroy(tpp_evdev_decoder_t *dec);
 
 /* Clear all slot state and pending button events. */
