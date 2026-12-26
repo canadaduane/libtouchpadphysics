@@ -46,16 +46,31 @@ typedef struct {
     bool is_buttonpad;           /* true on single-switch clickpads; enables 1/2/3-finger clickfinger */
 } tpp_device_info_t;
 
+typedef enum {
+    TPP_DRAG_LOCK_NONE = 0,
+    TPP_DRAG_LOCK_TIMEOUT = 1,
+    TPP_DRAG_LOCK_STICKY = 2
+} tpp_drag_lock_t;
+
+typedef enum {
+    TPP_TAP_MAP_LRM = 0,             /* 1-finger left, 2-finger right, 3-finger middle */
+    TPP_TAP_MAP_LMR = 1              /* 1-finger left, 2-finger middle, 3-finger right */
+} tpp_tap_button_map_t;
+
 typedef struct {
-    double pointer_scale;        /* default 1.0; must be finite and > 0.0 */
-    double scroll_scale;         /* default 1.0; must be finite and > 0.0 */
-    double dwt_timeout_s;        /* quiet window after non-modifier key press (default 0.300; finite >= 0.0, 0.0 disables) */
-    double tap_drag_timeout_s;   /* max gap between tap lift and re-touch to hold BTN_LEFT (default 0.200; finite >= 0.0, 0.0 disables) */
-    bool natural_scroll;         /* default true; false negates both scroll axes */
-    bool tap_to_click;           /* default true; maps 1/2/3-finger taps to left/right/middle */
-    bool tap_drag;               /* default true; requires tap_to_click == true; holds BTN_LEFT when re-touching after a 1-finger tap */
-    bool momentum_enabled;       /* default true */
-    bool disable_while_typing;   /* default true */
+    double pointer_scale;            /* default 1.0; must be finite and > 0.0 */
+    double scroll_scale;             /* default 1.0; must be finite and > 0.0 */
+    double dwt_timeout_s;            /* quiet window after non-modifier key press (default 0.300; finite >= 0.0, 0.0 disables) */
+    double tap_drag_timeout_s;       /* max gap between tap lift and re-touch to hold BTN_LEFT (default 0.180; finite >= 0.0, 0.0 disables) */
+    double tap_drag_lock_timeout_s;  /* max lift gap to resume drag in TIMEOUT drag-lock (default 0.500; finite >= 0.0, 0.0 disables) */
+    uint32_t tap_drag_lock;          /* tpp_drag_lock_t (default TPP_DRAG_LOCK_NONE) */
+    uint32_t tap_button_map;         /* tpp_tap_button_map_t (default TPP_TAP_MAP_LRM) */
+    bool natural_scroll;             /* default true; false negates both scroll axes */
+    bool tap_to_click;               /* default true; maps 1/2/3-finger taps per tap_button_map */
+    bool tap_drag;                   /* default true; requires tap_to_click == true; holds BTN_LEFT on tap-and-retouch */
+    bool momentum_enabled;           /* default true */
+    bool disable_while_typing;       /* default true */
+    uint8_t reserved[3];             /* always 0 */
 } tpp_config_t;
 
 typedef enum {
@@ -177,6 +192,7 @@ typedef struct {
 } tpp_event_batch_t;
 
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(tpp_config_t) == 56, "tpp_config_t size mismatch");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, x_mm) == 8, "tpp_contact_t.x_mm offset mismatch");
@@ -202,7 +218,9 @@ _Static_assert(sizeof(tpp_event_batch_t) == 520, "tpp_event_batch_t size mismatc
 /* Populate default high-level configuration. */
 TPP_API void tpp_config_default(tpp_config_t *cfg);
 
-/* Return true if cfg is non-NULL and all scales (> 0) and timeouts (>= 0) are finite. */
+/* Return true if cfg is non-NULL, all scales (> 0) and timeouts (>= 0) are finite,
+ * and enum fields hold valid tpp_drag_lock_t / tpp_tap_button_map_t values.
+ */
 TPP_API bool tpp_config_validate(const tpp_config_t *cfg);
 
 /* Create an engine instance.

@@ -52,6 +52,44 @@ impl From<sys::tpp_device_info_t> for DeviceInfo {
     }
 }
 
+/// Drag-lock mode controlling whether `BTN_LEFT` stays held after lifting mid-drag.
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum DragLock {
+    #[default]
+    None = sys::TPP_DRAG_LOCK_NONE,
+    Timeout = sys::TPP_DRAG_LOCK_TIMEOUT,
+    Sticky = sys::TPP_DRAG_LOCK_STICKY,
+}
+
+impl DragLock {
+    fn from_raw(v: u32) -> Self {
+        match v {
+            sys::TPP_DRAG_LOCK_TIMEOUT => Self::Timeout,
+            sys::TPP_DRAG_LOCK_STICKY => Self::Sticky,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Multi-finger tap button assignment (`1/2/3`-finger mapping).
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum TapButtonMap {
+    #[default]
+    LeftRightMiddle = sys::TPP_TAP_MAP_LRM,
+    LeftMiddleRight = sys::TPP_TAP_MAP_LMR,
+}
+
+impl TapButtonMap {
+    fn from_raw(v: u32) -> Self {
+        match v {
+            sys::TPP_TAP_MAP_LMR => Self::LeftMiddleRight,
+            _ => Self::LeftRightMiddle,
+        }
+    }
+}
+
 /// Runtime touchpad behavior configuration.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Config {
@@ -59,6 +97,9 @@ pub struct Config {
     pub scroll_scale: f64,
     pub dwt_timeout_s: f64,
     pub tap_drag_timeout_s: f64,
+    pub tap_drag_lock_timeout_s: f64,
+    pub tap_drag_lock: DragLock,
+    pub tap_button_map: TapButtonMap,
     pub natural_scroll: bool,
     pub tap_to_click: bool,
     pub tap_drag: bool,
@@ -68,7 +109,8 @@ pub struct Config {
 
 impl Config {
     /// Returns `true` if `pointer_scale` and `scroll_scale` are finite and greater than zero,
-    /// and `dwt_timeout_s` and `tap_drag_timeout_s` are finite and non-negative.
+    /// and `dwt_timeout_s`, `tap_drag_timeout_s`, and `tap_drag_lock_timeout_s` are finite and
+    /// non-negative.
     pub fn is_valid(&self) -> bool {
         let raw: sys::tpp_config_t = (*self).into();
         unsafe { sys::tpp_config_validate(&raw) }
@@ -92,11 +134,15 @@ impl From<Config> for sys::tpp_config_t {
             scroll_scale: c.scroll_scale,
             dwt_timeout_s: c.dwt_timeout_s,
             tap_drag_timeout_s: c.tap_drag_timeout_s,
+            tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
+            tap_drag_lock: c.tap_drag_lock as u32,
+            tap_button_map: c.tap_button_map as u32,
             natural_scroll: c.natural_scroll,
             tap_to_click: c.tap_to_click,
             tap_drag: c.tap_drag,
             momentum_enabled: c.momentum_enabled,
             disable_while_typing: c.disable_while_typing,
+            reserved: [0; 3],
         }
     }
 }
@@ -108,6 +154,9 @@ impl From<sys::tpp_config_t> for Config {
             scroll_scale: c.scroll_scale,
             dwt_timeout_s: c.dwt_timeout_s,
             tap_drag_timeout_s: c.tap_drag_timeout_s,
+            tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
+            tap_drag_lock: DragLock::from_raw(c.tap_drag_lock),
+            tap_button_map: TapButtonMap::from_raw(c.tap_button_map),
             natural_scroll: c.natural_scroll,
             tap_to_click: c.tap_to_click,
             tap_drag: c.tap_drag,
@@ -675,6 +724,13 @@ mod tests {
         assert!(!bad_timeout.is_valid());
         assert!(Engine::new(sample_device(), Some(bad_timeout)).is_none());
 
+        let bad_lock_timeout = Config {
+            tap_drag_lock_timeout_s: -0.1,
+            ..default_cfg
+        };
+        assert!(!bad_lock_timeout.is_valid());
+        assert!(Engine::new(sample_device(), Some(bad_lock_timeout)).is_none());
+
         let invalid_batch = eng.set_config(bad_scale);
         assert!(invalid_batch.is_empty());
         assert!(!invalid_batch.need_vsync_tick);
@@ -682,8 +738,13 @@ mod tests {
         let valid_cfg = Config {
             pointer_scale: 1.5,
             natural_scroll: false,
+            tap_drag_lock: DragLock::Timeout,
+            tap_button_map: TapButtonMap::LeftMiddleRight,
             ..default_cfg
         };
+        assert!(valid_cfg.is_valid());
+        let roundtrip_cfg: Config = sys::tpp_config_t::from(valid_cfg).into();
+        assert_eq!(roundtrip_cfg, valid_cfg);
         let valid_batch = eng.set_config(valid_cfg);
         assert!(valid_batch.is_empty());
         assert!(!valid_batch.need_vsync_tick);
@@ -709,6 +770,29 @@ mod tests {
         }
         assert_eq!(ContactState::from_raw(-1), ContactState::NotTouching);
         assert_eq!(ContactState::from_raw(99), ContactState::NotTouching);
+
+        assert_eq!(DragLock::default(), DragLock::None);
+        assert_eq!(DragLock::from_raw(DragLock::None as u32), DragLock::None);
+        assert_eq!(
+            DragLock::from_raw(DragLock::Timeout as u32),
+            DragLock::Timeout
+        );
+        assert_eq!(
+            DragLock::from_raw(DragLock::Sticky as u32),
+            DragLock::Sticky
+        );
+        assert_eq!(DragLock::from_raw(99), DragLock::None);
+
+        assert_eq!(TapButtonMap::default(), TapButtonMap::LeftRightMiddle);
+        assert_eq!(
+            TapButtonMap::from_raw(TapButtonMap::LeftRightMiddle as u32),
+            TapButtonMap::LeftRightMiddle
+        );
+        assert_eq!(
+            TapButtonMap::from_raw(TapButtonMap::LeftMiddleRight as u32),
+            TapButtonMap::LeftMiddleRight
+        );
+        assert_eq!(TapButtonMap::from_raw(99), TapButtonMap::LeftRightMiddle);
 
         assert_eq!(Phase::from_raw(Phase::None as u32), Phase::None);
         assert_eq!(Phase::from_raw(Phase::Began as u32), Phase::Began);

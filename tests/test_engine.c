@@ -115,7 +115,10 @@ static void test_create_validation_and_defaults(void) {
     TPP_CHECK_NEAR(cfg.pointer_scale, 1.0, 1e-9);
     TPP_CHECK_NEAR(cfg.scroll_scale, 1.0, 1e-9);
     TPP_CHECK_NEAR(cfg.dwt_timeout_s, 0.300, 1e-9);
-    TPP_CHECK_NEAR(cfg.tap_drag_timeout_s, 0.200, 1e-9);
+    TPP_CHECK_NEAR(cfg.tap_drag_timeout_s, 0.180, 1e-9);
+    TPP_CHECK_NEAR(cfg.tap_drag_lock_timeout_s, 0.500, 1e-9);
+    TPP_CHECK_EQ_U64(cfg.tap_drag_lock, TPP_DRAG_LOCK_NONE);
+    TPP_CHECK_EQ_U64(cfg.tap_button_map, TPP_TAP_MAP_LRM);
     TPP_CHECK(cfg.natural_scroll && cfg.tap_to_click && cfg.tap_drag);
     TPP_CHECK(cfg.momentum_enabled && cfg.disable_while_typing);
 
@@ -578,7 +581,7 @@ static void test_tap_to_click_and_tap_drag(void) {
     const uint64_t sensor_dt = 7080000ULL;
     const uint64_t vsync_dt = 16682000ULL;
 
-    /* 1. With tap_drag=false: 1L, 2R, 3M emit ordered press + release pairs. */
+    /* 1. With tap_drag=false: LRM maps 1L/2R/3M and LMR maps 1L/2M/3R. */
     tpp_config_t cfg;
     tpp_config_default(&cfg);
     cfg.tap_drag = false;
@@ -588,9 +591,14 @@ static void test_tap_to_click_and_tap_drag(void) {
     check_n_finger_tap(eng, 1000000000ULL, 1, TPP_BTN_LEFT);
     check_n_finger_tap(eng, 2000000000ULL, 2, TPP_BTN_RIGHT);
     check_n_finger_tap(eng, 3000000000ULL, 3, TPP_BTN_MIDDLE);
+
+    cfg.tap_button_map = TPP_TAP_MAP_LMR;
+    tpp_engine_set_config(eng, &cfg, NULL);
+    check_n_finger_tap(eng, 4000000000ULL, 2, TPP_BTN_MIDDLE);
+    check_n_finger_tap(eng, 5000000000ULL, 3, TPP_BTN_RIGHT);
     tpp_engine_destroy(eng);
 
-    /* 2. With tap_drag=true: single 1-finger tap presses on lift and releases on timeout. */
+    /* 2. With tap_drag=true: single 1-finger tap defers [PRESS, RELEASE] until timeout (no eager hold). */
     tpp_engine_t *eng2 = create_default_engine(true, NULL);
     TPP_REQUIRE(eng2 != NULL);
     uint64_t t0 = 1000000000ULL;
@@ -602,31 +610,39 @@ static void test_tap_to_click_and_tap_drag(void) {
     }
     tpp_push_contacts(eng2, t0 + 3ULL * sensor_dt, t0 + 3ULL * sensor_dt, NULL, 0);
 
-    tpp_event_button_t ev_btns[4];
-    int n_ev = 0;
+    bool saw_early_button = false;
+    bool saw_deferred_click = false;
     bool disarmed = false;
     for (int f = 1; f < 25; f++) {
-        tpp_event_batch_t batch = tick_vsync_at(eng2, t0 + (uint64_t)f * vsync_dt);
-        for (uint32_t i = 0; i < batch.count; i++) {
-            if (batch.events[i].type == TPP_EVENT_BUTTON && n_ev < 4) {
-                ev_btns[n_ev++] = batch.events[i].data.button;
-            }
+        uint64_t vt = t0 + (uint64_t)f * vsync_dt;
+        tpp_event_batch_t batch = tick_vsync_at(eng2, vt);
+        int n_btns = batch_count_type(&batch, TPP_EVENT_BUTTON);
+        if (f <= 4 && n_btns > 0) {
+            saw_early_button = true;
         }
-        if (n_ev >= 2 && !batch.need_vsync_tick) {
+        if (n_btns == 2) {
+            tpp_event_button_t b2[2];
+            int bi = 0;
+            for (uint32_t i = 0; i < batch.count && bi < 2; i++) {
+                if (batch.events[i].type == TPP_EVENT_BUTTON) {
+                    b2[bi++] = batch.events[i].data.button;
+                }
+            }
+            TPP_CHECK_EQ_U64(b2[0].code, TPP_BTN_LEFT);
+            TPP_CHECK(b2[0].pressed);
+            TPP_CHECK_EQ_U64(b2[1].code, TPP_BTN_LEFT);
+            TPP_CHECK(!b2[1].pressed);
+            saw_deferred_click = true;
+        }
+        if (saw_deferred_click && !batch.need_vsync_tick) {
             disarmed = true;
             break;
         }
     }
-    TPP_CHECK_EQ_I64(n_ev, 2);
-    if (n_ev == 2) {
-        TPP_CHECK_EQ_U64(ev_btns[0].code, TPP_BTN_LEFT);
-        TPP_CHECK(ev_btns[0].pressed);
-        TPP_CHECK_EQ_U64(ev_btns[1].code, TPP_BTN_LEFT);
-        TPP_CHECK(!ev_btns[1].pressed);
-    }
-    TPP_CHECK(disarmed);
+    TPP_CHECK(!saw_early_button);
+    TPP_CHECK(saw_deferred_click && disarmed);
 
-    /* 3. Double-tap-and-hold: holds BTN_LEFT during drag and releases on lift. */
+    /* 3. Double-tap-and-hold: presses BTN_LEFT on second touchdown, drags, and releases on lift. */
     uint64_t t1 = 5000000000ULL;
     for (int k = 0; k < 3; k++) {
         tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
@@ -637,21 +653,14 @@ static void test_tap_to_click_and_tap_drag(void) {
     tpp_push_contacts(eng2, t1 + 3ULL * sensor_dt, t1 + 3ULL * sensor_dt, NULL, 0);
 
     uint64_t v = t1 + vsync_dt;
-    bool saw_press = false;
     for (int i = 0; i < 4; i++) {
         tpp_event_batch_t batch = tick_vsync_at(eng2, v);
-        for (uint32_t j = 0; j < batch.count; j++) {
-            if (batch.events[j].type == TPP_EVENT_BUTTON &&
-                batch.events[j].data.button.code == TPP_BTN_LEFT &&
-                batch.events[j].data.button.pressed) {
-                saw_press = true;
-            }
-        }
+        TPP_CHECK_EQ_I64(batch_count_type(&batch, TPP_EVENT_BUTTON), 0);
         v += vsync_dt;
     }
-    TPP_CHECK(saw_press);
 
     uint64_t t_retouch = t1 + 3ULL * sensor_dt + 80000000ULL;
+    bool saw_press_on_retouch = false;
     double drag_ptr_x = 0.0;
     for (int k = 0; k < 15; k++) {
         uint64_t ts = t_retouch + (uint64_t)k * sensor_dt;
@@ -660,13 +669,21 @@ static void test_tap_to_click_and_tap_drag(void) {
         tpp_push_contacts(eng2, ts, ts, &c, 1);
         while (v <= ts + vsync_dt) {
             tpp_event_batch_t batch = tick_vsync_at(eng2, v);
-            TPP_CHECK_EQ_I64(batch_count_type(&batch, TPP_EVENT_BUTTON), 0);
+            for (uint32_t j = 0; j < batch.count; j++) {
+                if (batch.events[j].type == TPP_EVENT_BUTTON) {
+                    TPP_CHECK(!saw_press_on_retouch);
+                    TPP_CHECK_EQ_U64(batch.events[j].data.button.code, TPP_BTN_LEFT);
+                    TPP_CHECK(batch.events[j].data.button.pressed);
+                    saw_press_on_retouch = true;
+                }
+            }
             double px = 0.0;
             batch_sum_pointer(&batch, &px, NULL);
             drag_ptr_x += px;
             v += vsync_dt;
         }
     }
+    TPP_CHECK(saw_press_on_retouch);
     TPP_CHECK(drag_ptr_x > 20.0);
 
     uint64_t t_drag_lift = t_retouch + 15ULL * sensor_dt;
@@ -685,7 +702,7 @@ static void test_tap_to_click_and_tap_drag(void) {
     }
     TPP_CHECK(saw_release);
 
-    /* 4. Quick double-tap with tap_drag=true emits [RELEASE, PRESS, RELEASE] in one batch. */
+    /* 4. Quick double-tap emits click #1 on tap 2 down/up and click #2 on timeout. */
     uint64_t t2 = 8000000000ULL;
     for (int k = 0; k < 3; k++) {
         tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
@@ -706,30 +723,110 @@ static void test_tap_to_click_and_tap_drag(void) {
     }
     tpp_push_contacts(eng2, t2_re + 3ULL * sensor_dt, t2_re + 3ULL * sensor_dt, NULL, 0);
 
-    bool saw_double_tap_triple = false;
-    for (int i = 0; i < 6; i++) {
+    tpp_event_button_t dt_btns[8];
+    int n_dt_btns = 0;
+    for (int i = 0; i < 25; i++) {
         tpp_event_batch_t batch = tick_vsync_at(eng2, v2);
-        if (batch_count_type(&batch, TPP_EVENT_BUTTON) == 3) {
-            tpp_event_button_t b3[3];
-            int bi = 0;
-            for (uint32_t j = 0; j < batch.count && bi < 3; j++) {
-                if (batch.events[j].type == TPP_EVENT_BUTTON) {
-                    b3[bi++] = batch.events[j].data.button;
-                }
+        for (uint32_t j = 0; j < batch.count && n_dt_btns < 8; j++) {
+            if (batch.events[j].type == TPP_EVENT_BUTTON) {
+                dt_btns[n_dt_btns++] = batch.events[j].data.button;
             }
-            TPP_CHECK_EQ_U64(b3[0].code, TPP_BTN_LEFT);
-            TPP_CHECK(!b3[0].pressed);
-            TPP_CHECK_EQ_U64(b3[1].code, TPP_BTN_LEFT);
-            TPP_CHECK(b3[1].pressed);
-            TPP_CHECK_EQ_U64(b3[2].code, TPP_BTN_LEFT);
-            TPP_CHECK(!b3[2].pressed);
-            TPP_CHECK(!batch.need_vsync_tick);
-            saw_double_tap_triple = true;
-            break;
         }
         v2 += vsync_dt;
     }
-    TPP_CHECK(saw_double_tap_triple);
+    TPP_CHECK_EQ_I64(n_dt_btns, 4);
+    if (n_dt_btns == 4) {
+        TPP_CHECK(dt_btns[0].pressed && !dt_btns[1].pressed);
+        TPP_CHECK(dt_btns[2].pressed && !dt_btns[3].pressed);
+    }
+
+    /* 5. TIMEOUT drag-lock holds BTN_LEFT across lift/reposition and releases after 500 ms. */
+    tpp_config_t cfg_lock;
+    tpp_config_default(&cfg_lock);
+    cfg_lock.tap_drag_lock = TPP_DRAG_LOCK_TIMEOUT;
+    tpp_engine_set_config(eng2, &cfg_lock, NULL);
+
+    uint64_t t3 = 12000000000ULL;
+    for (int k = 0; k < 3; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(20, st, 50.0, 40.0, 0.6);
+        tpp_push_contacts(eng2, t3 + (uint64_t)k * sensor_dt, t3 + (uint64_t)k * sensor_dt, &c, 1);
+    }
+    tpp_push_contacts(eng2, t3 + 3ULL * sensor_dt, t3 + 3ULL * sensor_dt, NULL, 0);
+    uint64_t v3 = t3 + vsync_dt;
+    for (int i = 0; i < 4; i++) {
+        tick_vsync_at(eng2, v3);
+        v3 += vsync_dt;
+    }
+    uint64_t t3_re = t3 + 3ULL * sensor_dt + 70000000ULL;
+    for (int k = 0; k < 8; k++) {
+        uint64_t ts = t3_re + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(21, st, 50.0 + k * 1.0, 40.0, 0.6);
+        tpp_push_contacts(eng2, ts, ts, &c, 1);
+        while (v3 <= ts + vsync_dt) {
+            tick_vsync_at(eng2, v3);
+            v3 += vsync_dt;
+        }
+    }
+    uint64_t t3_lift = t3_re + 8ULL * sensor_dt;
+    tpp_push_contacts(eng2, t3_lift, t3_lift, NULL, 0);
+    /* Still held 200 ms after lift, then releases after 500 ms. */
+    bool released_early = false;
+    bool released_on_timeout = false;
+    for (int i = 0; i < 45; i++) {
+        tpp_event_batch_t batch = tick_vsync_at(eng2, v3);
+        for (uint32_t j = 0; j < batch.count; j++) {
+            if (batch.events[j].type == TPP_EVENT_BUTTON && !batch.events[j].data.button.pressed) {
+                if (v3 < t3_lift + 450000000ULL) {
+                    released_early = true;
+                } else {
+                    released_on_timeout = true;
+                }
+            }
+        }
+        v3 += vsync_dt;
+    }
+    TPP_CHECK(!released_early);
+    TPP_CHECK(released_on_timeout);
+    TPP_CHECK(!tpp_need_vsync_tick(eng2));
+
+    /* 6. End-to-end off-to-on tap_to_click physical click toggle emits zero synthetic second clicks. */
+    tpp_config_t cfg_tap_off;
+    tpp_config_default(&cfg_tap_off);
+    cfg_tap_off.tap_to_click = false;
+    tpp_engine_set_config(eng2, &cfg_tap_off, NULL);
+
+    uint64_t t4 = 16000000000ULL;
+    tpp_contact_t c_tog = tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 55.0, 40.0, 0.6);
+    tpp_push_contacts(eng2, t4, t4, &c_tog, 1);
+    tpp_event_batch_t b_dn = push_btn_at(eng2, t4 + 5000000ULL, TPP_BTN_LEFT, true);
+    TPP_CHECK_EQ_I64(batch_count_type(&b_dn, TPP_EVENT_BUTTON), 1);
+
+    c_tog.state = TPP_CONTACT_TOUCHING;
+    tpp_push_contacts(eng2, t4 + 12000000ULL, t4 + 12000000ULL, &c_tog, 1);
+    tick_vsync_at(eng2, t4 + 24000000ULL);
+
+    tpp_event_batch_t b_up = push_btn_at(eng2, t4 + 30000000ULL, TPP_BTN_LEFT, false);
+    TPP_CHECK_EQ_I64(batch_count_type(&b_up, TPP_EVENT_BUTTON), 1);
+
+    /* UI re-enables tap_to_click while finger is still lifting off the surface. */
+    tpp_config_t cfg_tap_on;
+    tpp_config_default(&cfg_tap_on);
+    tpp_event_batch_t b_cfg_on;
+    tpp_engine_set_config(eng2, &cfg_tap_on, &b_cfg_on);
+    TPP_CHECK_EQ_I64(batch_count_type(&b_cfg_on, TPP_EVENT_BUTTON), 0);
+
+    tpp_push_contacts(eng2, t4 + 36000000ULL, t4 + 36000000ULL, &c_tog, 1);
+    tpp_push_contacts(eng2, t4 + 45000000ULL, t4 + 45000000ULL, NULL, 0);
+    uint64_t v4 = t4 + 50000000ULL;
+    int phantom_btns = 0;
+    for (int i = 0; i < 20; i++) {
+        tpp_event_batch_t b = tick_vsync_at(eng2, v4);
+        phantom_btns += batch_count_type(&b, TPP_EVENT_BUTTON);
+        v4 += vsync_dt;
+    }
+    TPP_CHECK_EQ_I64(phantom_btns, 0);
     tpp_engine_destroy(eng2);
 }
 
@@ -1108,7 +1205,7 @@ static void test_config_disable_and_reset_cleanup(void) {
     TPP_CHECK(!need1 && !b_cfg_mom.need_vsync_tick);
     tpp_engine_destroy(eng1);
 
-    /* 2. Disabling tap_drag mid-drag emits BUTTON(LEFT, false). */
+    /* 2. Disabling tap_drag mid-drag emits BUTTON(LEFT, false); disabling drag-lock mid-wait releases. */
     tpp_engine_t *eng2 = create_default_engine(true, NULL);
     TPP_REQUIRE(eng2 != NULL);
     uint64_t t0 = 2000000000ULL;
@@ -1123,7 +1220,7 @@ static void test_config_disable_and_reset_cleanup(void) {
         tick_vsync_at(eng2, v);
         v += vsync_dt;
     }
-    /* Re-touch to enter TPP_TAP_DRAGGING. */
+    /* Re-touch to enter TPP_TAP_DRAGGING_OR_DOUBLETAP (BTN_LEFT pressed). */
     uint64_t t_re = t0 + 3ULL * sensor_dt + 70000000ULL;
     tpp_contact_t c_re = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
     tpp_push_contacts(eng2, t_re, t_re, &c_re, 1);
@@ -1138,6 +1235,70 @@ static void test_config_disable_and_reset_cleanup(void) {
     TPP_CHECK_EQ_U64(b_cfg_drag.events[idx_rel].data.button.code, TPP_BTN_LEFT);
     TPP_CHECK(!b_cfg_drag.events[idx_rel].data.button.pressed);
     tpp_engine_destroy(eng2);
+
+    /* 2b. Disabling tap_drag_lock mid-DRAGGING_WAIT releases BTN_LEFT; reset mid-TAPPED emits 0 buttons. */
+    tpp_config_t cfg_sticky;
+    tpp_config_default(&cfg_sticky);
+    cfg_sticky.tap_drag_lock = TPP_DRAG_LOCK_STICKY;
+    tpp_engine_t *eng2b = create_default_engine(true, &cfg_sticky);
+    TPP_REQUIRE(eng2b != NULL);
+    uint64_t t2b = 2500000000ULL;
+    for (int k = 0; k < 3; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(1, st, 50.0, 40.0, 0.6);
+        tpp_push_contacts(eng2b, t2b + (uint64_t)k * sensor_dt, t2b + (uint64_t)k * sensor_dt, &c, 1);
+    }
+    tpp_push_contacts(eng2b, t2b + 3ULL * sensor_dt, t2b + 3ULL * sensor_dt, NULL, 0);
+    uint64_t v2b = t2b + vsync_dt;
+    for (int i = 0; i < 4; i++) {
+        tick_vsync_at(eng2b, v2b);
+        v2b += vsync_dt;
+    }
+    /* reset() mid-TAPPED emits no button events because BTN_LEFT was not pressed yet. */
+    tpp_event_batch_t b_rst_tapped;
+    tpp_engine_reset(eng2b, &b_rst_tapped);
+    TPP_CHECK_EQ_I64(batch_count_type(&b_rst_tapped, TPP_EVENT_BUTTON), 0);
+
+    /* Now enter confirmed drag, lift into STICKY DRAGGING_WAIT, and disable drag-lock -> BTN_LEFT release. */
+    uint64_t t2c = 3500000000ULL;
+    for (int k = 0; k < 3; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(3, st, 50.0, 40.0, 0.6);
+        tpp_push_contacts(eng2b, t2c + (uint64_t)k * sensor_dt, t2c + (uint64_t)k * sensor_dt, &c, 1);
+    }
+    tpp_push_contacts(eng2b, t2c + 3ULL * sensor_dt, t2c + 3ULL * sensor_dt, NULL, 0);
+    uint64_t v2c = t2c + vsync_dt;
+    for (int i = 0; i < 4; i++) {
+        tick_vsync_at(eng2b, v2c);
+        v2c += vsync_dt;
+    }
+    uint64_t t2c_re = t2c + 3ULL * sensor_dt + 70000000ULL;
+    for (int k = 0; k < 6; k++) {
+        uint64_t ts = t2c_re + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(4, st, 50.0 + k * 1.0, 40.0, 0.6);
+        tpp_push_contacts(eng2b, ts, ts, &c, 1);
+        while (v2c <= ts + vsync_dt) {
+            tick_vsync_at(eng2b, v2c);
+            v2c += vsync_dt;
+        }
+    }
+    tpp_push_contacts(eng2b, t2c_re + 6ULL * sensor_dt, t2c_re + 6ULL * sensor_dt, NULL, 0);
+    for (int i = 0; i < 3; i++) {
+        tick_vsync_at(eng2b, v2c);
+        v2c += vsync_dt;
+    }
+    TPP_CHECK(!tpp_need_vsync_tick(eng2b));
+
+    tpp_config_t cfg_no_lock;
+    tpp_config_default(&cfg_no_lock);
+    tpp_event_batch_t b_cfg_lock;
+    tpp_engine_set_config(eng2b, &cfg_no_lock, &b_cfg_lock);
+    int idx_lock_rel = batch_find_event(&b_cfg_lock, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(idx_lock_rel >= 0);
+    TPP_CHECK_EQ_U64(b_cfg_lock.events[idx_lock_rel].data.button.code, TPP_BTN_LEFT);
+    TPP_CHECK(!b_cfg_lock.events[idx_lock_rel].data.button.pressed);
+    tpp_engine_destroy(eng2b);
 
     /* 3. tpp_engine_reset() mid-scroll emits SCROLL_STOP(CANCELLED). */
     tpp_engine_t *eng3 = create_default_engine(true, NULL);
@@ -1514,9 +1675,10 @@ static void test_config_validation_and_version_macros(void) {
     tpp_config_t zero_timeouts = cfg;
     zero_timeouts.dwt_timeout_s = 0.0;
     zero_timeouts.tap_drag_timeout_s = 0.0;
+    zero_timeouts.tap_drag_lock_timeout_s = 0.0;
     TPP_CHECK(tpp_config_validate(&zero_timeouts));
 
-    /* Rejects NULL and non-positive/non-finite scales or negative/non-finite timeouts. */
+    /* Rejects NULL, non-positive/non-finite scales, negative/non-finite timeouts, and invalid enums. */
     TPP_CHECK(!tpp_config_validate(NULL));
 
     const double bad_scales[5] = { 0.0, -1.0, NAN, INFINITY, -INFINITY };
@@ -1543,7 +1705,22 @@ static void test_config_validation_and_version_macros(void) {
         bad.tap_drag_timeout_s = bad_timeouts[i];
         TPP_CHECK(!tpp_config_validate(&bad));
         TPP_CHECK(create_default_engine(true, &bad) == NULL);
+
+        bad = cfg;
+        bad.tap_drag_lock_timeout_s = bad_timeouts[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
+        TPP_CHECK(create_default_engine(true, &bad) == NULL);
     }
+
+    tpp_config_t bad_enum = cfg;
+    bad_enum.tap_drag_lock = TPP_DRAG_LOCK_STICKY + 1U;
+    TPP_CHECK(!tpp_config_validate(&bad_enum));
+    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
+
+    bad_enum = cfg;
+    bad_enum.tap_button_map = TPP_TAP_MAP_LMR + 1U;
+    TPP_CHECK(!tpp_config_validate(&bad_enum));
+    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
     /* 3. tpp_engine_set_config() ignores NULL and invalid configs, preserving prior valid config. */
     tpp_engine_t *eng = create_default_engine(true, &cfg);
@@ -1582,7 +1759,7 @@ static void test_config_validation_and_version_macros(void) {
     tick_vsync_at(eng, v);
     TPP_CHECK(moved_x > 20.0);
 
-    /* 4. Setting tap_drag_timeout_s = 0.0 mid-TPP_TAP_PENDING_DRAG immediately releases BTN_LEFT. */
+    /* 4. Setting tap_drag_timeout_s = 0.0 mid-TPP_TAP_TAPPED flushes [PRESS, RELEASE] cleanly. */
     uint64_t t1 = 3000000000ULL;
     for (int k = 0; k < 3; k++) {
         tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
@@ -1592,30 +1769,25 @@ static void test_config_validation_and_version_macros(void) {
     tpp_push_contacts(eng, t1 + 3ULL * sensor_dt, t1 + 3ULL * sensor_dt, NULL, 0);
 
     uint64_t v1 = t1 + vsync_dt;
-    bool saw_press = false;
     for (int i = 0; i < 4; i++) {
         tpp_event_batch_t b = tick_vsync_at(eng, v1);
-        for (uint32_t j = 0; j < b.count; j++) {
-            if (b.events[j].type == TPP_EVENT_BUTTON &&
-                b.events[j].data.button.code == TPP_BTN_LEFT &&
-                b.events[j].data.button.pressed) {
-                saw_press = true;
-            }
-        }
+        TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
         v1 += vsync_dt;
     }
-    TPP_CHECK(saw_press);
     TPP_CHECK(tpp_need_vsync_tick(eng));
 
     tpp_config_t disable_drag_timeout = cfg;
     disable_drag_timeout.tap_drag_timeout_s = 0.0;
-    tpp_event_batch_t b_rel;
-    bool need_after = tpp_engine_set_config(eng, &disable_drag_timeout, &b_rel);
-    int idx_rel = batch_find_event(&b_rel, TPP_EVENT_BUTTON);
-    TPP_REQUIRE(idx_rel >= 0);
-    TPP_CHECK_EQ_U64(b_rel.events[idx_rel].data.button.code, TPP_BTN_LEFT);
-    TPP_CHECK(!b_rel.events[idx_rel].data.button.pressed);
-    TPP_CHECK(!need_after && !b_rel.need_vsync_tick);
+    tpp_event_batch_t b_flush;
+    bool need_after = tpp_engine_set_config(eng, &disable_drag_timeout, &b_flush);
+    TPP_CHECK_EQ_I64(batch_count_type(&b_flush, TPP_EVENT_BUTTON), 2);
+    if (b_flush.count >= 2) {
+        TPP_CHECK_EQ_U64(b_flush.events[0].data.button.code, TPP_BTN_LEFT);
+        TPP_CHECK(b_flush.events[0].data.button.pressed);
+        TPP_CHECK_EQ_U64(b_flush.events[1].data.button.code, TPP_BTN_LEFT);
+        TPP_CHECK(!b_flush.events[1].data.button.pressed);
+    }
+    TPP_CHECK(!need_after && !b_flush.need_vsync_tick);
     TPP_CHECK(!tpp_need_vsync_tick(eng));
 
     tpp_engine_destroy(eng);

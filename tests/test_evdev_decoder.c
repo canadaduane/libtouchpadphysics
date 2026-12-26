@@ -13,16 +13,20 @@ _Static_assert(offsetof(tpp_device_info_t, height_mm) == 8, "tpp_device_info_t.h
 _Static_assert(offsetof(tpp_device_info_t, lookback_ns) == 16, "tpp_device_info_t.lookback_ns");
 _Static_assert(offsetof(tpp_device_info_t, is_buttonpad) == 24, "tpp_device_info_t.is_buttonpad");
 
-_Static_assert(sizeof(tpp_config_t) == 40, "tpp_config_t size");
+_Static_assert(sizeof(tpp_config_t) == 56, "tpp_config_t size");
 _Static_assert(offsetof(tpp_config_t, pointer_scale) == 0, "tpp_config_t.pointer_scale");
 _Static_assert(offsetof(tpp_config_t, scroll_scale) == 8, "tpp_config_t.scroll_scale");
 _Static_assert(offsetof(tpp_config_t, dwt_timeout_s) == 16, "tpp_config_t.dwt_timeout_s");
 _Static_assert(offsetof(tpp_config_t, tap_drag_timeout_s) == 24, "tpp_config_t.tap_drag_timeout_s");
-_Static_assert(offsetof(tpp_config_t, natural_scroll) == 32, "tpp_config_t.natural_scroll");
-_Static_assert(offsetof(tpp_config_t, tap_to_click) == 33, "tpp_config_t.tap_to_click");
-_Static_assert(offsetof(tpp_config_t, tap_drag) == 34, "tpp_config_t.tap_drag");
-_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 35, "tpp_config_t.momentum_enabled");
-_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 36, "tpp_config_t.disable_while_typing");
+_Static_assert(offsetof(tpp_config_t, tap_drag_lock_timeout_s) == 32, "tpp_config_t.tap_drag_lock_timeout_s");
+_Static_assert(offsetof(tpp_config_t, tap_drag_lock) == 40, "tpp_config_t.tap_drag_lock");
+_Static_assert(offsetof(tpp_config_t, tap_button_map) == 44, "tpp_config_t.tap_button_map");
+_Static_assert(offsetof(tpp_config_t, natural_scroll) == 48, "tpp_config_t.natural_scroll");
+_Static_assert(offsetof(tpp_config_t, tap_to_click) == 49, "tpp_config_t.tap_to_click");
+_Static_assert(offsetof(tpp_config_t, tap_drag) == 50, "tpp_config_t.tap_drag");
+_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 51, "tpp_config_t.momentum_enabled");
+_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 52, "tpp_config_t.disable_while_typing");
+_Static_assert(offsetof(tpp_config_t, reserved) == 53, "tpp_config_t.reserved");
 
 _Static_assert(sizeof(tpp_contact_t) == 32, "tpp_contact_t size");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id");

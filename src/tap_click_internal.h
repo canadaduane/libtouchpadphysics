@@ -18,8 +18,11 @@ typedef enum {
     TPP_TAP_IDLE = 0,
     TPP_TAP_TOUCHING,
     TPP_TAP_DEAD,
-    TPP_TAP_PENDING_DRAG,
-    TPP_TAP_DRAGGING
+    TPP_TAP_TAPPED,
+    TPP_TAP_DRAGGING_OR_DOUBLETAP,
+    TPP_TAP_DRAGGING,
+    TPP_TAP_DRAGGING_WAIT,
+    TPP_TAP_DRAGGING_OR_RELEASE
 } tpp_tap_state_t;
 
 typedef enum {
@@ -43,10 +46,8 @@ typedef struct {
 
 typedef struct {
     tpp_tap_state_t state;
-    uint64_t start_ns;
-    uint64_t pending_lift_ns;
-    uint64_t drag_start_ns;
-    bool drag_moved;
+    uint64_t touch_down_ns;
+    uint64_t lift_ns;
     int max_fingers;
     int n_anchors;
     tpp_tap_anchor_t anchors[TPP_MAX_CONTACTS];
@@ -82,6 +83,7 @@ int tpp_tap_click_tick(tpp_tap_click_t *tap,
 
 int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
                                    const tpp_config_t *cfg,
+                                   bool has_contacts,
                                    tpp_event_button_t *out_btns,
                                    int max_btns);
 
@@ -89,7 +91,7 @@ int tpp_tap_click_cancel_all(tpp_tap_click_t *tap,
                              tpp_event_button_t *out_btns,
                              int max_btns);
 
-bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tap);
+bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tap, const tpp_config_t *cfg);
 
 bool tpp_tap_click_is_dragging(const tpp_tap_click_t *tap);
 

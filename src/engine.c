@@ -49,6 +49,10 @@ static bool is_dwt_window_active(const tpp_engine_t *engine, uint64_t t_ns) {
     return (t_ns >= engine->last_key_ns) && (tpp_ns_diff_s(t_ns, engine->last_key_ns) < engine->cfg.dwt_timeout_s);
 }
 
+static bool engine_has_contacts(const tpp_engine_t *engine) {
+    return (engine->last_n_contacts > 0) || (engine->prev_fed_n_contacts > 0);
+}
+
 static bool has_active_interaction(const tpp_engine_t *engine) {
     return tpp_tap_click_is_dragging(&engine->tap_click) ||
            (engine->model.scroll.state == TPP_SCROLL_ACTIVE) ||
@@ -414,7 +418,10 @@ void tpp_config_default(tpp_config_t *cfg) {
     cfg->pointer_scale = 1.0;
     cfg->scroll_scale = 1.0;
     cfg->dwt_timeout_s = 0.300;
-    cfg->tap_drag_timeout_s = 0.200;
+    cfg->tap_drag_timeout_s = 0.180;
+    cfg->tap_drag_lock_timeout_s = 0.500;
+    cfg->tap_drag_lock = TPP_DRAG_LOCK_NONE;
+    cfg->tap_button_map = TPP_TAP_MAP_LRM;
     cfg->natural_scroll = true;
     cfg->tap_to_click = true;
     cfg->tap_drag = true;
@@ -428,6 +435,9 @@ bool tpp_config_validate(const tpp_config_t *cfg) {
     if (!isfinite(cfg->scroll_scale) || cfg->scroll_scale <= 0.0) return false;
     if (!isfinite(cfg->dwt_timeout_s) || cfg->dwt_timeout_s < 0.0) return false;
     if (!isfinite(cfg->tap_drag_timeout_s) || cfg->tap_drag_timeout_s < 0.0) return false;
+    if (!isfinite(cfg->tap_drag_lock_timeout_s) || cfg->tap_drag_lock_timeout_s < 0.0) return false;
+    if (cfg->tap_drag_lock > TPP_DRAG_LOCK_STICKY) return false;
+    if (cfg->tap_button_map > TPP_TAP_MAP_LMR) return false;
     return true;
 }
 
@@ -484,6 +494,7 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
     int n_btns = tpp_tap_click_on_config_change(&engine->tap_click,
                                                 &engine->cfg,
+                                                engine_has_contacts(engine),
                                                 btns,
                                                 TPP_ENGINE_MAX_STEP_BUTTONS);
     batch_emit_buttons(out, btns, n_btns);
@@ -692,5 +703,5 @@ bool tpp_need_vsync_tick(const tpp_engine_t *engine) {
     return (engine->last_n_contacts > 0) ||
            tpp_resampler_has_unfed(&engine->resampler) ||
            tpp_model_in_momentum(&engine->model) ||
-           tpp_tap_click_needs_tick(&engine->tap_click);
+           tpp_tap_click_needs_tick(&engine->tap_click, &engine->cfg);
 }
