@@ -10,12 +10,21 @@
 extern "C" {
 #endif
 
+#define TPP_BOTTOM_STRIP_MAX_HEIGHT_MM 10.0
+#define TPP_BOTTOM_STRIP_HEIGHT_RATIO  0.15
+
 static inline bool tpp_contact_is_touching(int32_t state) {
     return state == TPP_CONTACT_MAKE_TOUCH || state == TPP_CONTACT_TOUCHING;
 }
 
 static inline double tpp_ns_diff_s(uint64_t later_ns, uint64_t earlier_ns) {
     return (later_ns > earlier_ns) ? ((double)(later_ns - earlier_ns) / 1e9) : 0.0;
+}
+
+static inline double tpp_bottom_strip_height_mm(double pad_height_mm) {
+    if (pad_height_mm <= 0.0) return 0.0;
+    double scaled = pad_height_mm * TPP_BOTTOM_STRIP_HEIGHT_RATIO;
+    return (scaled < TPP_BOTTOM_STRIP_MAX_HEIGHT_MM) ? scaled : TPP_BOTTOM_STRIP_MAX_HEIGHT_MM;
 }
 
 #ifdef __cplusplus

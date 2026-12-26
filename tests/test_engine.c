@@ -120,6 +120,8 @@ static void test_create_validation_and_defaults(void) {
     TPP_CHECK_EQ_U64(cfg.tap_drag_lock, TPP_DRAG_LOCK_NONE);
     TPP_CHECK_EQ_U64(cfg.tap_button_map, TPP_TAP_MAP_LRM);
     TPP_CHECK_EQ_U64(cfg.click_method, TPP_CLICK_METHOD_CLICKFINGER);
+    TPP_CHECK_EQ_U64(cfg.accel_profile, TPP_ACCEL_ADAPTIVE);
+    TPP_CHECK_EQ_U64(cfg.scroll_method, TPP_SCROLL_TWO_FINGER);
     TPP_CHECK(cfg.natural_scroll && cfg.tap_to_click && cfg.tap_drag);
     TPP_CHECK(cfg.momentum_enabled && cfg.disable_while_typing);
     TPP_CHECK(!cfg.left_handed && !cfg.middle_button_emulation);
@@ -1729,6 +1731,16 @@ static void test_config_validation_and_version_macros(void) {
     TPP_CHECK(!tpp_config_validate(&bad_enum));
     TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
+    bad_enum = cfg;
+    bad_enum.accel_profile = TPP_ACCEL_FLAT + 1U;
+    TPP_CHECK(!tpp_config_validate(&bad_enum));
+    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
+
+    bad_enum = cfg;
+    bad_enum.scroll_method = TPP_SCROLL_NONE + 1U;
+    TPP_CHECK(!tpp_config_validate(&bad_enum));
+    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
+
     /* 3. tpp_engine_set_config() ignores NULL and invalid configs, preserving prior valid config. */
     tpp_engine_t *eng = create_default_engine(true, &cfg);
     TPP_REQUIRE(eng != NULL);
@@ -1909,10 +1921,201 @@ static void test_click_methods_left_handed_and_middle_emulation(void) {
     tpp_engine_destroy(nonpad);
 }
 
+static void test_flat_accel_scroll_methods_and_resting_thumb(void) {
+    const uint64_t sensor_dt = 7080000ULL;
+    const uint64_t vsync_dt = 16682000ULL;
+
+    /* 1. TPP_SCROLL_NONE disables scrolling, cancels active scroll on config change,
+     *    and still allows 2-finger tap and 2-finger clickfinger right-click.
+     */
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    tpp_engine_t *eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    uint64_t t = 1000000000ULL;
+    uint64_t v = t + vsync_dt;
+    double scrolled = 0.0;
+    for (int k = 0; k < 10; k++) {
+        uint64_t ts = t + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 50.0, 20.0 + k * 1.4, 0.6),
+            tpp_make_contact(2, st, 68.0, 20.0 + k * 1.4, 0.6),
+        };
+        tpp_push_contacts(eng, ts, ts, cs, 2);
+        while (v <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            double sy = 0.0;
+            batch_sum_scroll(&b, NULL, &sy);
+            scrolled += fabs(sy);
+            v += vsync_dt;
+        }
+    }
+    TPP_CHECK(scrolled > 10.0);
+
+    cfg.scroll_method = TPP_SCROLL_NONE;
+    tpp_event_batch_t stop_batch;
+    tpp_engine_set_config(eng, &cfg, &stop_batch);
+    const tpp_event_scroll_stop_t *stop = batch_find_scroll_stop(&stop_batch);
+    TPP_REQUIRE(stop != NULL);
+    TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_CANCELLED);
+    TPP_CHECK(stop->vertical);
+
+    /* Lift, then verify 2-finger tap and 2-finger clickfinger still emit BTN_RIGHT under NONE. */
+    t = v + 50000000ULL;
+    tpp_push_contacts(eng, t, t, NULL, 0);
+    tick_vsync_at(eng, t + vsync_dt);
+
+    t += 100000000ULL;
+    tpp_contact_t tap2[2] = {
+        tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6),
+        tpp_make_contact(4, TPP_CONTACT_MAKE_TOUCH, 68.0, 40.0, 0.6),
+    };
+    tpp_push_contacts(eng, t, t, tap2, 2);
+    tick_vsync_at(eng, t + vsync_dt);
+    tpp_push_contacts(eng, t + 35000000ULL, t + 35000000ULL, NULL, 0);
+    tpp_event_batch_t tap_b = tick_vsync_at(eng, t + 55000000ULL);
+    int btn_idx = batch_find_event(&tap_b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(tap_b.events[btn_idx].data.button.code, TPP_BTN_RIGHT);
+
+    t += 200000000ULL;
+    tpp_push_contacts(eng, t, t, tap2, 2);
+    tpp_event_batch_t clk_b = push_btn_at(eng, t + 1000000ULL, TPP_BTN_LEFT, true);
+    btn_idx = batch_find_event(&clk_b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(clk_b.events[btn_idx].data.button.code, TPP_BTN_RIGHT);
+    push_btn_at(eng, t + 20000000ULL, TPP_BTN_LEFT, false);
+    tpp_engine_destroy(eng);
+
+    /* 2. TPP_SCROLL_EDGE emits vertical-only scroll + momentum + vertical-only SCROLL_STOP. */
+    tpp_config_default(&cfg);
+    cfg.scroll_method = TPP_SCROLL_EDGE;
+    eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    t = 3000000000ULL;
+    v = t + vsync_dt;
+    double edge_scroll_y = 0.0;
+    for (int k = 0; k < 16; k++) {
+        uint64_t ts = t + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(10, st, 116.0, 15.0 + k * 1.4, 0.6);
+        tpp_push_contacts(eng, ts, ts, &c, 1);
+        while (v <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            double sx = 0.0, sy = 0.0;
+            batch_sum_scroll(&b, &sx, &sy);
+            TPP_CHECK_NEAR(sx, 0.0, 1e-9);
+            edge_scroll_y += fabs(sy);
+            v += vsync_dt;
+        }
+    }
+    tpp_push_contacts(eng, t + 16ULL * sensor_dt, t + 16ULL * sensor_dt, NULL, 0);
+    bool saw_edge_stop = false;
+    for (int f = 0; f < 100; f++) {
+        tpp_event_batch_t b = tick_vsync_at(eng, v);
+        const tpp_event_scroll_stop_t *s = batch_find_scroll_stop(&b);
+        if (s) {
+            TPP_CHECK(!s->horizontal && s->vertical);
+            TPP_CHECK_EQ_U64(s->reason, TPP_SCROLL_STOP_NATURAL);
+            saw_edge_stop = true;
+            break;
+        }
+        v += vsync_dt;
+    }
+    TPP_CHECK(edge_scroll_y > 30.0);
+    TPP_CHECK(saw_edge_stop);
+    tpp_engine_destroy(eng);
+
+    /* 3. Resting thumb at bottom during tap-and-drag keeps BTN_LEFT held and pointer moving. */
+    tpp_config_default(&cfg);
+    eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    t = 5000000000ULL;
+    /* Tap 1 down & lift */
+    tpp_contact_t idx1 = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, 45.0, 0.6);
+    tpp_push_contacts(eng, t, t, &idx1, 1);
+    tick_vsync_at(eng, t + vsync_dt);
+    tpp_push_contacts(eng, t + 35000000ULL, t + 35000000ULL, NULL, 0);
+    tick_vsync_at(eng, t + 55000000ULL);
+
+    /* Tap 2 down within 180 ms -> BTN_LEFT(true) */
+    uint64_t t2 = t + 100000000ULL;
+    tpp_contact_t idx2 = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 60.0, 45.0, 0.6);
+    tpp_push_contacts(eng, t2, t2, &idx2, 1);
+    tpp_event_batch_t drag_down = tick_vsync_at(eng, t2 + vsync_dt);
+    btn_idx = batch_find_event(&drag_down, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK(drag_down.events[btn_idx].data.button.pressed);
+
+    /* Move index finger while a thumb rests stationary at (40, 4): no BTN_LEFT release! */
+    v = t2 + 2ULL * vsync_dt;
+    double drag_dx = 0.0;
+    for (int k = 1; k <= 12; k++) {
+        uint64_t ts = t2 + (uint64_t)k * sensor_dt;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(2, TPP_CONTACT_TOUCHING, 60.0 + k * 1.2, 45.0, 0.6),
+            tpp_make_contact(9, (k == 1) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING, 40.0, 4.0, 0.8),
+        };
+        tpp_push_contacts(eng, ts, ts, cs, 2);
+        while (v <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
+            double px = 0.0;
+            batch_sum_pointer(&b, &px, NULL);
+            drag_dx += px;
+            v += vsync_dt;
+        }
+    }
+    TPP_CHECK(drag_dx > 20.0);
+
+    /* Lift index finger while thumb still rests at bottom -> BTN_LEFT releases cleanly. */
+    tpp_contact_t thumb_only = tpp_make_contact(9, TPP_CONTACT_TOUCHING, 40.0, 4.0, 0.8);
+    uint64_t t_lift = v + sensor_dt;
+    tpp_push_contacts(eng, t_lift, t_lift, &thumb_only, 1);
+    tpp_event_batch_t drag_up = tick_vsync_at(eng, t_lift + 2ULL * vsync_dt);
+    btn_idx = batch_find_event(&drag_up, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(drag_up.events[btn_idx].data.button.code, TPP_BTN_LEFT);
+    TPP_CHECK(!drag_up.events[btn_idx].data.button.pressed);
+    tpp_engine_destroy(eng);
+
+    /* 4. TPP_ACCEL_FLAT survives tpp_engine_reset(). */
+    tpp_config_default(&cfg);
+    cfg.accel_profile = TPP_ACCEL_FLAT;
+    eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+    tpp_engine_reset(eng, NULL);
+    /* Verify a fast stroke after reset still uses constant flat gain (not adaptive). */
+    double fast_dx = 0.0;
+    t = 7000000000ULL;
+    v = t + vsync_dt;
+    for (int k = 0; k < 20; k++) {
+        uint64_t ts = t + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(1, st, 20.0 + k * 2.0, 40.0, 0.6);
+        tpp_push_contacts(eng, ts, ts, &c, 1);
+        while (v <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            double px = 0.0;
+            batch_sum_pointer(&b, &px, NULL);
+            fast_dx += px;
+            v += vsync_dt;
+        }
+    }
+    /* At ~280 mm/s, adaptive would produce > 350 pt; flat produces ~38 mm * 3.53 pt/mm ~ 125-140 pt. */
+    TPP_CHECK(fast_dx > 80.0 && fast_dx < 180.0);
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
     TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);
+    TPP_RUN_TEST(test_flat_accel_scroll_methods_and_resting_thumb);
     TPP_RUN_TEST(test_wayland_2d_scroll_signs_and_natural_toggle);
     TPP_RUN_TEST(test_per_axis_scroll_stop_and_momentum_coast);
     TPP_RUN_TEST(test_momentum_caught_and_modifier_and_focus_cancel);

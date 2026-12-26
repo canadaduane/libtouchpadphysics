@@ -1162,6 +1162,231 @@ static void test_params_validate(void) {
     TPP_CHECK(!tpp_params_validate(&bad));
 }
 
+static double run_pointer_sweep(tpp_accel_profile_t profile, double speed_mm_s) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    tpp_model_set_accel_profile(&m, profile);
+
+    const uint64_t dt_ns = 8000000ULL;
+    const double dt_s = 0.008;
+    const double travel_mm = 30.0;
+    uint64_t t = 100000000ULL;
+
+    /* Unlock pointer tracking cleanly before measuring fixed-distance travel. */
+    double x = 40.0;
+    for (int k = 0; k < 5; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        x += 0.4;
+        tpp_contact_t c = tpp_make_contact(1, st, x, 45.0, 0.6);
+        feed(&m, t, t, &c, 1);
+        t += dt_ns;
+    }
+
+    int steps = (int)llround(travel_mm / (speed_mm_s * dt_s));
+    double step_mm = travel_mm / (double)steps;
+    double total_dx = 0.0;
+    for (int k = 0; k < steps; k++) {
+        x += step_mm;
+        tpp_contact_t c = tpp_make_contact(1, TPP_CONTACT_TOUCHING, x, 45.0, 0.6);
+        tpp_model_output_t out = feed(&m, t, t, &c, 1);
+        total_dx += out.ptr_dx_pt;
+        t += dt_ns;
+    }
+    return total_dx;
+}
+
+static void test_flat_pointer_acceleration(void) {
+    double adapt_slow = run_pointer_sweep(TPP_ACCEL_ADAPTIVE, 40.0);
+    double adapt_fast = run_pointer_sweep(TPP_ACCEL_ADAPTIVE, 240.0);
+    TPP_CHECK(adapt_fast > adapt_slow * 1.8);
+
+    double flat_slow = run_pointer_sweep(TPP_ACCEL_FLAT, 40.0);
+    double flat_fast = run_pointer_sweep(TPP_ACCEL_FLAT, 240.0);
+    double expected_pt = 30.0 * (95.5 / 25.4) * 0.94;
+    TPP_CHECK_NEAR(flat_slow, expected_pt, 1.5);
+    TPP_CHECK_NEAR(flat_fast, expected_pt, 1.5);
+    TPP_CHECK_NEAR(flat_slow, flat_fast, 0.5);
+}
+
+static double run_edge_scroll_flick(double sensor_hz) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    m.params.scroll.quantize_integers = false;
+    tpp_model_set_scroll_method(&m, TPP_SCROLL_EDGE);
+
+    const uint64_t dt_ns = (uint64_t)llround(1e9 / sensor_hz);
+    const double dur_s = 0.14;
+    const double v_mm_s = 180.0;
+    int steps = (int)llround(dur_s * sensor_hz);
+    uint64_t t = 500000000ULL;
+    double active_dy = 0.0;
+
+    for (int k = 0; k <= steps; k++) {
+        double y = 20.0 + v_mm_s * ((double)k / sensor_hz);
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        /* x = 152 mm on 156 mm pad is inside both right-edge scroll (7 mm) and palm.edge_x_mm (12 mm). */
+        tpp_contact_t c = tpp_make_contact(1, st, 152.0, y, 0.6);
+        tpp_model_output_t out = feed(&m, t, t, &c, 1);
+        TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+        TPP_CHECK_NEAR(out.ptr_dy_pt, 0.0, 1e-9);
+        TPP_CHECK_NEAR(out.scroll_dx_pt, 0.0, 1e-9);
+        active_dy += fabs(out.scroll_dy_pt);
+        t += dt_ns;
+    }
+
+    tpp_model_output_t lift = feed(&m, t, t, NULL, 0);
+    TPP_CHECK(lift.in_momentum);
+
+    double mom_dy = 0.0;
+    for (int f = 0; f < 180; f++) {
+        t += 8333333ULL;
+        tpp_model_output_t mout = step_mom(&m, t);
+        TPP_CHECK_NEAR(mout.scroll_dx_pt, 0.0, 1e-9);
+        mom_dy += fabs(mout.scroll_dy_pt);
+        if (!mout.in_momentum) break;
+    }
+    TPP_CHECK(active_dy > 30.0);
+    TPP_CHECK(mom_dy > 30.0);
+    return active_dy + mom_dy;
+}
+
+static void test_scroll_methods_edge_and_none_and_rate_invariance(void) {
+    /* 1. TPP_SCROLL_NONE suppresses 2-finger scroll while preserving eligible_fingers == 2. */
+    tpp_model_t m;
+    init_model_macos(&m);
+    tpp_model_set_scroll_method(&m, TPP_SCROLL_NONE);
+    uint64_t t = 1000000000ULL;
+    const uint64_t dt = 8000000ULL;
+    for (int k = 0; k < 12; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 60.0, 30.0 + k * 1.2, 0.6),
+            tpp_make_contact(2, st, 78.0, 30.0 + k * 1.2, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK_NEAR(out.scroll_dx_pt, 0.0, 1e-9);
+        TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
+        TPP_CHECK_EQ_I64(m.eligible_fingers, 2);
+    }
+
+    /* 2. TPP_SCROLL_EDGE: 60 Hz vs 240 Hz edge-scroll distance invariance within 3%. */
+    double total_60 = run_edge_scroll_flick(60.0);
+    double total_240 = run_edge_scroll_flick(240.0);
+    double ratio = total_60 / total_240;
+    TPP_CHECK(ratio > 0.97 && ratio < 1.03);
+
+    /* 3. TPP_SCROLL_EDGE inward escape before unlocking scroll becomes normal pointer tracking. */
+    init_model_macos(&m);
+    tpp_model_set_scroll_method(&m, TPP_SCROLL_EDGE);
+    double ptr_moved = 0.0;
+    for (int k = 0; k < 16; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(5, st, 152.0 - k * 1.6, 45.0, 0.6);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
+        ptr_moved += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(ptr_moved > 20.0);
+
+    /* 4. Two-finger drag under TPP_SCROLL_EDGE produces zero scroll and keeps eligible_fingers == 2. */
+    init_model_macos(&m);
+    tpp_model_set_scroll_method(&m, TPP_SCROLL_EDGE);
+    for (int k = 0; k < 10; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(7, st, 60.0, 30.0 + k * 1.2, 0.6),
+            tpp_make_contact(8, st, 78.0, 30.0 + k * 1.2, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
+        TPP_CHECK_EQ_I64(m.eligible_fingers, 2);
+    }
+}
+
+static void test_resting_thumb_and_bottom_button_areas(void) {
+    tpp_model_t m;
+    const uint64_t dt = 8000000ULL;
+    uint64_t t = 2000000000ULL;
+
+    /* 1. Resting thumb at bottom while index finger points above: no 2-finger scroll, eligible == 1. */
+    init_model_macos(&m);
+    double ptr_dx = 0.0;
+    for (int k = 0; k < 14; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 50.0, 5.0, 0.8),
+            tpp_make_contact(2, st, 70.0 + k * 1.4, 45.0, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK_EQ_I64(m.eligible_fingers, 1);
+        TPP_CHECK(!tpp_model_contact_is_non_palm(&m, 1));
+        TPP_CHECK(tpp_model_contact_is_not_palm_locked(&m, 1));
+        TPP_CHECK(tpp_model_contact_is_non_palm(&m, 2));
+        TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
+        ptr_dx += out.ptr_dx_pt;
+    }
+    TPP_CHECK(ptr_dx > 30.0);
+
+    /* Lifting index finger while thumb stays resting at bottom does not jump pointer. */
+    for (int k = 14; k < 18; k++) {
+        tpp_contact_t thumb = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 50.5, 5.0, 0.8);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &thumb, 1);
+        TPP_CHECK_EQ_I64(m.eligible_fingers, 0);
+        TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+    }
+
+    /* 2. Bottom softbutton suppression (BUTTON_AREAS): jiggling in bottom strip emits zero motion,
+     *    while moving upward out of the strip escapes to normal pointer tracking.
+     */
+    init_model_macos(&m);
+    tpp_model_set_bottom_button_areas(&m, true);
+    for (int k = 0; k < 8; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(10, st, 100.0 + k * 0.8, 5.0, 0.6);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK_EQ_I64(m.eligible_fingers, 0);
+        TPP_CHECK(tpp_model_contact_is_not_palm_locked(&m, 10));
+        TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+    }
+
+    double escaped_dy = 0.0;
+    for (int k = 8; k < 22; k++) {
+        tpp_contact_t c = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 106.0, 11.0 + (k - 8) * 1.4, 0.6);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &c, 1);
+        escaped_dy += fabs(out.ptr_dy_pt);
+    }
+    TPP_CHECK(escaped_dy > 20.0);
+
+    /* 3. Hovering bottom-strip thumb does not freeze pointer tracking. */
+    init_model_macos(&m);
+    double hover_ptr_dx = 0.0;
+    for (int k = 0; k < 12; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(20, st, 60.0 + k * 1.4, 45.0, 0.6),
+            tpp_make_contact(21, TPP_CONTACT_HOVER, 65.0, 5.0, 0.7),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        hover_ptr_dx += out.ptr_dx_pt;
+    }
+    TPP_CHECK(hover_ptr_dx > 20.0);
+
+    /* 4. Resting thumb within pair_exempt_mm does not block right-edge scroll. */
+    init_model_macos(&m);
+    tpp_model_set_scroll_method(&m, TPP_SCROLL_EDGE);
+    double thumb_edge_scroll = 0.0;
+    for (int k = 0; k < 14; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(30, st, 152.0, 25.0 + k * 1.4, 0.6),
+            tpp_make_contact(31, st, 130.0, 5.0, 0.8),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        thumb_edge_scroll += fabs(out.scroll_dy_pt);
+    }
+    TPP_CHECK(thumb_edge_scroll > 20.0);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_params_validate);
     TPP_RUN_TEST(test_contact_palm_and_inward_escape);
@@ -1176,6 +1401,9 @@ int main(void) {
     TPP_RUN_TEST(test_scroll_and_momentum_edge_invariants);
     TPP_RUN_TEST(test_curve_continuity_and_caps);
     TPP_RUN_TEST(test_momentum_axis_lock_peel_and_caps);
+    TPP_RUN_TEST(test_flat_pointer_acceleration);
+    TPP_RUN_TEST(test_scroll_methods_edge_and_none_and_rate_invariance);
+    TPP_RUN_TEST(test_resting_thumb_and_bottom_button_areas);
     TPP_RUN_TEST(test_synthetic_rate_invariance);
     return tpp_test_finish();
 }

@@ -232,8 +232,7 @@ static uint32_t resolve_button_area(const tpp_config_t *cfg,
         return TPP_BTN_LEFT;
     }
 
-    double strip_h = fmin(btn_ctx->pad_height_mm * TPP_BUTTON_AREA_HEIGHT_RATIO,
-                          TPP_BUTTON_AREA_MAX_HEIGHT_MM);
+    double strip_h = tpp_bottom_strip_height_mm(btn_ctx->pad_height_mm);
 
     if (cfg->middle_button_emulation) {
         bool has_left = false;

@@ -29,6 +29,8 @@ typedef enum {
     TPP_ROLE_PRE_TOUCH,
     TPP_ROLE_PALM_EDGE,
     TPP_ROLE_PALM_LOCKED,
+    TPP_ROLE_THUMB,
+    TPP_ROLE_EDGE_SCROLL,
     TPP_ROLE_ACTIVE,
     TPP_ROLE_SCROLL_LOCKED_OUT
 } tpp_contact_role_t;
@@ -38,6 +40,7 @@ typedef enum {
     TPP_MODE_IDLE = 0,
     TPP_MODE_POINTER,
     TPP_MODE_SCROLL,
+    TPP_MODE_EDGE_SCROLL,
     TPP_MODE_GESTURE
 } tpp_mode_t;
 
@@ -94,6 +97,7 @@ typedef struct {
 typedef struct {
     int32_t id;
     tpp_contact_role_t role;
+    double birth_x_mm;
     double birth_y_mm;
     uint64_t birth_hw_ns;
     double entry_vy_mm_s;
@@ -156,6 +160,9 @@ typedef struct {
 typedef struct {
     tpp_pad_geometry_t geometry;
     double scroll_natural_sign;
+    tpp_accel_profile_t accel_profile;
+    tpp_scroll_method_t scroll_method;
+    bool bottom_button_areas;
     tpp_params_t params;
     tpp_mode_t mode;
     int eligible_fingers;
@@ -177,6 +184,9 @@ void tpp_model_init(tpp_model_t *model,
                     const tpp_params_t *params);
 void tpp_model_init_macos_default(tpp_model_t *model);
 void tpp_model_set_natural_scroll(tpp_model_t *model, bool natural_scroll);
+void tpp_model_set_accel_profile(tpp_model_t *model, tpp_accel_profile_t profile);
+void tpp_model_set_scroll_method(tpp_model_t *model, tpp_scroll_method_t method);
+void tpp_model_set_bottom_button_areas(tpp_model_t *model, bool enabled);
 
 void tpp_model_feed_frame_hw(tpp_model_t *model,
                              uint64_t t_ns,
@@ -187,6 +197,7 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
 
 void tpp_model_notify_click(tpp_model_t *model, uint64_t t_ns, bool pressed);
 void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_output_t *out);
+void tpp_model_cancel_scroll(tpp_model_t *model);
 void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out);
 bool tpp_model_in_momentum(const tpp_model_t *model);
 bool tpp_model_contact_is_non_palm(const tpp_model_t *model, int32_t contact_id);

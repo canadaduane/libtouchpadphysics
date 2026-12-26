@@ -13,7 +13,7 @@ _Static_assert(offsetof(tpp_device_info_t, height_mm) == 8, "tpp_device_info_t.h
 _Static_assert(offsetof(tpp_device_info_t, lookback_ns) == 16, "tpp_device_info_t.lookback_ns");
 _Static_assert(offsetof(tpp_device_info_t, is_buttonpad) == 24, "tpp_device_info_t.is_buttonpad");
 
-_Static_assert(sizeof(tpp_config_t) == 64, "tpp_config_t size");
+_Static_assert(sizeof(tpp_config_t) == 72, "tpp_config_t size");
 _Static_assert(offsetof(tpp_config_t, pointer_scale) == 0, "tpp_config_t.pointer_scale");
 _Static_assert(offsetof(tpp_config_t, scroll_scale) == 8, "tpp_config_t.scroll_scale");
 _Static_assert(offsetof(tpp_config_t, dwt_timeout_s) == 16, "tpp_config_t.dwt_timeout_s");
@@ -22,14 +22,16 @@ _Static_assert(offsetof(tpp_config_t, tap_drag_lock_timeout_s) == 32, "tpp_confi
 _Static_assert(offsetof(tpp_config_t, tap_drag_lock) == 40, "tpp_config_t.tap_drag_lock");
 _Static_assert(offsetof(tpp_config_t, tap_button_map) == 44, "tpp_config_t.tap_button_map");
 _Static_assert(offsetof(tpp_config_t, click_method) == 48, "tpp_config_t.click_method");
-_Static_assert(offsetof(tpp_config_t, natural_scroll) == 52, "tpp_config_t.natural_scroll");
-_Static_assert(offsetof(tpp_config_t, tap_to_click) == 53, "tpp_config_t.tap_to_click");
-_Static_assert(offsetof(tpp_config_t, tap_drag) == 54, "tpp_config_t.tap_drag");
-_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 55, "tpp_config_t.momentum_enabled");
-_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 56, "tpp_config_t.disable_while_typing");
-_Static_assert(offsetof(tpp_config_t, left_handed) == 57, "tpp_config_t.left_handed");
-_Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 58, "tpp_config_t.middle_button_emulation");
-_Static_assert(offsetof(tpp_config_t, reserved) == 59, "tpp_config_t.reserved");
+_Static_assert(offsetof(tpp_config_t, accel_profile) == 52, "tpp_config_t.accel_profile");
+_Static_assert(offsetof(tpp_config_t, scroll_method) == 56, "tpp_config_t.scroll_method");
+_Static_assert(offsetof(tpp_config_t, natural_scroll) == 60, "tpp_config_t.natural_scroll");
+_Static_assert(offsetof(tpp_config_t, tap_to_click) == 61, "tpp_config_t.tap_to_click");
+_Static_assert(offsetof(tpp_config_t, tap_drag) == 62, "tpp_config_t.tap_drag");
+_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 63, "tpp_config_t.momentum_enabled");
+_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 64, "tpp_config_t.disable_while_typing");
+_Static_assert(offsetof(tpp_config_t, left_handed) == 65, "tpp_config_t.left_handed");
+_Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 66, "tpp_config_t.middle_button_emulation");
+_Static_assert(offsetof(tpp_config_t, reserved) == 67, "tpp_config_t.reserved");
 
 _Static_assert(sizeof(tpp_contact_t) == 32, "tpp_contact_t size");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id");

@@ -110,6 +110,44 @@ impl ClickMethod {
     }
 }
 
+/// Pointer acceleration profile.
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum AccelProfile {
+    #[default]
+    Adaptive = sys::TPP_ACCEL_ADAPTIVE,
+    Flat = sys::TPP_ACCEL_FLAT,
+}
+
+impl AccelProfile {
+    fn from_raw(v: u32) -> Self {
+        match v {
+            sys::TPP_ACCEL_FLAT => Self::Flat,
+            _ => Self::Adaptive,
+        }
+    }
+}
+
+/// Touchpad scrolling gesture method.
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum ScrollMethod {
+    #[default]
+    TwoFinger = sys::TPP_SCROLL_TWO_FINGER,
+    Edge = sys::TPP_SCROLL_EDGE,
+    None = sys::TPP_SCROLL_NONE,
+}
+
+impl ScrollMethod {
+    fn from_raw(v: u32) -> Self {
+        match v {
+            sys::TPP_SCROLL_EDGE => Self::Edge,
+            sys::TPP_SCROLL_NONE => Self::None,
+            _ => Self::TwoFinger,
+        }
+    }
+}
+
 /// Runtime touchpad behavior configuration.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Config {
@@ -121,6 +159,8 @@ pub struct Config {
     pub tap_drag_lock: DragLock,
     pub tap_button_map: TapButtonMap,
     pub click_method: ClickMethod,
+    pub accel_profile: AccelProfile,
+    pub scroll_method: ScrollMethod,
     pub natural_scroll: bool,
     pub tap_to_click: bool,
     pub tap_drag: bool,
@@ -161,6 +201,8 @@ impl From<Config> for sys::tpp_config_t {
             tap_drag_lock: c.tap_drag_lock as u32,
             tap_button_map: c.tap_button_map as u32,
             click_method: c.click_method as u32,
+            accel_profile: c.accel_profile as u32,
+            scroll_method: c.scroll_method as u32,
             natural_scroll: c.natural_scroll,
             tap_to_click: c.tap_to_click,
             tap_drag: c.tap_drag,
@@ -184,6 +226,8 @@ impl From<sys::tpp_config_t> for Config {
             tap_drag_lock: DragLock::from_raw(c.tap_drag_lock),
             tap_button_map: TapButtonMap::from_raw(c.tap_button_map),
             click_method: ClickMethod::from_raw(c.click_method),
+            accel_profile: AccelProfile::from_raw(c.accel_profile),
+            scroll_method: ScrollMethod::from_raw(c.scroll_method),
             natural_scroll: c.natural_scroll,
             tap_to_click: c.tap_to_click,
             tap_drag: c.tap_drag,
@@ -770,6 +814,8 @@ mod tests {
             tap_drag_lock: DragLock::Timeout,
             tap_button_map: TapButtonMap::LeftMiddleRight,
             click_method: ClickMethod::ButtonAreas,
+            accel_profile: AccelProfile::Flat,
+            scroll_method: ScrollMethod::Edge,
             left_handed: true,
             middle_button_emulation: true,
             ..default_cfg
@@ -840,6 +886,32 @@ mod tests {
             ClickMethod::None
         );
         assert_eq!(ClickMethod::from_raw(99), ClickMethod::Clickfinger);
+
+        assert_eq!(AccelProfile::default(), AccelProfile::Adaptive);
+        assert_eq!(
+            AccelProfile::from_raw(AccelProfile::Adaptive as u32),
+            AccelProfile::Adaptive
+        );
+        assert_eq!(
+            AccelProfile::from_raw(AccelProfile::Flat as u32),
+            AccelProfile::Flat
+        );
+        assert_eq!(AccelProfile::from_raw(99), AccelProfile::Adaptive);
+
+        assert_eq!(ScrollMethod::default(), ScrollMethod::TwoFinger);
+        assert_eq!(
+            ScrollMethod::from_raw(ScrollMethod::TwoFinger as u32),
+            ScrollMethod::TwoFinger
+        );
+        assert_eq!(
+            ScrollMethod::from_raw(ScrollMethod::Edge as u32),
+            ScrollMethod::Edge
+        );
+        assert_eq!(
+            ScrollMethod::from_raw(ScrollMethod::None as u32),
+            ScrollMethod::None
+        );
+        assert_eq!(ScrollMethod::from_raw(99), ScrollMethod::TwoFinger);
 
         assert_eq!(Phase::from_raw(Phase::None as u32), Phase::None);
         assert_eq!(Phase::from_raw(Phase::Began as u32), Phase::Began);

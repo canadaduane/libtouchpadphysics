@@ -63,6 +63,17 @@ typedef enum {
     TPP_CLICK_METHOD_NONE = 2          /* clickpads: physical click always emits BTN_LEFT */
 } tpp_click_method_t;
 
+typedef enum {
+    TPP_ACCEL_ADAPTIVE = 0,            /* 3-segment speed-adaptive pointer acceleration curve */
+    TPP_ACCEL_FLAT = 1                 /* constant linear pointer gain regardless of finger speed */
+} tpp_accel_profile_t;
+
+typedef enum {
+    TPP_SCROLL_TWO_FINGER = 0,         /* two-finger 2D scrolling */
+    TPP_SCROLL_EDGE = 1,               /* single-finger vertical scrolling along the right edge strip */
+    TPP_SCROLL_NONE = 2                /* scrolling disabled (2-finger tap and clickfinger still work) */
+} tpp_scroll_method_t;
+
 typedef struct {
     double pointer_scale;            /* default 1.0; must be finite and > 0.0 */
     double scroll_scale;             /* default 1.0; must be finite and > 0.0 */
@@ -72,6 +83,8 @@ typedef struct {
     uint32_t tap_drag_lock;          /* tpp_drag_lock_t (default TPP_DRAG_LOCK_NONE) */
     uint32_t tap_button_map;         /* tpp_tap_button_map_t (default TPP_TAP_MAP_LRM) */
     uint32_t click_method;           /* tpp_click_method_t (default TPP_CLICK_METHOD_CLICKFINGER) */
+    uint32_t accel_profile;          /* tpp_accel_profile_t (default TPP_ACCEL_ADAPTIVE) */
+    uint32_t scroll_method;          /* tpp_scroll_method_t (default TPP_SCROLL_TWO_FINGER) */
     bool natural_scroll;             /* default true; false negates both scroll axes */
     bool tap_to_click;               /* default true; maps 1/2/3-finger taps per tap_button_map */
     bool tap_drag;                   /* default true; requires tap_to_click == true; holds BTN_LEFT on tap-and-retouch */
@@ -201,7 +214,7 @@ typedef struct {
 } tpp_event_batch_t;
 
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(tpp_config_t) == 64, "tpp_config_t size mismatch");
+_Static_assert(sizeof(tpp_config_t) == 72, "tpp_config_t size mismatch");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, x_mm) == 8, "tpp_contact_t.x_mm offset mismatch");
@@ -228,7 +241,8 @@ _Static_assert(sizeof(tpp_event_batch_t) == 520, "tpp_event_batch_t size mismatc
 TPP_API void tpp_config_default(tpp_config_t *cfg);
 
 /* Return true if cfg is non-NULL, all scales (> 0) and timeouts (>= 0) are finite,
- * and enum fields hold valid tpp_drag_lock_t / tpp_tap_button_map_t / tpp_click_method_t values.
+ * and enum fields hold valid tpp_drag_lock_t / tpp_tap_button_map_t / tpp_click_method_t /
+ * tpp_accel_profile_t / tpp_scroll_method_t values.
  */
 TPP_API bool tpp_config_validate(const tpp_config_t *cfg);
 

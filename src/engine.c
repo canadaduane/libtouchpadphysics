@@ -425,6 +425,14 @@ static void feed_contact_frame(tpp_engine_t *engine,
     }
 }
 
+static void sync_model_config(tpp_engine_t *engine) {
+    tpp_model_set_natural_scroll(&engine->model, engine->cfg.natural_scroll);
+    tpp_model_set_accel_profile(&engine->model, (tpp_accel_profile_t)engine->cfg.accel_profile);
+    tpp_model_set_scroll_method(&engine->model, (tpp_scroll_method_t)engine->cfg.scroll_method);
+    tpp_model_set_bottom_button_areas(&engine->model,
+        engine->dev.is_buttonpad && engine->cfg.click_method == TPP_CLICK_METHOD_BUTTON_AREAS);
+}
+
 void tpp_config_default(tpp_config_t *cfg) {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
@@ -436,6 +444,8 @@ void tpp_config_default(tpp_config_t *cfg) {
     cfg->tap_drag_lock = TPP_DRAG_LOCK_NONE;
     cfg->tap_button_map = TPP_TAP_MAP_LRM;
     cfg->click_method = TPP_CLICK_METHOD_CLICKFINGER;
+    cfg->accel_profile = TPP_ACCEL_ADAPTIVE;
+    cfg->scroll_method = TPP_SCROLL_TWO_FINGER;
     cfg->natural_scroll = true;
     cfg->tap_to_click = true;
     cfg->tap_drag = true;
@@ -455,6 +465,8 @@ bool tpp_config_validate(const tpp_config_t *cfg) {
     if (cfg->tap_drag_lock > TPP_DRAG_LOCK_STICKY) return false;
     if (cfg->tap_button_map > TPP_TAP_MAP_LMR) return false;
     if (cfg->click_method > TPP_CLICK_METHOD_NONE) return false;
+    if (cfg->accel_profile > TPP_ACCEL_FLAT) return false;
+    if (cfg->scroll_method > TPP_SCROLL_NONE) return false;
     return true;
 }
 
@@ -483,6 +495,7 @@ tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t
                    dev->height_mm,
                    engine->cfg.natural_scroll,
                    NULL);
+    sync_model_config(engine);
     tpp_resampler_init(&engine->resampler, dev->lookback_ns);
     tpp_tap_click_init(&engine->tap_click);
     return engine;
@@ -501,9 +514,17 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
         return batch_finish(engine, out);
     }
 
+    uint32_t prev_scroll_method = engine->cfg.scroll_method;
     engine->cfg = *cfg;
-    tpp_model_set_natural_scroll(&engine->model, engine->cfg.natural_scroll);
+    sync_model_config(engine);
 
+    if (engine->cfg.scroll_method != prev_scroll_method) {
+        tpp_model_cancel_scroll(&engine->model);
+        if (engine->cfg.scroll_method == TPP_SCROLL_NONE) {
+            tpp_model_cancel_momentum(&engine->model, NULL);
+        }
+        emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_CANCELLED);
+    }
     if (!engine->cfg.momentum_enabled) {
         cancel_momentum_external(engine, out);
     }
@@ -556,6 +577,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
                    engine->dev.height_mm,
                    engine->cfg.natural_scroll,
                    &saved_params);
+    sync_model_config(engine);
     tpp_resampler_init(&engine->resampler, engine->dev.lookback_ns);
     tpp_tap_click_init(&engine->tap_click);
 
