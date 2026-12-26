@@ -10,7 +10,7 @@
 #include "tap_click_internal.h"
 #include "tpp_internal.h"
 
-#define TPP_ENGINE_MAX_STEP_BUTTONS  4
+#define TPP_ENGINE_MAX_STEP_BUTTONS  8
 #define TPP_ENGINE_MAX_VSYNC_SAMPLES 16
 
 struct tpp_engine {
@@ -309,6 +309,28 @@ static void update_gesture_actions(tpp_engine_t *engine,
     }
 }
 
+static int collect_touching_contacts(const tpp_engine_t *engine,
+                                     const tpp_contact_t *contacts,
+                                     int n_contacts,
+                                     bool include_edge_palm,
+                                     tpp_contact_t *out) {
+    int count = 0;
+    if (!contacts) return 0;
+    for (int i = 0; i < n_contacts && count < TPP_MAX_CONTACTS; i++) {
+        const tpp_contact_t *c = &contacts[i];
+        if (!tpp_contact_is_touching(c->state) || !isfinite(c->x_mm) || !isfinite(c->y_mm)) {
+            continue;
+        }
+        bool keep = include_edge_palm
+            ? tpp_model_contact_is_not_palm_locked(&engine->model, c->id)
+            : tpp_model_contact_is_non_palm(&engine->model, c->id);
+        if (keep) {
+            out[count++] = *c;
+        }
+    }
+    return count;
+}
+
 static void step_tap_click_for_frame(tpp_engine_t *engine,
                                      uint64_t t_ns,
                                      const tpp_contact_t *contacts,
@@ -317,18 +339,9 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
                                      bool momentum_caught,
                                      tpp_event_batch_t *out) {
     tpp_contact_t active_contacts[TPP_MAX_CONTACTS];
-    int n_active = 0;
-    if (contacts) {
-        for (int i = 0; i < n_contacts && n_active < TPP_MAX_CONTACTS; i++) {
-            if (tpp_contact_is_touching(contacts[i].state) &&
-                isfinite(contacts[i].x_mm) && isfinite(contacts[i].y_mm) &&
-                tpp_model_contact_is_non_palm(&engine->model, contacts[i].id)) {
-                active_contacts[n_active++] = contacts[i];
-            }
-        }
-    }
+    int n_active = collect_touching_contacts(engine, contacts, n_contacts, false, active_contacts);
     tpp_tap_frame_ctx_t tap_ctx = {
-        .mode = engine->model.mode,
+        .eligible_fingers = engine->model.eligible_fingers,
         .scroll_active = (engine->model.scroll.state == TPP_SCROLL_ACTIVE),
         .had_momentum_before = had_momentum_before,
         .momentum_cancelled = momentum_caught,
@@ -422,11 +435,14 @@ void tpp_config_default(tpp_config_t *cfg) {
     cfg->tap_drag_lock_timeout_s = 0.500;
     cfg->tap_drag_lock = TPP_DRAG_LOCK_NONE;
     cfg->tap_button_map = TPP_TAP_MAP_LRM;
+    cfg->click_method = TPP_CLICK_METHOD_CLICKFINGER;
     cfg->natural_scroll = true;
     cfg->tap_to_click = true;
     cfg->tap_drag = true;
     cfg->momentum_enabled = true;
     cfg->disable_while_typing = true;
+    cfg->left_handed = false;
+    cfg->middle_button_emulation = false;
 }
 
 bool tpp_config_validate(const tpp_config_t *cfg) {
@@ -438,6 +454,7 @@ bool tpp_config_validate(const tpp_config_t *cfg) {
     if (!isfinite(cfg->tap_drag_lock_timeout_s) || cfg->tap_drag_lock_timeout_s < 0.0) return false;
     if (cfg->tap_drag_lock > TPP_DRAG_LOCK_STICKY) return false;
     if (cfg->tap_button_map > TPP_TAP_MAP_LMR) return false;
+    if (cfg->click_method > TPP_CLICK_METHOD_NONE) return false;
     return true;
 }
 
@@ -580,15 +597,16 @@ bool tpp_push_button(tpp_engine_t *engine,
     batch_init(out);
     if (!engine) return false;
 
-    /* Clear the active typing window so flushing unfed contacts cannot re-arm DWT. */
+    /* Clear the active typing window so flushing contacts cannot re-arm DWT. */
+    bool was_dwt_suppressed = engine->dwt_suppressed;
     if (pressed) {
         engine->dwt_suppressed = false;
         engine->has_last_key = false;
     }
 
-    /* Flush the latest pushed contact frame so clickfinger routing sees live non-palm fingers. */
-    if (tpp_resampler_has_unfed(&engine->resampler)) {
-        const tpp_resampler_slot_t *latest = tpp_resampler_latest(&engine->resampler);
+    /* Flush the latest pushed contact frame so clickfinger and button-area routing see live fingers. */
+    const tpp_resampler_slot_t *latest = tpp_resampler_latest(&engine->resampler);
+    if (tpp_resampler_has_unfed(&engine->resampler) || (pressed && was_dwt_suppressed)) {
         if (latest) {
             feed_contact_frame(engine, latest->t_ns, latest->hw_t_ns,
                                latest->contacts, latest->n_contacts, false, out);
@@ -596,11 +614,26 @@ bool tpp_push_button(tpp_engine_t *engine,
         tpp_resampler_mark_all_fed(&engine->resampler);
     }
 
+    tpp_contact_t button_contacts[TPP_MAX_CONTACTS];
+    int n_button_contacts = latest
+        ? collect_touching_contacts(engine, latest->contacts, latest->n_contacts, true, button_contacts)
+        : 0;
+
+    tpp_tap_button_ctx_t btn_ctx = {
+        .eligible_fingers = engine->model.eligible_fingers,
+        .contacts = button_contacts,
+        .n_contacts = n_button_contacts,
+        .pad_width_mm = engine->dev.width_mm,
+        .pad_height_mm = engine->dev.height_mm,
+        .is_buttonpad = engine->dev.is_buttonpad,
+    };
+
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
     tpp_click_notify_t click_notify = TPP_CLICK_NOTIFY_NONE;
     int n_btns = tpp_tap_click_step_button(&engine->tap_click,
-                                           engine->model.mode,
-                                           engine->dev.is_buttonpad,
+                                           &engine->cfg,
+                                           t_ns,
+                                           &btn_ctx,
                                            phys_btn_code,
                                            pressed,
                                            btns,
@@ -671,13 +704,18 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
                            out);
     }
 
-    /* Resolve pending tap-drag timeout releases. */
+    /* Resolve pending tap-drag and middle-button-emulation timers. */
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
+    tpp_click_notify_t click_notify = TPP_CLICK_NOTIFY_NONE;
     int n_btns = tpp_tap_click_tick(&engine->tap_click,
                                     &engine->cfg,
                                     t_sample,
                                     btns,
-                                    TPP_ENGINE_MAX_STEP_BUTTONS);
+                                    TPP_ENGINE_MAX_STEP_BUTTONS,
+                                    &click_notify);
+    if (click_notify != TPP_CLICK_NOTIFY_NONE) {
+        tpp_model_notify_click(&engine->model, t_sample, click_notify == TPP_CLICK_NOTIFY_DOWN);
+    }
     batch_emit_buttons(out, btns, n_btns);
 
     /* Advance momentum on the same unified monotonic t_sample timeline. */

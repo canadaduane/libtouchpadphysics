@@ -90,6 +90,26 @@ impl TapButtonMap {
     }
 }
 
+/// Physical click method on single-switch clickpads (`DeviceInfo::is_buttonpad == true`).
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum ClickMethod {
+    #[default]
+    Clickfinger = sys::TPP_CLICK_METHOD_CLICKFINGER,
+    ButtonAreas = sys::TPP_CLICK_METHOD_BUTTON_AREAS,
+    None = sys::TPP_CLICK_METHOD_NONE,
+}
+
+impl ClickMethod {
+    fn from_raw(v: u32) -> Self {
+        match v {
+            sys::TPP_CLICK_METHOD_BUTTON_AREAS => Self::ButtonAreas,
+            sys::TPP_CLICK_METHOD_NONE => Self::None,
+            _ => Self::Clickfinger,
+        }
+    }
+}
+
 /// Runtime touchpad behavior configuration.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Config {
@@ -100,11 +120,14 @@ pub struct Config {
     pub tap_drag_lock_timeout_s: f64,
     pub tap_drag_lock: DragLock,
     pub tap_button_map: TapButtonMap,
+    pub click_method: ClickMethod,
     pub natural_scroll: bool,
     pub tap_to_click: bool,
     pub tap_drag: bool,
     pub momentum_enabled: bool,
     pub disable_while_typing: bool,
+    pub left_handed: bool,
+    pub middle_button_emulation: bool,
 }
 
 impl Config {
@@ -137,12 +160,15 @@ impl From<Config> for sys::tpp_config_t {
             tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
             tap_drag_lock: c.tap_drag_lock as u32,
             tap_button_map: c.tap_button_map as u32,
+            click_method: c.click_method as u32,
             natural_scroll: c.natural_scroll,
             tap_to_click: c.tap_to_click,
             tap_drag: c.tap_drag,
             momentum_enabled: c.momentum_enabled,
             disable_while_typing: c.disable_while_typing,
-            reserved: [0; 3],
+            left_handed: c.left_handed,
+            middle_button_emulation: c.middle_button_emulation,
+            reserved: [0; 5],
         }
     }
 }
@@ -157,11 +183,14 @@ impl From<sys::tpp_config_t> for Config {
             tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
             tap_drag_lock: DragLock::from_raw(c.tap_drag_lock),
             tap_button_map: TapButtonMap::from_raw(c.tap_button_map),
+            click_method: ClickMethod::from_raw(c.click_method),
             natural_scroll: c.natural_scroll,
             tap_to_click: c.tap_to_click,
             tap_drag: c.tap_drag,
             momentum_enabled: c.momentum_enabled,
             disable_while_typing: c.disable_while_typing,
+            left_handed: c.left_handed,
+            middle_button_emulation: c.middle_button_emulation,
         }
     }
 }
@@ -740,6 +769,9 @@ mod tests {
             natural_scroll: false,
             tap_drag_lock: DragLock::Timeout,
             tap_button_map: TapButtonMap::LeftMiddleRight,
+            click_method: ClickMethod::ButtonAreas,
+            left_handed: true,
+            middle_button_emulation: true,
             ..default_cfg
         };
         assert!(valid_cfg.is_valid());
@@ -793,6 +825,21 @@ mod tests {
             TapButtonMap::LeftMiddleRight
         );
         assert_eq!(TapButtonMap::from_raw(99), TapButtonMap::LeftRightMiddle);
+
+        assert_eq!(ClickMethod::default(), ClickMethod::Clickfinger);
+        assert_eq!(
+            ClickMethod::from_raw(ClickMethod::Clickfinger as u32),
+            ClickMethod::Clickfinger
+        );
+        assert_eq!(
+            ClickMethod::from_raw(ClickMethod::ButtonAreas as u32),
+            ClickMethod::ButtonAreas
+        );
+        assert_eq!(
+            ClickMethod::from_raw(ClickMethod::None as u32),
+            ClickMethod::None
+        );
+        assert_eq!(ClickMethod::from_raw(99), ClickMethod::Clickfinger);
 
         assert_eq!(Phase::from_raw(Phase::None as u32), Phase::None);
         assert_eq!(Phase::from_raw(Phase::Began as u32), Phase::Began);

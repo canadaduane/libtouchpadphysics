@@ -1286,6 +1286,7 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                            hw_t_ns, contacts, n_contacts, eligible, &n_eligible);
 
     tpp_mode_t next_mode = route_mode(&model->geometry, &model->params.palm, eligible, &n_eligible);
+    model->eligible_fingers = n_eligible;
 
     /* Run after route_mode so wide-span palm pairs do not cancel momentum. */
     momentum_fsm_check_cancel(&model->momentum, t_ns, n_eligible, &out->momentum_phase);
@@ -1469,4 +1470,11 @@ bool tpp_model_contact_is_non_palm(const tpp_model_t *model, int32_t contact_id)
     if (idx < 0) return false;
     tpp_contact_role_t role = model->contacts.slots[idx].role;
     return (role == TPP_ROLE_ACTIVE || role == TPP_ROLE_SCROLL_LOCKED_OUT);
+}
+
+bool tpp_model_contact_is_not_palm_locked(const tpp_model_t *model, int32_t contact_id) {
+    if (!model) return false;
+    int idx = find_slot(&model->contacts, contact_id);
+    if (idx < 0) return false;
+    return model->contacts.slots[idx].role != TPP_ROLE_PALM_LOCKED;
 }

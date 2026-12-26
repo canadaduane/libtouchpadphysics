@@ -33,6 +33,14 @@ typedef enum {
     TPP_ROLE_SCROLL_LOCKED_OUT
 } tpp_contact_role_t;
 
+/* State machine 2: Top-level interaction mode. */
+typedef enum {
+    TPP_MODE_IDLE = 0,
+    TPP_MODE_POINTER,
+    TPP_MODE_SCROLL,
+    TPP_MODE_GESTURE
+} tpp_mode_t;
+
 /* State machine 3: Single-finger pointer state. */
 typedef enum {
     TPP_PTR_IDLE = 0,
@@ -150,6 +158,7 @@ typedef struct {
     double scroll_natural_sign;
     tpp_params_t params;
     tpp_mode_t mode;
+    int eligible_fingers;
     tpp_contact_tracker_t contacts;
     tpp_pointer_fsm_t ptr;
     tpp_scroll_fsm_t scroll;
@@ -181,6 +190,7 @@ void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_outp
 void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out);
 bool tpp_model_in_momentum(const tpp_model_t *model);
 bool tpp_model_contact_is_non_palm(const tpp_model_t *model, int32_t contact_id);
+bool tpp_model_contact_is_not_palm_locked(const tpp_model_t *model, int32_t contact_id);
 
 #ifdef __cplusplus
 }

@@ -10,14 +10,6 @@
 extern "C" {
 #endif
 
-/* Top-level interaction mode shared across physics_model, tap_click, and engine. */
-typedef enum {
-    TPP_MODE_IDLE = 0,
-    TPP_MODE_POINTER,
-    TPP_MODE_SCROLL,
-    TPP_MODE_GESTURE
-} tpp_mode_t;
-
 static inline bool tpp_contact_is_touching(int32_t state) {
     return state == TPP_CONTACT_MAKE_TOUCH || state == TPP_CONTACT_TOUCHING;
 }

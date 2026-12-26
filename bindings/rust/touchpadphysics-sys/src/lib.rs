@@ -70,6 +70,10 @@ pub const TPP_DRAG_LOCK_STICKY: u32 = 2;
 pub const TPP_TAP_MAP_LRM: u32 = 0;
 pub const TPP_TAP_MAP_LMR: u32 = 1;
 
+pub const TPP_CLICK_METHOD_CLICKFINGER: u32 = 0;
+pub const TPP_CLICK_METHOD_BUTTON_AREAS: u32 = 1;
+pub const TPP_CLICK_METHOD_NONE: u32 = 2;
+
 #[repr(C)]
 pub struct tpp_engine_t {
     _private: [u8; 0],
@@ -99,12 +103,15 @@ pub struct tpp_config_t {
     pub tap_drag_lock_timeout_s: f64,
     pub tap_drag_lock: u32,
     pub tap_button_map: u32,
+    pub click_method: u32,
     pub natural_scroll: bool,
     pub tap_to_click: bool,
     pub tap_drag: bool,
     pub momentum_enabled: bool,
     pub disable_while_typing: bool,
-    pub reserved: [u8; 3],
+    pub left_handed: bool,
+    pub middle_button_emulation: bool,
+    pub reserved: [u8; 5],
 }
 
 #[repr(C)]
@@ -353,7 +360,7 @@ mod tests {
         assert_eq!(offset_of!(tpp_device_info_t, lookback_ns), 16);
         assert_eq!(offset_of!(tpp_device_info_t, is_buttonpad), 24);
 
-        assert_eq!(size_of::<tpp_config_t>(), 56);
+        assert_eq!(size_of::<tpp_config_t>(), 64);
         assert_eq!(offset_of!(tpp_config_t, pointer_scale), 0);
         assert_eq!(offset_of!(tpp_config_t, scroll_scale), 8);
         assert_eq!(offset_of!(tpp_config_t, dwt_timeout_s), 16);
@@ -361,12 +368,15 @@ mod tests {
         assert_eq!(offset_of!(tpp_config_t, tap_drag_lock_timeout_s), 32);
         assert_eq!(offset_of!(tpp_config_t, tap_drag_lock), 40);
         assert_eq!(offset_of!(tpp_config_t, tap_button_map), 44);
-        assert_eq!(offset_of!(tpp_config_t, natural_scroll), 48);
-        assert_eq!(offset_of!(tpp_config_t, tap_to_click), 49);
-        assert_eq!(offset_of!(tpp_config_t, tap_drag), 50);
-        assert_eq!(offset_of!(tpp_config_t, momentum_enabled), 51);
-        assert_eq!(offset_of!(tpp_config_t, disable_while_typing), 52);
-        assert_eq!(offset_of!(tpp_config_t, reserved), 53);
+        assert_eq!(offset_of!(tpp_config_t, click_method), 48);
+        assert_eq!(offset_of!(tpp_config_t, natural_scroll), 52);
+        assert_eq!(offset_of!(tpp_config_t, tap_to_click), 53);
+        assert_eq!(offset_of!(tpp_config_t, tap_drag), 54);
+        assert_eq!(offset_of!(tpp_config_t, momentum_enabled), 55);
+        assert_eq!(offset_of!(tpp_config_t, disable_while_typing), 56);
+        assert_eq!(offset_of!(tpp_config_t, left_handed), 57);
+        assert_eq!(offset_of!(tpp_config_t, middle_button_emulation), 58);
+        assert_eq!(offset_of!(tpp_config_t, reserved), 59);
 
         assert_eq!(size_of::<tpp_contact_t>(), 32);
         assert_eq!(offset_of!(tpp_contact_t, id), 0);
@@ -466,5 +476,11 @@ mod tests {
             ..cfg
         };
         assert!(!unsafe { tpp_config_validate(&bad_map) });
+
+        let bad_click = tpp_config_t {
+            click_method: TPP_CLICK_METHOD_NONE + 1,
+            ..cfg
+        };
+        assert!(!unsafe { tpp_config_validate(&bad_click) });
     }
 }

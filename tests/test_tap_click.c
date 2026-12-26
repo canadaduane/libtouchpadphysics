@@ -1,6 +1,7 @@
 /* Standalone unit tests for src/tap_click.c verifying the 8-state tap/drag/drag-lock
  * FSM, timeout boundaries, LRM/LMR tap mapping, off-to-on tap_to_click toggle safety,
- * clickfinger routing, physical handoff, and multi-button tracking without physics_model.c.
+ * clickfinger/button-areas/none click methods, left-handed mapping, 50 ms middle-button
+ * emulation chord FSM, physical handoff, and multi-button tracking without physics_model.c.
  */
 
 #include <stdbool.h>
@@ -23,18 +24,36 @@ static tpp_config_t make_cfg(bool tap_drag) {
     cfg.tap_drag_lock_timeout_s = 0.500;
     cfg.tap_drag_lock = TPP_DRAG_LOCK_NONE;
     cfg.tap_button_map = TPP_TAP_MAP_LRM;
+    cfg.click_method = TPP_CLICK_METHOD_CLICKFINGER;
     cfg.natural_scroll = true;
     cfg.tap_to_click = true;
     cfg.tap_drag = tap_drag;
     cfg.momentum_enabled = true;
     cfg.disable_while_typing = true;
+    cfg.left_handed = false;
+    cfg.middle_button_emulation = false;
     return cfg;
 }
 
-static tpp_tap_frame_ctx_t make_ctx(tpp_mode_t mode) {
+static tpp_tap_frame_ctx_t make_ctx(int eligible_fingers) {
     tpp_tap_frame_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
-    ctx.mode = mode;
+    ctx.eligible_fingers = eligible_fingers;
+    return ctx;
+}
+
+static tpp_tap_button_ctx_t make_btn_ctx(int eligible_fingers,
+                                         bool is_buttonpad,
+                                         const tpp_contact_t *contacts,
+                                         int n_contacts) {
+    tpp_tap_button_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.eligible_fingers = eligible_fingers;
+    ctx.contacts = contacts;
+    ctx.n_contacts = n_contacts;
+    ctx.pad_width_mm = 120.0;
+    ctx.pad_height_mm = 80.0;
+    ctx.is_buttonpad = is_buttonpad;
     return ctx;
 }
 
@@ -45,13 +64,13 @@ static void enter_tapped(tpp_tap_click_t *tap,
     tpp_tap_click_init(tap);
     tpp_event_button_t btns[4];
     tpp_contact_t c = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
-    tpp_tap_frame_ctx_t ctx_ptr = make_ctx(TPP_MODE_POINTER);
-    tpp_tap_frame_ctx_t ctx_idle = make_ctx(TPP_MODE_IDLE);
+    tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx_0f = make_ctx(0);
 
-    int n = tpp_tap_click_step_contacts(tap, cfg, t_down, &c, 1, &ctx_ptr, btns, 4);
+    int n = tpp_tap_click_step_contacts(tap, cfg, t_down, &c, 1, &ctx_1f, btns, 4);
     TPP_CHECK_EQ_I64(n, 0);
 
-    n = tpp_tap_click_step_contacts(tap, cfg, t_lift, NULL, 0, &ctx_idle, btns, 4);
+    n = tpp_tap_click_step_contacts(tap, cfg, t_lift, NULL, 0, &ctx_0f, btns, 4);
     TPP_CHECK_EQ_I64(n, 0);
     TPP_CHECK_EQ_I64(tap->state, TPP_TAP_TAPPED);
     TPP_CHECK(tpp_tap_click_needs_tick(tap, cfg));
@@ -66,9 +85,9 @@ static void enter_dragging_or_doubletap(tpp_tap_click_t *tap,
     enter_tapped(tap, cfg, t_down, t_lift);
     tpp_event_button_t btns[4];
     tpp_contact_t c = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 52.0, 40.0, 0.6);
-    tpp_tap_frame_ctx_t ctx_ptr = make_ctx(TPP_MODE_POINTER);
+    tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
 
-    int n = tpp_tap_click_step_contacts(tap, cfg, t_retouch, &c, 1, &ctx_ptr, btns, 4);
+    int n = tpp_tap_click_step_contacts(tap, cfg, t_retouch, &c, 1, &ctx_1f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed);
@@ -86,9 +105,9 @@ static void enter_confirmed_dragging(tpp_tap_click_t *tap,
     enter_dragging_or_doubletap(tap, cfg, t_down, t_lift, t_retouch);
     tpp_event_button_t btns[4];
     tpp_contact_t c_moved = tpp_make_contact(2, TPP_CONTACT_TOUCHING, 56.0, 40.0, 0.6);
-    tpp_tap_frame_ctx_t ctx_ptr = make_ctx(TPP_MODE_POINTER);
+    tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
 
-    int n = tpp_tap_click_step_contacts(tap, cfg, t_move, &c_moved, 1, &ctx_ptr, btns, 4);
+    int n = tpp_tap_click_step_contacts(tap, cfg, t_move, &c_moved, 1, &ctx_1f, btns, 4);
     TPP_CHECK_EQ_I64(n, 0);
     TPP_CHECK_EQ_I64(tap->state, TPP_TAP_DRAGGING);
     TPP_CHECK(!tpp_tap_click_needs_tick(tap, cfg));
@@ -99,18 +118,18 @@ static void test_tap_thresholds_mapping_and_disqualification(void) {
     tpp_tap_click_t tap;
     tpp_config_t cfg = make_cfg(false);
     tpp_event_button_t btns[4];
-    tpp_tap_frame_ctx_t ctx_idle = make_ctx(TPP_MODE_IDLE);
-    tpp_tap_frame_ctx_t ctx_ptr = make_ctx(TPP_MODE_POINTER);
-    tpp_tap_frame_ctx_t ctx_scroll = make_ctx(TPP_MODE_SCROLL);
-    tpp_tap_frame_ctx_t ctx_gesture = make_ctx(TPP_MODE_GESTURE);
+    tpp_tap_frame_ctx_t ctx_0f = make_ctx(0);
+    tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx_2f = make_ctx(2);
+    tpp_tap_frame_ctx_t ctx_3f = make_ctx(3);
 
     /* 1-finger tap right at 220 ms duration and 2.0 mm motion boundaries emits BTN_LEFT. */
     tpp_tap_click_init(&tap);
     tpp_contact_t c1_down = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
     tpp_contact_t c1_edge = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 52.0, 40.0, 0.6);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), &c1_down, 1, &ctx_ptr, btns, 4), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(200), &c1_edge, 1, &ctx_ptr, btns, 4), 0);
-    int n = tpp_tap_click_step_contacts(&tap, &cfg, MS(320), NULL, 0, &ctx_idle, btns, 4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), &c1_down, 1, &ctx_1f, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(200), &c1_edge, 1, &ctx_1f, btns, 4), 0);
+    int n = tpp_tap_click_step_contacts(&tap, &cfg, MS(320), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed);
@@ -123,8 +142,8 @@ static void test_tap_thresholds_mapping_and_disqualification(void) {
         tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 40.0, 40.0, 0.6),
         tpp_make_contact(11, TPP_CONTACT_MAKE_TOUCH, 58.0, 40.0, 0.6),
     };
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(400), c2, 2, &ctx_scroll, btns, 4), 0);
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(450), NULL, 0, &ctx_idle, btns, 4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(400), c2, 2, &ctx_2f, btns, 4), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(450), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
     TPP_CHECK(btns[0].pressed);
@@ -136,8 +155,8 @@ static void test_tap_thresholds_mapping_and_disqualification(void) {
         tpp_make_contact(21, TPP_CONTACT_MAKE_TOUCH, 48.0, 40.0, 0.6),
         tpp_make_contact(22, TPP_CONTACT_MAKE_TOUCH, 66.0, 40.0, 0.6),
     };
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(500), c3, 3, &ctx_gesture, btns, 4), 0);
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(560), NULL, 0, &ctx_idle, btns, 4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(500), c3, 3, &ctx_3f, btns, 4), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(560), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
     TPP_CHECK(btns[0].pressed);
@@ -147,15 +166,15 @@ static void test_tap_thresholds_mapping_and_disqualification(void) {
     /* LMR mapping: 2-finger tap emits BTN_MIDDLE, 3-finger tap emits BTN_RIGHT. */
     tpp_config_t cfg_lmr = cfg;
     cfg_lmr.tap_button_map = TPP_TAP_MAP_LMR;
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lmr, MS(570), c2, 2, &ctx_scroll, btns, 4), 0);
-    n = tpp_tap_click_step_contacts(&tap, &cfg_lmr, MS(580), NULL, 0, &ctx_idle, btns, 4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lmr, MS(570), c2, 2, &ctx_2f, btns, 4), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_lmr, MS(580), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
     TPP_CHECK(btns[0].pressed);
     TPP_CHECK(!btns[1].pressed);
 
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lmr, MS(585), c3, 3, &ctx_gesture, btns, 4), 0);
-    n = tpp_tap_click_step_contacts(&tap, &cfg_lmr, MS(595), NULL, 0, &ctx_idle, btns, 4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lmr, MS(585), c3, 3, &ctx_3f, btns, 4), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_lmr, MS(595), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
     TPP_CHECK(btns[0].pressed);
@@ -163,49 +182,49 @@ static void test_tap_thresholds_mapping_and_disqualification(void) {
 
     /* Output buffer limit max_btns caps emitted events without writing past the buffer. */
     tpp_event_button_t tiny[2] = { { 0, false }, { 0xdeadbeefU, true } };
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(600), &c1_down, 1, &ctx_ptr, tiny, 1), 0);
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(650), NULL, 0, &ctx_idle, tiny, 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(600), &c1_down, 1, &ctx_1f, tiny, 1), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(650), NULL, 0, &ctx_0f, tiny, 1);
     TPP_CHECK_EQ_I64(n, 1);
     TPP_CHECK_EQ_U64(tiny[0].code, TPP_BTN_LEFT);
     TPP_CHECK(tiny[0].pressed);
     TPP_CHECK_EQ_U64(tiny[1].code, 0xdeadbeefU);
 
     /* Reject tap past 220 ms duration. */
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1000), &c1_down, 1, &ctx_ptr, btns, 4), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1221), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1000), &c1_down, 1, &ctx_1f, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1221), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
     /* Reject tap past 2.0 mm movement; lift recovers from TPP_TAP_DEAD to TPP_TAP_IDLE. */
     tpp_contact_t c1_far = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 52.05, 40.0, 0.6);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1400), &c1_down, 1, &ctx_ptr, btns, 4), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1430), &c1_far, 1, &ctx_ptr, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1400), &c1_down, 1, &ctx_1f, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1430), &c1_far, 1, &ctx_1f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1460), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1460), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
     /* Disqualify during active scroll and momentum, then recover cleanly on lift. */
-    tpp_tap_frame_ctx_t ctx_scrolling = make_ctx(TPP_MODE_SCROLL);
+    tpp_tap_frame_ctx_t ctx_scrolling = make_ctx(2);
     ctx_scrolling.scroll_active = true;
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1600), c2, 2, &ctx_scrolling, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1650), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1650), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
-    tpp_tap_frame_ctx_t ctx_mom = make_ctx(TPP_MODE_POINTER);
+    tpp_tap_frame_ctx_t ctx_mom = make_ctx(1);
     ctx_mom.had_momentum_before = true;
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1800), &c1_down, 1, &ctx_mom, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1840), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1840), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
-    /* Mode finger-count capping: POINTER caps 2 contacts to 1F, SCROLL caps 3 contacts to 2F. */
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(2000), c2, 2, &ctx_ptr, btns, 4), 0);
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2050), NULL, 0, &ctx_idle, btns, 4);
+    /* Span-guarded eligible_fingers caps wide-span pairs without relying on tpp_mode_t. */
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(2000), c2, 2, &ctx_1f, btns, 4), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2050), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
 
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(2100), c3, 3, &ctx_scroll, btns, 4), 0);
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2150), NULL, 0, &ctx_idle, btns, 4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(2100), c3, 3, &ctx_2f, btns, 4), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2150), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
 }
@@ -214,15 +233,15 @@ static void test_deferred_tap_drag_multitap_and_config_guards(void) {
     tpp_tap_click_t tap;
     tpp_config_t cfg = make_cfg(true);
     tpp_event_button_t btns[4];
-    tpp_tap_frame_ctx_t ctx_idle = make_ctx(TPP_MODE_IDLE);
-    tpp_tap_frame_ctx_t ctx_ptr = make_ctx(TPP_MODE_POINTER);
-    tpp_tap_frame_ctx_t ctx_scroll = make_ctx(TPP_MODE_SCROLL);
+    tpp_tap_frame_ctx_t ctx_0f = make_ctx(0);
+    tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx_2f = make_ctx(2);
 
     /* 1. tick() expires TPP_TAP_TAPPED at exact dt == 180 ms and emits [PRESS, RELEASE]. */
     enter_tapped(&tap, &cfg, MS(100), MS(150));
-    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(329), btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(329), btns, 4, NULL), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TAPPED);
-    int n = tpp_tap_click_tick(&tap, &cfg, MS(330), btns, 4);
+    int n = tpp_tap_click_tick(&tap, &cfg, MS(330), btns, 4, NULL);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed);
@@ -233,7 +252,7 @@ static void test_deferred_tap_drag_multitap_and_config_guards(void) {
 
     /* 2. step_contacts(n=0) agrees with tick() at exact dt == 180 ms. */
     enter_tapped(&tap, &cfg, MS(500), MS(550));
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(730), NULL, 0, &ctx_idle, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(730), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
@@ -241,12 +260,11 @@ static void test_deferred_tap_drag_multitap_and_config_guards(void) {
     /* 3. Finger landing at exact dt == 180 ms flushes first tap and starts fresh TPP_TAP_TOUCHING. */
     enter_tapped(&tap, &cfg, MS(1000), MS(1050));
     tpp_contact_t retouch = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(1230), &retouch, 1, &ctx_ptr, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(1230), &retouch, 1, &ctx_1f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TOUCHING);
-    /* Lifting that fresh touch quickly enters TPP_TAP_TAPPED rather than being swallowed. */
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1270), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1270), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TAPPED);
 
     /* 4. Multi-finger landing during TAPPED flushes first tap and enters DEAD. */
@@ -255,50 +273,46 @@ static void test_deferred_tap_drag_multitap_and_config_guards(void) {
         tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 45.0, 40.0, 0.6),
         tpp_make_contact(4, TPP_CONTACT_MAKE_TOUCH, 65.0, 40.0, 0.6),
     };
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(1620), two, 2, &ctx_scroll, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(1620), two, 2, &ctx_2f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
 
     /* 5. Double-tap, triple-tap, and tap-tap-drag via DRAGGING_OR_DOUBLETAP -> TAPPED. */
     enter_dragging_or_doubletap(&tap, &cfg, MS(2000), MS(2040), MS(2110));
-    /* Lift tap 2 quickly -> releases click #1 and re-enters TAPPED. */
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2150), NULL, 0, &ctx_idle, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2150), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TAPPED);
-    /* Tap 3 lands within 180 ms -> presses click #2. */
     tpp_contact_t tap3 = tpp_make_contact(5, TPP_CONTACT_MAKE_TOUCH, 52.0, 40.0, 0.6);
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2220), &tap3, 1, &ctx_ptr, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2220), &tap3, 1, &ctx_1f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_OR_DOUBLETAP);
-    /* Lift tap 3 quickly -> releases click #2, then timeout fires click #3 (triple-click). */
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2260), NULL, 0, &ctx_idle, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(2260), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TAPPED);
-    n = tpp_tap_click_tick(&tap, &cfg, MS(2440), btns, 4);
+    n = tpp_tap_click_tick(&tap, &cfg, MS(2440), btns, 4, NULL);
     TPP_REQUIRE(n == 2);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
     /* 6. Stationary hold in DRAGGING_OR_DOUBLETAP promotes to DRAGGING on tick() past 220 ms. */
     enter_dragging_or_doubletap(&tap, &cfg, MS(3000), MS(3040), MS(3100));
-    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(3320), btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(3320), btns, 4, NULL), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_OR_DOUBLETAP);
-    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(3321), btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(3321), btns, 4, NULL), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING);
     TPP_CHECK(!tpp_tap_click_needs_tick(&tap, &cfg));
-    /* Lift after hold promotion releases BTN_LEFT directly to IDLE (no extra tap). */
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(3400), NULL, 0, &ctx_idle, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(3400), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
     /* 7. Multi-finger landing during DRAGGING releases BTN_LEFT immediately. */
     enter_confirmed_dragging(&tap, &cfg, MS(4000), MS(4040), MS(4100), MS(4130));
-    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(4160), two, 2, &ctx_scroll, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(4160), two, 2, &ctx_2f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(!btns[0].pressed);
@@ -310,31 +324,27 @@ static void test_deferred_tap_drag_multitap_and_config_guards(void) {
     tpp_config_t cfg_drag_off = cfg;
     cfg_drag_off.tap_drag = false;
 
-    /* Disabling tap_to_click mid-TAPPED discards without clicking. */
     enter_tapped(&tap, &cfg, MS(4500), MS(4540));
     TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_tap_off, false, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
-    /* Disabling tap_drag (with tap_to_click still on) mid-TAPPED flushes [PRESS, RELEASE]. */
     enter_tapped(&tap, &cfg, MS(4700), MS(4740));
     n = tpp_tap_click_on_config_change(&tap, &cfg_drag_off, false, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
-    /* Disabling tap_drag mid-TPP_TAP_TOUCHING preserves the active normal tap. */
     tpp_tap_click_init(&tap);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(5000), &retouch, 1, &ctx_ptr, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(5000), &retouch, 1, &ctx_1f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TOUCHING);
     TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_drag_off, true, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TOUCHING);
-    n = tpp_tap_click_step_contacts(&tap, &cfg_drag_off, MS(5040), NULL, 0, &ctx_idle, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_drag_off, MS(5040), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
 
-    /* Disabling tap_to_click mid-DRAGGING releases BTN_LEFT and keeps DEAD while touching. */
     enter_confirmed_dragging(&tap, &cfg, MS(5200), MS(5240), MS(5300), MS(5330));
-    n = tpp_tap_click_step_contacts(&tap, &cfg_tap_off, MS(5360), &retouch, 1, &ctx_ptr, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_tap_off, MS(5360), &retouch, 1, &ctx_1f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
@@ -343,8 +353,8 @@ static void test_deferred_tap_drag_multitap_and_config_guards(void) {
 static void test_drag_lock_timeout_and_sticky(void) {
     tpp_tap_click_t tap;
     tpp_event_button_t btns[4];
-    tpp_tap_frame_ctx_t ctx_idle = make_ctx(TPP_MODE_IDLE);
-    tpp_tap_frame_ctx_t ctx_ptr = make_ctx(TPP_MODE_POINTER);
+    tpp_tap_frame_ctx_t ctx_0f = make_ctx(0);
+    tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
 
     /* 1. TIMEOUT drag-lock: lift keeps BTN_LEFT held, reposition resumes drag, expiry releases. */
     tpp_config_t cfg_to = make_cfg(true);
@@ -352,25 +362,22 @@ static void test_drag_lock_timeout_and_sticky(void) {
     cfg_to.tap_drag_lock_timeout_s = 0.500;
 
     enter_confirmed_dragging(&tap, &cfg_to, MS(100), MS(140), MS(200), MS(230));
-    /* Lift enters DRAGGING_WAIT without releasing BTN_LEFT. */
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(300), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(300), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_WAIT);
     TPP_CHECK(tpp_tap_click_needs_tick(&tap, &cfg_to));
     TPP_CHECK(tpp_tap_click_is_dragging(&tap));
 
-    /* Re-touch within 500 ms enters DRAGGING_OR_RELEASE, then moving resumes DRAGGING. */
     tpp_contact_t repo_down = tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 20.0, 40.0, 0.6);
     tpp_contact_t repo_move = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 25.0, 40.0, 0.6);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(600), &repo_down, 1, &ctx_ptr, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(600), &repo_down, 1, &ctx_1f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_OR_RELEASE);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(630), &repo_move, 1, &ctx_ptr, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(630), &repo_move, 1, &ctx_1f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING);
 
-    /* Lift again -> DRAGGING_WAIT -> exact 500 ms timeout releases BTN_LEFT. */
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(700), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(700), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_WAIT);
-    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg_to, MS(1199), btns, 4), 0);
-    int n = tpp_tap_click_tick(&tap, &cfg_to, MS(1200), btns, 4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg_to, MS(1199), btns, 4, NULL), 0);
+    int n = tpp_tap_click_tick(&tap, &cfg_to, MS(1200), btns, 4, NULL);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(!btns[0].pressed);
@@ -378,10 +385,10 @@ static void test_drag_lock_timeout_and_sticky(void) {
 
     /* 2. Quick tap during TIMEOUT DRAGGING_WAIT releases immediately without waiting 500 ms. */
     enter_confirmed_dragging(&tap, &cfg_to, MS(2000), MS(2040), MS(2100), MS(2130));
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(2200), NULL, 0, &ctx_idle, btns, 4), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(2300), &repo_down, 1, &ctx_ptr, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(2200), NULL, 0, &ctx_0f, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_to, MS(2300), &repo_down, 1, &ctx_1f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_OR_RELEASE);
-    n = tpp_tap_click_step_contacts(&tap, &cfg_to, MS(2350), NULL, 0, &ctx_idle, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_to, MS(2350), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
@@ -390,7 +397,7 @@ static void test_drag_lock_timeout_and_sticky(void) {
     tpp_config_t cfg_zero_lock = cfg_to;
     cfg_zero_lock.tap_drag_lock_timeout_s = 0.0;
     enter_confirmed_dragging(&tap, &cfg_zero_lock, MS(3000), MS(3040), MS(3100), MS(3130));
-    n = tpp_tap_click_step_contacts(&tap, &cfg_zero_lock, MS(3200), NULL, 0, &ctx_idle, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_zero_lock, MS(3200), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
@@ -400,16 +407,14 @@ static void test_drag_lock_timeout_and_sticky(void) {
     cfg_sticky.tap_drag_lock = TPP_DRAG_LOCK_STICKY;
 
     enter_confirmed_dragging(&tap, &cfg_sticky, MS(4000), MS(4040), MS(4100), MS(4130));
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(4200), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(4200), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_WAIT);
     TPP_CHECK(!tpp_tap_click_needs_tick(&tap, &cfg_sticky));
     TPP_CHECK(tpp_tap_click_is_dragging(&tap));
-    /* Even 10 seconds later, sticky drag-lock stays held. */
-    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg_sticky, MS(14200), btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg_sticky, MS(14200), btns, 4, NULL), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_WAIT);
-    /* Quick tap releases sticky lock. */
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(14300), &repo_down, 1, &ctx_ptr, btns, 4), 0);
-    n = tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(14350), NULL, 0, &ctx_idle, btns, 4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(14300), &repo_down, 1, &ctx_1f, btns, 4), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(14350), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
@@ -417,19 +422,19 @@ static void test_drag_lock_timeout_and_sticky(void) {
     /* 5. Disabling drag-lock mid-DRAGGING_WAIT releases; mid-DRAGGING_OR_RELEASE promotes to DRAGGING. */
     tpp_config_t cfg_no_lock = make_cfg(true);
     enter_confirmed_dragging(&tap, &cfg_sticky, MS(20000), MS(20040), MS(20100), MS(20130));
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(20200), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(20200), NULL, 0, &ctx_0f, btns, 4), 0);
     n = tpp_tap_click_on_config_change(&tap, &cfg_no_lock, false, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
     enter_confirmed_dragging(&tap, &cfg_sticky, MS(21000), MS(21040), MS(21100), MS(21130));
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(21200), NULL, 0, &ctx_idle, btns, 4), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(21300), &repo_down, 1, &ctx_ptr, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(21200), NULL, 0, &ctx_0f, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(21300), &repo_down, 1, &ctx_1f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_OR_RELEASE);
     TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_no_lock, true, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING);
-    n = tpp_tap_click_step_contacts(&tap, &cfg_no_lock, MS(21340), NULL, 0, &ctx_idle, btns, 4);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_no_lock, MS(21340), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
@@ -440,58 +445,62 @@ static void test_clickfinger_handoff_and_multibutton(void) {
     tpp_config_t cfg = make_cfg(true);
     tpp_event_button_t btns[4];
     tpp_click_notify_t notify = TPP_CLICK_NOTIFY_NONE;
-    tpp_tap_frame_ctx_t ctx_idle = make_ctx(TPP_MODE_IDLE);
+    tpp_tap_frame_ctx_t ctx_0f = make_ctx(0);
+    tpp_tap_button_ctx_t pad_1f = make_btn_ctx(1, true, NULL, 0);
+    tpp_tap_button_ctx_t pad_2f = make_btn_ctx(2, true, NULL, 0);
+    tpp_tap_button_ctx_t pad_3f = make_btn_ctx(3, true, NULL, 0);
+    tpp_tap_button_ctx_t nonpad_1f = make_btn_ctx(1, false, NULL, 0);
 
     /* 1. Buttonpad 1/2/3-finger clickfinger routing and release tracking. */
     tpp_tap_click_init(&tap);
-    int n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, true, btns, 4, &notify);
+    int n = tpp_tap_click_step_button(&tap, &cfg, MS(10), &pad_1f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed);
     TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(20), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_UP);
 
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_SCROLL, true, TPP_BTN_LEFT, true, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(30), &pad_2f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
     TPP_CHECK(btns[0].pressed);
     TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_NONE);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(40), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
     TPP_CHECK(!btns[0].pressed);
 
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_GESTURE, true, TPP_BTN_LEFT, true, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(50), &pad_3f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
     TPP_CHECK(btns[0].pressed);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_IDLE, true, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(60), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
     TPP_CHECK(!btns[0].pressed);
 
     /* Non-buttonpad passes BTN_MIDDLE through directly and accepts NULL click_notify_out. */
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, false, TPP_BTN_MIDDLE, true, btns, 4, NULL);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(70), &nonpad_1f, TPP_BTN_MIDDLE, true, btns, 4, NULL);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
     TPP_CHECK(btns[0].pressed);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, false, TPP_BTN_MIDDLE, false, btns, 4, NULL);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(80), &nonpad_1f, TPP_BTN_MIDDLE, false, btns, 4, NULL);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
     TPP_CHECK(!btns[0].pressed);
 
     /* 2. Physical BTN_LEFT during TAPPED cancels pending tap and emits one press (no double-click). */
     enter_tapped(&tap, &cfg, MS(100), MS(140));
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, true, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(160), &pad_1f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed);
     TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(180), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(!btns[0].pressed);
@@ -499,7 +508,7 @@ static void test_clickfinger_handoff_and_multibutton(void) {
 
     /* 3. Non-left physical click during TAPPED flushes [LEFT_PRESS, LEFT_RELEASE] then presses RIGHT. */
     enter_tapped(&tap, &cfg, MS(300), MS(340));
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_SCROLL, true, TPP_BTN_LEFT, true, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(360), &pad_2f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 3);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed);
@@ -508,18 +517,18 @@ static void test_clickfinger_handoff_and_multibutton(void) {
     TPP_CHECK_EQ_U64(btns[2].code, TPP_BTN_RIGHT);
     TPP_CHECK(btns[2].pressed);
     TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_NONE);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(380), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
     TPP_CHECK(!btns[0].pressed);
 
     /* 4. Seamless BTN_LEFT handoff across DRAGGING_OR_DOUBLETAP, DRAGGING, and DRAGGING_WAIT. */
     enter_dragging_or_doubletap(&tap, &cfg, MS(500), MS(540), MS(600));
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, true, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(620), &pad_1f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_CHECK_EQ_I64(n, 0);
     TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
     TPP_CHECK(tpp_tap_click_is_dragging(&tap));
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(640), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(!btns[0].pressed);
@@ -527,55 +536,362 @@ static void test_clickfinger_handoff_and_multibutton(void) {
     tpp_config_t cfg_sticky = make_cfg(true);
     cfg_sticky.tap_drag_lock = TPP_DRAG_LOCK_STICKY;
     enter_confirmed_dragging(&tap, &cfg_sticky, MS(800), MS(840), MS(900), MS(930));
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(960), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_sticky, MS(960), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_WAIT);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, true, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg_sticky, MS(980), &pad_1f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_CHECK_EQ_I64(n, 0);
     TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg_sticky, MS(1000), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(!btns[0].pressed);
 
     /* 5. Non-left press mid-DRAGGING releases LEFT and presses RIGHT. */
     enter_confirmed_dragging(&tap, &cfg, MS(1500), MS(1540), MS(1600), MS(1630));
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_SCROLL, true, TPP_BTN_LEFT, true, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(1650), &pad_2f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_U64(btns[1].code, TPP_BTN_RIGHT);
     TPP_CHECK(btns[1].pressed);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(1670), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
     TPP_CHECK(!btns[0].pressed);
 
-    /* 6. Multi-button non-buttonpad: pressing and releasing BTN_RIGHT does not drop held BTN_LEFT. */
+    /* 6. Multi-button non-buttonpad: independent BTN_LEFT and BTN_RIGHT press/release tracking. */
     tpp_tap_click_init(&tap);
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, false, TPP_BTN_LEFT, true, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(1700), &nonpad_1f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, false, TPP_BTN_RIGHT, true, btns, 4, &notify), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, false, TPP_BTN_RIGHT, false, btns, 4, &notify), 0);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(btns[0].pressed);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(1710), &nonpad_1f, TPP_BTN_RIGHT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK(btns[0].pressed);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(1720), &nonpad_1f, TPP_BTN_RIGHT, false, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK(!btns[0].pressed);
     TPP_CHECK(tpp_tap_click_is_dragging(&tap));
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, false, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(1730), &nonpad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK(!tpp_tap_click_is_dragging(&tap));
 
-    /* 7. cancel_all() emits nothing in TAPPED, and releases held physical/drag buttons. */
+    /* 7. cancel_all() emits nothing in TAPPED, and releases all held physical buttons. */
     enter_tapped(&tap, &cfg, MS(2000), MS(2040));
     TPP_CHECK_EQ_I64(tpp_tap_click_cancel_all(&tap, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, false, TPP_BTN_RIGHT, true, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(2100), &nonpad_1f, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(2110), &nonpad_1f, TPP_BTN_RIGHT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     n = tpp_tap_click_cancel_all(&tap, btns, 4);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_U64(btns[1].code, TPP_BTN_RIGHT);
+    TPP_CHECK(!btns[1].pressed);
+    TPP_CHECK(!tpp_tap_click_is_dragging(&tap));
+}
+
+static void test_button_areas_click_none_and_left_handed(void) {
+    tpp_tap_click_t tap;
+    tpp_event_button_t btns[4];
+    tpp_click_notify_t notify = TPP_CLICK_NOTIFY_NONE;
+
+    /* 1. BUTTON_AREAS (default 3-zone: left, middle [37.5%..62.5%], right, and main body). */
+    tpp_config_t cfg_areas = make_cfg(false);
+    cfg_areas.click_method = TPP_CLICK_METHOD_BUTTON_AREAS;
+
+    tpp_tap_click_init(&tap);
+    tpp_contact_t c_bl = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 20.0, 5.0, 0.6);
+    tpp_contact_t c_bm = tpp_make_contact(2, TPP_CONTACT_TOUCHING, 60.0, 5.0, 0.6);
+    tpp_contact_t c_br = tpp_make_contact(3, TPP_CONTACT_TOUCHING, 115.0, 3.0, 0.6);
+    tpp_contact_t c_main = tpp_make_contact(4, TPP_CONTACT_TOUCHING, 100.0, 30.0, 0.6);
+
+    tpp_tap_button_ctx_t ctx_bl = make_btn_ctx(1, true, &c_bl, 1);
+    int n = tpp_tap_click_step_button(&tap, &cfg_areas, MS(10), &ctx_bl, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas, MS(20), &ctx_bl, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    tpp_tap_button_ctx_t ctx_bm = make_btn_ctx(1, true, &c_bm, 1);
+    n = tpp_tap_click_step_button(&tap, &cfg_areas, MS(30), &ctx_bm, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
+    TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_NONE);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas, MS(40), &ctx_bm, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    tpp_tap_button_ctx_t ctx_br = make_btn_ctx(1, true, &c_br, 1);
+    n = tpp_tap_click_step_button(&tap, &cfg_areas, MS(50), &ctx_br, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas, MS(60), &ctx_br, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    tpp_tap_button_ctx_t ctx_main = make_btn_ctx(1, true, &c_main, 1);
+    n = tpp_tap_click_step_button(&tap, &cfg_areas, MS(70), &ctx_main, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas, MS(80), &ctx_main, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    /* Lowest-Y contact in bottom strip wins when an upper finger is also down. */
+    tpp_contact_t upper_and_br[2] = { c_main, c_br };
+    tpp_tap_button_ctx_t ctx_two = make_btn_ctx(2, true, upper_and_br, 2);
+    n = tpp_tap_click_step_button(&tap, &cfg_areas, MS(90), &ctx_two, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas, MS(100), &ctx_two, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    /* Short pad (height = 50 mm -> strip_h = 7.5 mm): y = 8.5 mm is main body (LEFT). */
+    tpp_contact_t c_short_main = tpp_make_contact(5, TPP_CONTACT_TOUCHING, 100.0, 8.5, 0.6);
+    tpp_tap_button_ctx_t ctx_short = make_btn_ctx(1, true, &c_short_main, 1);
+    ctx_short.pad_height_mm = 50.0;
+    n = tpp_tap_click_step_button(&tap, &cfg_areas, MS(110), &ctx_short, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas, MS(120), &ctx_short, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    /* 2. BUTTON_AREAS + left_handed: swaps bottom-left/bottom-right, keeps middle & main body. */
+    tpp_config_t cfg_areas_lh = cfg_areas;
+    cfg_areas_lh.left_handed = true;
+
+    n = tpp_tap_click_step_button(&tap, &cfg_areas_lh, MS(130), &ctx_bl, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas_lh, MS(140), &ctx_bl, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    n = tpp_tap_click_step_button(&tap, &cfg_areas_lh, MS(150), &ctx_br, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas_lh, MS(160), &ctx_br, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    n = tpp_tap_click_step_button(&tap, &cfg_areas_lh, MS(170), &ctx_bm, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas_lh, MS(180), &ctx_bm, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    n = tpp_tap_click_step_button(&tap, &cfg_areas_lh, MS(190), &ctx_main, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas_lh, MS(200), &ctx_main, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    /* 3. BUTTON_AREAS + middle_button_emulation: center zone disappears, L+R halves emit MIDDLE. */
+    tpp_config_t cfg_areas_mid = cfg_areas;
+    cfg_areas_mid.middle_button_emulation = true;
+
+    tpp_contact_t c_mid_left = tpp_make_contact(6, TPP_CONTACT_TOUCHING, 55.0, 5.0, 0.6);
+    tpp_contact_t c_mid_right = tpp_make_contact(7, TPP_CONTACT_TOUCHING, 65.0, 5.0, 0.6);
+    tpp_tap_button_ctx_t ctx_ml = make_btn_ctx(1, true, &c_mid_left, 1);
+    n = tpp_tap_click_step_button(&tap, &cfg_areas_mid, MS(210), &ctx_ml, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas_mid, MS(220), &ctx_ml, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    tpp_tap_button_ctx_t ctx_mr = make_btn_ctx(1, true, &c_mid_right, 1);
+    n = tpp_tap_click_step_button(&tap, &cfg_areas_mid, MS(230), &ctx_mr, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas_mid, MS(240), &ctx_mr, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    tpp_contact_t both_halves[2] = { c_bl, c_br };
+    tpp_tap_button_ctx_t ctx_both = make_btn_ctx(2, true, both_halves, 2);
+    n = tpp_tap_click_step_button(&tap, &cfg_areas_mid, MS(250), &ctx_both, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_areas_mid, MS(260), &ctx_both, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    /* 4. TPP_CLICK_METHOD_NONE always emits BTN_LEFT on clickpad regardless of fingers or area. */
+    tpp_config_t cfg_none = make_cfg(false);
+    cfg_none.click_method = TPP_CLICK_METHOD_NONE;
+    cfg_none.left_handed = true;
+    n = tpp_tap_click_step_button(&tap, &cfg_none, MS(270), &ctx_two, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_none, MS(280), &ctx_two, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    /* 5. left_handed does NOT swap clickfinger or tap-to-click, but DOES swap non-buttonpad switches. */
+    tpp_config_t cfg_lh = make_cfg(false);
+    cfg_lh.left_handed = true;
+    tpp_tap_button_ctx_t pad_2f = make_btn_ctx(2, true, NULL, 0);
+    n = tpp_tap_click_step_button(&tap, &cfg_lh, MS(300), &pad_2f, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_lh, MS(310), &pad_2f, TPP_BTN_LEFT, false, btns, 4, &notify), 1);
+
+    tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx_0f = make_ctx(0);
+    /* Lift after the physical click so TPP_TAP_DEAD clears to TPP_TAP_IDLE before tapping. */
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lh, MS(315), NULL, 0, &ctx_0f, btns, 4), 0);
+    tpp_contact_t tap1 = tpp_make_contact(9, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lh, MS(320), &tap1, 1, &ctx_1f, btns, 4), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_lh, MS(360), NULL, 0, &ctx_0f, btns, 4);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+
+    tpp_tap_button_ctx_t nonpad = make_btn_ctx(1, false, NULL, 0);
+    n = tpp_tap_click_step_button(&tap, &cfg_lh, MS(400), &nonpad, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_NONE);
+    /* Toggling left_handed off mid-hold still releases the pressed virtual BTN_RIGHT. */
+    tpp_config_t cfg_rh = make_cfg(false);
+    n = tpp_tap_click_step_button(&tap, &cfg_rh, MS(420), &nonpad, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
     TPP_CHECK(!btns[0].pressed);
-    TPP_CHECK_EQ_U64(tap.held_virtual_btn, 0ULL);
-    TPP_CHECK_EQ_U64(tap.held_phys_btn, 0ULL);
+
+    n = tpp_tap_click_step_button(&tap, &cfg_lh, MS(440), &nonpad, TPP_BTN_RIGHT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
+    n = tpp_tap_click_step_button(&tap, &cfg_lh, MS(460), &nonpad, TPP_BTN_RIGHT, false, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_UP);
+}
+
+static void test_middle_button_emulation_fsm(void) {
+    tpp_tap_click_t tap;
+    tpp_config_t cfg = make_cfg(true);
+    cfg.middle_button_emulation = true;
+    tpp_event_button_t btns[8];
+    tpp_click_notify_t notify = TPP_CLICK_NOTIFY_NONE;
+    tpp_tap_button_ctx_t nonpad = make_btn_ctx(1, false, NULL, 0);
+
+    /* 1. L then R within 50 ms (49 ms) emits BTN_MIDDLE; first lift releases, second lift is silent. */
+    tpp_tap_click_init(&tap);
+    int n = tpp_tap_click_step_button(&tap, &cfg, MS(100), &nonpad, TPP_BTN_LEFT, true, btns, 8, &notify);
+    TPP_CHECK_EQ_I64(n, 0);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_LEFT_MAYBE);
+    TPP_CHECK(tpp_tap_click_needs_tick(&tap, &cfg));
+    TPP_CHECK(tpp_tap_click_is_dragging(&tap));
+
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(149), &nonpad, TPP_BTN_RIGHT, true, btns, 8, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
+    TPP_CHECK(btns[0].pressed);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_BOTH);
+    TPP_CHECK(!tpp_tap_click_needs_tick(&tap, &cfg));
+
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(200), &nonpad, TPP_BTN_LEFT, false, btns, 8, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_LEFT_UP);
+
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(210), &nonpad, TPP_BTN_RIGHT, false, btns, 8, &notify);
+    TPP_CHECK_EQ_I64(n, 0);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_IDLE);
+    TPP_CHECK(!tpp_tap_click_is_dragging(&tap));
+
+    /* 2. R then L within 50 ms, R lifts (RIGHT_UP), re-pressing R works while L stays absorbed. */
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(300), &nonpad, TPP_BTN_RIGHT, true, btns, 8, &notify);
+    TPP_CHECK_EQ_I64(n, 0);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_RIGHT_MAYBE);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(320), &nonpad, TPP_BTN_LEFT, true, btns, 8, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
+    TPP_CHECK(btns[0].pressed);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(350), &nonpad, TPP_BTN_RIGHT, false, btns, 8, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_RIGHT_UP);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(360), &nonpad, TPP_BTN_RIGHT, true, btns, 8, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK(btns[0].pressed);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(370), &nonpad, TPP_BTN_LEFT, false, btns, 8, &notify);
+    TPP_CHECK_EQ_I64(n, 0);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_IDLE);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(380), &nonpad, TPP_BTN_RIGHT, false, btns, 8, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    TPP_CHECK(!btns[0].pressed);
+
+    /* 3. Quick single click (< 50 ms) emits [PRESS, RELEASE] immediately on lift (and honors left_handed). */
+    tpp_config_t cfg_lh = cfg;
+    cfg_lh.left_handed = true;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_lh, MS(500), &nonpad, TPP_BTN_RIGHT, true, btns, 8, &notify), 0);
+    n = tpp_tap_click_step_button(&tap, &cfg_lh, MS(530), &nonpad, TPP_BTN_RIGHT, false, btns, 8, &notify);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(btns[0].pressed);
+    TPP_CHECK_EQ_U64(btns[1].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[1].pressed);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_IDLE);
+
+    /* 4. Exact 50 ms timeout in tick() flushes pending press with click_notify == DOWN. */
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg, MS(700), &nonpad, TPP_BTN_LEFT, true, btns, 8, &notify), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(749), btns, 8, &notify), 0);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_LEFT_MAYBE);
+    n = tpp_tap_click_tick(&tap, &cfg, MS(750), btns, 8, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(btns[0].pressed);
+    TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_IDLE);
+    TPP_CHECK(!tpp_tap_click_needs_tick(&tap, &cfg));
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(800), &nonpad, TPP_BTN_LEFT, false, btns, 8, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_UP);
+
+    /* 5. Exact 50 ms boundary in step_button() agrees with tick(): flushes LEFT and presses RIGHT. */
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg, MS(900), &nonpad, TPP_BTN_LEFT, true, btns, 8, &notify), 0);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(950), &nonpad, TPP_BTN_RIGHT, true, btns, 8, &notify);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(btns[0].pressed);
+    TPP_CHECK_EQ_U64(btns[1].code, TPP_BTN_RIGHT);
+    TPP_CHECK(btns[1].pressed);
+    TPP_CHECK_EQ_I64(tap.middle_emu_state, TPP_MIDDLE_IDLE);
+    TPP_CHECK_EQ_I64(tpp_tap_click_cancel_all(&tap, btns, 8), 2);
+
+    /* 6. Disabling middle_button_emulation mid-MAYBE flushes; mid-BOTH keeps MIDDLE until release. */
+    tpp_config_t cfg_off = cfg;
+    cfg_off.middle_button_emulation = false;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg, MS(1100), &nonpad, TPP_BTN_LEFT, true, btns, 8, &notify), 0);
+    n = tpp_tap_click_on_config_change(&tap, &cfg_off, false, btns, 8);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(btns[0].pressed);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_off, MS(1120), &nonpad, TPP_BTN_LEFT, false, btns, 8, &notify), 1);
+
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg, MS(1200), &nonpad, TPP_BTN_LEFT, true, btns, 8, &notify), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg, MS(1210), &nonpad, TPP_BTN_RIGHT, true, btns, 8, &notify), 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_off, false, btns, 8), 0);
+    n = tpp_tap_click_cancel_all(&tap, btns, 8);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_MIDDLE);
+    TPP_CHECK(!btns[0].pressed);
+
+    /* 7. Mid-DRAGGING handoff (timeout flushes LEFT silently) vs chord abort (L+R releases LEFT, presses MIDDLE). */
+    enter_confirmed_dragging(&tap, &cfg, MS(1400), MS(1440), MS(1500), MS(1530));
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg, MS(1560), &nonpad, TPP_BTN_LEFT, true, btns, 8, &notify), 0);
+    n = tpp_tap_click_tick(&tap, &cfg, MS(1610), btns, 8, &notify);
+    TPP_CHECK_EQ_I64(n, 0);
+    TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(1650), &nonpad, TPP_BTN_LEFT, false, btns, 8, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[0].pressed);
+
+    enter_confirmed_dragging(&tap, &cfg, MS(1800), MS(1840), MS(1900), MS(1930));
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg, MS(1960), &nonpad, TPP_BTN_LEFT, true, btns, 8, &notify), 0);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(1980), &nonpad, TPP_BTN_RIGHT, true, btns, 8, &notify);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_U64(btns[1].code, TPP_BTN_MIDDLE);
+    TPP_CHECK(btns[1].pressed);
 }
 
 static void test_enable_tap_to_click_mid_physical_click_no_double_click(void) {
@@ -585,37 +901,38 @@ static void test_enable_tap_to_click_mid_physical_click_no_double_click(void) {
     tpp_config_t cfg_on = make_cfg(false);
     tpp_event_button_t btns[4];
     tpp_click_notify_t notify = TPP_CLICK_NOTIFY_NONE;
-    tpp_tap_frame_ctx_t ctx_ptr = make_ctx(TPP_MODE_POINTER);
-    tpp_tap_frame_ctx_t ctx_idle = make_ctx(TPP_MODE_IDLE);
+    tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx_0f = make_ctx(0);
+    tpp_tap_button_ctx_t pad_1f = make_btn_ctx(1, true, NULL, 0);
 
     tpp_tap_click_init(&tap);
     tpp_contact_t finger = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
 
     /* 1. Physical click on a toggle UI that re-enables tap_to_click before finger lift. */
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_off, MS(100), &finger, 1, &ctx_ptr, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_off, MS(100), &finger, 1, &ctx_1f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
-    int n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, true, btns, 4, &notify);
+    int n = tpp_tap_click_step_button(&tap, &cfg_off, MS(108), &pad_1f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(btns[0].pressed);
 
     finger.state = TPP_CONTACT_TOUCHING;
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_off, MS(116), &finger, 1, &ctx_ptr, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_off, MS(116), &finger, 1, &ctx_1f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
 
-    n = tpp_tap_click_step_button(&tap, TPP_MODE_POINTER, true, TPP_BTN_LEFT, false, btns, 4, &notify);
+    n = tpp_tap_click_step_button(&tap, &cfg_off, MS(124), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_on, true, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
 
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(132), &finger, 1, &ctx_ptr, btns, 4), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(148), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(132), &finger, 1, &ctx_1f, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(148), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
     /* Subsequent fresh tap works normally. */
     tpp_contact_t fresh = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(200), &fresh, 1, &ctx_ptr, btns, 4), 0);
-    n = tpp_tap_click_step_contacts(&tap, &cfg_on, MS(240), NULL, 0, &ctx_idle, btns, 4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(200), &fresh, 1, &ctx_1f, btns, 4), 0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg_on, MS(240), NULL, 0, &ctx_0f, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
 
@@ -623,8 +940,8 @@ static void test_enable_tap_to_click_mid_physical_click_no_double_click(void) {
     tpp_tap_click_init(&tap);
     TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_on, true, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(400), &fresh, 1, &ctx_ptr, btns, 4), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(440), NULL, 0, &ctx_idle, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(400), &fresh, 1, &ctx_1f, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_on, MS(440), NULL, 0, &ctx_0f, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 }
 
@@ -633,6 +950,8 @@ int main(void) {
     TPP_RUN_TEST(test_deferred_tap_drag_multitap_and_config_guards);
     TPP_RUN_TEST(test_drag_lock_timeout_and_sticky);
     TPP_RUN_TEST(test_clickfinger_handoff_and_multibutton);
+    TPP_RUN_TEST(test_button_areas_click_none_and_left_handed);
+    TPP_RUN_TEST(test_middle_button_emulation_fsm);
     TPP_RUN_TEST(test_enable_tap_to_click_mid_physical_click_no_double_click);
 
     int rc = tpp_test_finish();

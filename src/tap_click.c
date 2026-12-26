@@ -29,6 +29,38 @@ static bool tap_is_holding_left(tpp_tap_state_t state) {
            state == TPP_TAP_DRAGGING_OR_RELEASE;
 }
 
+static int phys_btn_slot(uint32_t phys_btn_code) {
+    if (phys_btn_code == TPP_BTN_LEFT) return 0;
+    if (phys_btn_code == TPP_BTN_RIGHT) return 1;
+    if (phys_btn_code == TPP_BTN_MIDDLE) return 2;
+    return -1;
+}
+
+static bool tap_has_held_physical_btn(const tpp_tap_click_t *tap) {
+    return (tap->held_virtual_for_phys[0] |
+            tap->held_virtual_for_phys[1] |
+            tap->held_virtual_for_phys[2]) != 0U;
+}
+
+static bool tap_is_holding_physical_left(const tpp_tap_click_t *tap) {
+    return tap->held_virtual_for_phys[0] == TPP_BTN_LEFT ||
+           tap->held_virtual_for_phys[1] == TPP_BTN_LEFT ||
+           tap->held_virtual_for_phys[2] == TPP_BTN_LEFT;
+}
+
+static bool tap_middle_emu_waiting(const tpp_tap_click_t *tap) {
+    return tap->middle_emu_state == TPP_MIDDLE_LEFT_MAYBE ||
+           tap->middle_emu_state == TPP_MIDDLE_RIGHT_MAYBE;
+}
+
+static bool tap_middle_emu_holding(const tpp_tap_click_t *tap) {
+    return tap_middle_emu_waiting(tap) || tap->middle_emu_state == TPP_MIDDLE_BOTH;
+}
+
+static bool tap_middle_emu_expired(const tpp_tap_click_t *tap, uint64_t t_ns) {
+    return tpp_ns_diff_s(t_ns, tap->middle_emu_down_ns) >= TPP_MIDDLE_EMU_TIMEOUT_S;
+}
+
 static bool tap_exceeded_duration(const tpp_tap_click_t *tap, uint64_t t_ns) {
     return tpp_ns_diff_s(t_ns, tap->touch_down_ns) > TPP_TAP_MAX_DURATION_S;
 }
@@ -82,6 +114,12 @@ static void reset_tap_tracking(tpp_tap_click_t *tap) {
     tap->lift_ns = 0;
     tap->max_fingers = 0;
     tap->n_anchors = 0;
+}
+
+static void reset_middle_emu(tpp_tap_click_t *tap) {
+    tap->middle_emu_state = TPP_MIDDLE_IDLE;
+    tap->middle_emu_down_ns = 0;
+    tap->middle_emu_pending_virtual = 0;
 }
 
 static void record_anchors(tpp_tap_click_t *tap, const tpp_contact_t *contacts, int n_contacts) {
@@ -157,8 +195,9 @@ static int finish_drag_lift(tpp_tap_click_t *tap,
 
 static int abort_held_drag(tpp_tap_click_t *tap,
                            tpp_event_button_t *out_btns,
-                           int max_btns) {
-    int n_out = push_btn(out_btns, max_btns, 0, TPP_BTN_LEFT, false);
+                           int max_btns,
+                           int n_out) {
+    n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
     reset_tap_tracking(tap);
     tap->state = TPP_TAP_DEAD;
     return n_out;
@@ -177,22 +216,139 @@ static uint32_t resolve_tap_button(int max_fingers, uint32_t tap_button_map) {
     return 0;
 }
 
-static uint32_t resolve_virtual_button(tpp_mode_t mode,
-                                       bool is_buttonpad,
-                                       uint32_t phys_btn_code) {
-    if (!is_buttonpad || phys_btn_code != TPP_BTN_LEFT) {
+static uint32_t map_physical_button(uint32_t phys_btn_code, bool left_handed) {
+    if (!left_handed) {
         return phys_btn_code;
     }
-    switch (mode) {
-    case TPP_MODE_SCROLL:
-        return TPP_BTN_RIGHT;
-    case TPP_MODE_GESTURE:
+    if (phys_btn_code == TPP_BTN_LEFT) return TPP_BTN_RIGHT;
+    if (phys_btn_code == TPP_BTN_RIGHT) return TPP_BTN_LEFT;
+    return phys_btn_code;
+}
+
+static uint32_t resolve_button_area(const tpp_config_t *cfg,
+                                    const tpp_tap_button_ctx_t *btn_ctx) {
+    if (btn_ctx->pad_width_mm <= 0.0 || btn_ctx->pad_height_mm <= 0.0 ||
+        !btn_ctx->contacts || btn_ctx->n_contacts <= 0) {
+        return TPP_BTN_LEFT;
+    }
+
+    double strip_h = fmin(btn_ctx->pad_height_mm * TPP_BUTTON_AREA_HEIGHT_RATIO,
+                          TPP_BUTTON_AREA_MAX_HEIGHT_MM);
+
+    if (cfg->middle_button_emulation) {
+        bool has_left = false;
+        bool has_right = false;
+        double mid_x = 0.5 * btn_ctx->pad_width_mm;
+        for (int i = 0; i < btn_ctx->n_contacts; i++) {
+            const tpp_contact_t *c = &btn_ctx->contacts[i];
+            if (c->y_mm > strip_h) continue;
+            if (c->x_mm < mid_x) {
+                has_left = true;
+            } else {
+                has_right = true;
+            }
+        }
+        if (has_left && has_right) return TPP_BTN_MIDDLE;
+        if (has_right) return map_physical_button(TPP_BTN_RIGHT, cfg->left_handed);
+        if (has_left) return map_physical_button(TPP_BTN_LEFT, cfg->left_handed);
+        return TPP_BTN_LEFT;
+    }
+
+    const tpp_contact_t *lowest = NULL;
+    for (int i = 0; i < btn_ctx->n_contacts; i++) {
+        const tpp_contact_t *c = &btn_ctx->contacts[i];
+        if (c->y_mm > strip_h) continue;
+        if (!lowest || c->y_mm < lowest->y_mm) {
+            lowest = c;
+        }
+    }
+    if (!lowest) {
+        return TPP_BTN_LEFT;
+    }
+
+    double x_ratio = lowest->x_mm / btn_ctx->pad_width_mm;
+    if (x_ratio >= TPP_BUTTON_AREA_MIDDLE_MIN_X && x_ratio <= TPP_BUTTON_AREA_MIDDLE_MAX_X) {
         return TPP_BTN_MIDDLE;
-    case TPP_MODE_IDLE:
-    case TPP_MODE_POINTER:
+    }
+    if (x_ratio > TPP_BUTTON_AREA_MIDDLE_MAX_X) {
+        return map_physical_button(TPP_BTN_RIGHT, cfg->left_handed);
+    }
+    return map_physical_button(TPP_BTN_LEFT, cfg->left_handed);
+}
+
+static uint32_t resolve_virtual_button(const tpp_config_t *cfg,
+                                       const tpp_tap_button_ctx_t *btn_ctx,
+                                       uint32_t phys_btn_code) {
+    if (!btn_ctx->is_buttonpad || phys_btn_code != TPP_BTN_LEFT) {
+        return map_physical_button(phys_btn_code, cfg->left_handed);
+    }
+
+    switch ((tpp_click_method_t)cfg->click_method) {
+    case TPP_CLICK_METHOD_CLICKFINGER:
+        if (btn_ctx->eligible_fingers == 2) return TPP_BTN_RIGHT;
+        if (btn_ctx->eligible_fingers >= 3) return TPP_BTN_MIDDLE;
+        return TPP_BTN_LEFT;
+
+    case TPP_CLICK_METHOD_BUTTON_AREAS:
+        return resolve_button_area(cfg, btn_ctx);
+
+    case TPP_CLICK_METHOD_NONE:
         return TPP_BTN_LEFT;
     }
     return TPP_BTN_LEFT;
+}
+
+static int apply_resolved_press(tpp_tap_click_t *tap,
+                                int phys_slot,
+                                uint32_t virtual_btn,
+                                tpp_event_button_t *out_btns,
+                                int max_btns,
+                                int n_out,
+                                tpp_click_notify_t *click_notify_out) {
+    if (phys_slot >= 0 && tap->held_virtual_for_phys[phys_slot] != 0U) {
+        return n_out;
+    }
+
+    if (tap->state == TPP_TAP_TAPPED) {
+        if (virtual_btn != TPP_BTN_LEFT) {
+            n_out = push_click(out_btns, max_btns, n_out, TPP_BTN_LEFT);
+        }
+        reset_tap_tracking(tap);
+    } else if (tap_is_holding_left(tap->state)) {
+        if (virtual_btn == TPP_BTN_LEFT) {
+            /* Hand off the held tap-drag BTN_LEFT to physical tracking without a duplicate press. */
+            reset_tap_tracking(tap);
+            tap->state = TPP_TAP_DEAD;
+            if (phys_slot >= 0) {
+                tap->held_virtual_for_phys[phys_slot] = TPP_BTN_LEFT;
+            }
+            if (click_notify_out) *click_notify_out = TPP_CLICK_NOTIFY_DOWN;
+            return n_out;
+        }
+        n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
+        reset_tap_tracking(tap);
+    }
+
+    tap->state = TPP_TAP_DEAD;
+    if (phys_slot >= 0) {
+        tap->held_virtual_for_phys[phys_slot] = virtual_btn;
+    }
+    n_out = push_btn(out_btns, max_btns, n_out, virtual_btn, true);
+    if (virtual_btn == TPP_BTN_LEFT && click_notify_out) {
+        *click_notify_out = TPP_CLICK_NOTIFY_DOWN;
+    }
+    return n_out;
+}
+
+static int flush_middle_emu_maybe(tpp_tap_click_t *tap,
+                                  tpp_event_button_t *out_btns,
+                                  int max_btns,
+                                  int n_out,
+                                  tpp_click_notify_t *click_notify_out) {
+    int slot = (tap->middle_emu_state == TPP_MIDDLE_LEFT_MAYBE) ? 0 : 1;
+    uint32_t virtual_btn = tap->middle_emu_pending_virtual;
+    reset_middle_emu(tap);
+    return apply_resolved_press(tap, slot, virtual_btn, out_btns, max_btns, n_out, click_notify_out);
 }
 
 void tpp_tap_click_init(tpp_tap_click_t *tap) {
@@ -217,17 +373,15 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         return tpp_tap_click_on_config_change(tap, cfg, n_non_palm > 0, out_btns, max_btns);
     }
 
-    /* Cap effective finger count using the span-guarded mode so wide palm pairs do not read as 2-finger taps. */
-    int effective_fingers = n_non_palm;
-    if (ctx->mode == TPP_MODE_POINTER && effective_fingers > 1) {
-        effective_fingers = 1;
-    } else if (ctx->mode == TPP_MODE_SCROLL && effective_fingers > 2) {
-        effective_fingers = 2;
-    }
+    int effective_fingers = ctx->eligible_fingers;
+    if (effective_fingers < 0) effective_fingers = 0;
+    if (effective_fingers > n_non_palm) effective_fingers = n_non_palm;
 
+    bool phys_held = tap_has_held_physical_btn(tap) || (tap->middle_emu_state == TPP_MIDDLE_BOTH);
     bool disqualify = ctx->had_momentum_before ||
                       ctx->momentum_cancelled ||
-                      (tap->held_virtual_btn != 0) ||
+                      phys_held ||
+                      tap_middle_emu_waiting(tap) ||
                       ctx->scroll_active;
 
     int n_out = 0;
@@ -237,7 +391,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         if (n_non_palm == 0) {
             return 0;
         }
-        if (disqualify) {
+        if (disqualify || effective_fingers == 0) {
             tap->state = TPP_TAP_DEAD;
             return 0;
         }
@@ -303,7 +457,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
 
         n_out = push_click(out_btns, max_btns, n_out, TPP_BTN_LEFT);
         reset_tap_tracking(tap);
-        if (expired && !disqualify) {
+        if (expired && !disqualify && effective_fingers > 0) {
             begin_touch_tracking(tap, TPP_TAP_TOUCHING, t_ns, effective_fingers,
                                  non_palm_contacts, n_non_palm);
         } else {
@@ -326,8 +480,8 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
             return n_out;
         }
 
-        if (!tap_drag_enabled(cfg) || effective_fingers > 1 || tap->held_virtual_btn != 0) {
-            return abort_held_drag(tap, out_btns, max_btns);
+        if (!tap_drag_enabled(cfg) || effective_fingers > 1 || phys_held) {
+            return abort_held_drag(tap, out_btns, max_btns, n_out);
         }
 
         if (should_promote_to_dragging(tap, t_ns, non_palm_contacts, n_non_palm)) {
@@ -340,8 +494,8 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
             return finish_drag_lift(tap, cfg, t_ns, out_btns, max_btns);
         }
 
-        if (!tap_drag_enabled(cfg) || effective_fingers > 1 || tap->held_virtual_btn != 0) {
-            return abort_held_drag(tap, out_btns, max_btns);
+        if (!tap_drag_enabled(cfg) || effective_fingers > 1 || phys_held) {
+            return abort_held_drag(tap, out_btns, max_btns, n_out);
         }
         return 0;
 
@@ -362,7 +516,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
             return 0;
         }
 
-        return abort_held_drag(tap, out_btns, max_btns);
+        return abort_held_drag(tap, out_btns, max_btns, n_out);
     }
 
     case TPP_TAP_DRAGGING_OR_RELEASE:
@@ -375,8 +529,8 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
             return n_out;
         }
 
-        if (!tap_drag_enabled(cfg) || effective_fingers > 1 || tap->held_virtual_btn != 0) {
-            return abort_held_drag(tap, out_btns, max_btns);
+        if (!tap_drag_enabled(cfg) || effective_fingers > 1 || phys_held) {
+            return abort_held_drag(tap, out_btns, max_btns, n_out);
         }
 
         if (should_promote_to_dragging(tap, t_ns, non_palm_contacts, n_non_palm)) {
@@ -389,62 +543,100 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
 }
 
 int tpp_tap_click_step_button(tpp_tap_click_t *tap,
-                              tpp_mode_t mode,
-                              bool is_buttonpad,
+                              const tpp_config_t *cfg,
+                              uint64_t t_ns,
+                              const tpp_tap_button_ctx_t *btn_ctx,
                               uint32_t phys_btn_code,
                               bool pressed,
                               tpp_event_button_t *out_btns,
                               int max_btns,
                               tpp_click_notify_t *click_notify_out) {
     if (click_notify_out) *click_notify_out = TPP_CLICK_NOTIFY_NONE;
-    if (!tap) return 0;
-    if (phys_btn_code != TPP_BTN_LEFT &&
-        phys_btn_code != TPP_BTN_RIGHT &&
-        phys_btn_code != TPP_BTN_MIDDLE) {
-        return 0;
-    }
+    if (!tap || !cfg || !btn_ctx) return 0;
+
+    int phys_slot = phys_btn_slot(phys_btn_code);
+    if (phys_slot < 0) return 0;
 
     int n_out = 0;
 
-    if (pressed) {
-        uint32_t virtual_btn = resolve_virtual_button(mode, is_buttonpad, phys_btn_code);
-        if (tap->state == TPP_TAP_TAPPED) {
-            if (virtual_btn != TPP_BTN_LEFT) {
-                n_out = push_click(out_btns, max_btns, n_out, TPP_BTN_LEFT);
-            }
-            reset_tap_tracking(tap);
-        } else if (tap_is_holding_left(tap->state)) {
-            if (virtual_btn == TPP_BTN_LEFT) {
-                /* Hand off the held tap-drag BTN_LEFT to physical tracking without a duplicate press. */
-                reset_tap_tracking(tap);
-                tap->state = TPP_TAP_DEAD;
-                tap->held_phys_btn = phys_btn_code;
-                tap->held_virtual_btn = TPP_BTN_LEFT;
-                if (click_notify_out) *click_notify_out = TPP_CLICK_NOTIFY_DOWN;
-                return 0;
-            }
-            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
-            reset_tap_tracking(tap);
-        }
-        tap->state = TPP_TAP_DEAD;
+    if (tap_middle_emu_waiting(tap) && tap_middle_emu_expired(tap, t_ns)) {
+        n_out = flush_middle_emu_maybe(tap, out_btns, max_btns, n_out, click_notify_out);
+    }
 
-        if (tap->held_virtual_btn == 0) {
-            tap->held_phys_btn = phys_btn_code;
-            tap->held_virtual_btn = virtual_btn;
-            n_out = push_btn(out_btns, max_btns, n_out, virtual_btn, true);
-            if (virtual_btn == TPP_BTN_LEFT && click_notify_out) {
-                *click_notify_out = TPP_CLICK_NOTIFY_DOWN;
+    if (!btn_ctx->is_buttonpad &&
+        (phys_btn_code == TPP_BTN_LEFT || phys_btn_code == TPP_BTN_RIGHT)) {
+        switch (tap->middle_emu_state) {
+        case TPP_MIDDLE_IDLE:
+            if (cfg->middle_button_emulation &&
+                pressed &&
+                tap->held_virtual_for_phys[0] == 0U &&
+                tap->held_virtual_for_phys[1] == 0U) {
+                tap->middle_emu_state =
+                    (phys_btn_code == TPP_BTN_LEFT) ? TPP_MIDDLE_LEFT_MAYBE : TPP_MIDDLE_RIGHT_MAYBE;
+                tap->middle_emu_down_ns = t_ns;
+                tap->middle_emu_pending_virtual =
+                    map_physical_button(phys_btn_code, cfg->left_handed);
+                if (tap->state == TPP_TAP_TOUCHING) {
+                    tap->state = TPP_TAP_DEAD;
+                }
+                return n_out;
             }
+            break;
+
+        case TPP_MIDDLE_LEFT_MAYBE:
+        case TPP_MIDDLE_RIGHT_MAYBE: {
+            uint32_t first_btn =
+                (tap->middle_emu_state == TPP_MIDDLE_LEFT_MAYBE) ? TPP_BTN_LEFT : TPP_BTN_RIGHT;
+            if (phys_btn_code != first_btn && pressed) {
+                reset_middle_emu(tap);
+                tap->middle_emu_state = TPP_MIDDLE_BOTH;
+                return apply_resolved_press(tap, -1, TPP_BTN_MIDDLE, out_btns, max_btns,
+                                            n_out, click_notify_out);
+            }
+            if (phys_btn_code == first_btn && !pressed) {
+                uint32_t virtual_btn = tap->middle_emu_pending_virtual;
+                reset_middle_emu(tap);
+                n_out = apply_resolved_press(tap, -1, virtual_btn, out_btns, max_btns, n_out, NULL);
+                return push_btn(out_btns, max_btns, n_out, virtual_btn, false);
+            }
+            return n_out;
         }
-    } else {
-        if (tap->held_virtual_btn != 0 && phys_btn_code == tap->held_phys_btn) {
-            uint32_t virtual_btn = tap->held_virtual_btn;
-            tap->held_virtual_btn = 0;
-            tap->held_phys_btn = 0;
-            n_out = push_btn(out_btns, max_btns, n_out, virtual_btn, false);
-            if (virtual_btn == TPP_BTN_LEFT && click_notify_out) {
-                *click_notify_out = TPP_CLICK_NOTIFY_UP;
+
+        case TPP_MIDDLE_BOTH:
+            if (!pressed) {
+                tap->middle_emu_state =
+                    (phys_btn_code == TPP_BTN_LEFT) ? TPP_MIDDLE_LEFT_UP : TPP_MIDDLE_RIGHT_UP;
+                return push_btn(out_btns, max_btns, n_out, TPP_BTN_MIDDLE, false);
             }
+            return n_out;
+
+        case TPP_MIDDLE_LEFT_UP:
+        case TPP_MIDDLE_RIGHT_UP: {
+            uint32_t absorbed_btn =
+                (tap->middle_emu_state == TPP_MIDDLE_LEFT_UP) ? TPP_BTN_RIGHT : TPP_BTN_LEFT;
+            if (phys_btn_code == absorbed_btn) {
+                if (!pressed) {
+                    reset_middle_emu(tap);
+                }
+                return n_out;
+            }
+            break;
+        }
+        }
+    }
+
+    if (pressed) {
+        uint32_t virtual_btn = resolve_virtual_button(cfg, btn_ctx, phys_btn_code);
+        return apply_resolved_press(tap, phys_slot, virtual_btn, out_btns, max_btns,
+                                    n_out, click_notify_out);
+    }
+
+    if (tap->held_virtual_for_phys[phys_slot] != 0U) {
+        uint32_t virtual_btn = tap->held_virtual_for_phys[phys_slot];
+        tap->held_virtual_for_phys[phys_slot] = 0U;
+        n_out = push_btn(out_btns, max_btns, n_out, virtual_btn, false);
+        if (virtual_btn == TPP_BTN_LEFT && !tap_is_holding_physical_left(tap) && click_notify_out) {
+            *click_notify_out = TPP_CLICK_NOTIFY_UP;
         }
     }
     return n_out;
@@ -454,15 +646,22 @@ int tpp_tap_click_tick(tpp_tap_click_t *tap,
                        const tpp_config_t *cfg,
                        uint64_t t_ns,
                        tpp_event_button_t *out_btns,
-                       int max_btns) {
+                       int max_btns,
+                       tpp_click_notify_t *click_notify_out) {
+    if (click_notify_out) *click_notify_out = TPP_CLICK_NOTIFY_NONE;
     if (!tap || !cfg) return 0;
 
     int n_out = 0;
+
+    if (tap_middle_emu_waiting(tap) && tap_middle_emu_expired(tap, t_ns)) {
+        n_out = flush_middle_emu_maybe(tap, out_btns, max_btns, n_out, click_notify_out);
+    }
+
     switch (tap->state) {
     case TPP_TAP_IDLE:
     case TPP_TAP_TOUCHING:
     case TPP_TAP_DEAD:
-        return 0;
+        return n_out;
 
     case TPP_TAP_TAPPED:
         if (tap_tapped_expired(tap, cfg, t_ns)) {
@@ -474,18 +673,18 @@ int tpp_tap_click_tick(tpp_tap_click_t *tap,
     case TPP_TAP_DRAGGING_OR_DOUBLETAP:
     case TPP_TAP_DRAGGING_OR_RELEASE:
         if (!tap_drag_enabled(cfg)) {
-            return abort_held_drag(tap, out_btns, max_btns);
+            return abort_held_drag(tap, out_btns, max_btns, n_out);
         }
         if (tap_exceeded_duration(tap, t_ns)) {
             tap->state = TPP_TAP_DRAGGING;
         }
-        return 0;
+        return n_out;
 
     case TPP_TAP_DRAGGING:
         if (!tap_drag_enabled(cfg)) {
-            return abort_held_drag(tap, out_btns, max_btns);
+            return abort_held_drag(tap, out_btns, max_btns, n_out);
         }
-        return 0;
+        return n_out;
 
     case TPP_TAP_DRAGGING_WAIT:
         if (tap_drag_wait_expired(tap, cfg, t_ns)) {
@@ -506,38 +705,28 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
     if (!tap || !cfg) return 0;
 
     int n_out = 0;
+
+    if (!cfg->middle_button_emulation && tap_middle_emu_waiting(tap)) {
+        n_out = flush_middle_emu_maybe(tap, out_btns, max_btns, n_out, NULL);
+    }
+
     if (!cfg->tap_to_click) {
         if (tap_is_holding_left(tap->state)) {
             n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
         }
         reset_tap_tracking(tap);
-        if (has_contacts) {
-            tap->state = TPP_TAP_DEAD;
-        }
-        return n_out;
-    }
-
-    if (!tap_drag_enabled(cfg)) {
+    } else if (!tap_drag_enabled(cfg)) {
         if (tap->state == TPP_TAP_TAPPED) {
             n_out = push_click(out_btns, max_btns, n_out, TPP_BTN_LEFT);
             reset_tap_tracking(tap);
-            if (has_contacts) {
-                tap->state = TPP_TAP_DEAD;
-            }
         } else if (tap_is_holding_left(tap->state)) {
             n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             reset_tap_tracking(tap);
-            if (has_contacts) {
-                tap->state = TPP_TAP_DEAD;
-            }
         }
     } else if (!tap_drag_lock_enabled(cfg)) {
         if (tap->state == TPP_TAP_DRAGGING_WAIT) {
             n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
             reset_tap_tracking(tap);
-            if (has_contacts) {
-                tap->state = TPP_TAP_DEAD;
-            }
         } else if (tap->state == TPP_TAP_DRAGGING_OR_RELEASE) {
             tap->state = TPP_TAP_DRAGGING;
         }
@@ -555,11 +744,17 @@ int tpp_tap_click_cancel_all(tpp_tap_click_t *tap,
     if (!tap) return 0;
 
     int n_out = 0;
-    if (tap->held_virtual_btn != 0) {
-        n_out = push_btn(out_btns, max_btns, n_out, tap->held_virtual_btn, false);
-        tap->held_virtual_btn = 0;
-        tap->held_phys_btn = 0;
+    for (int i = 0; i < 3; i++) {
+        if (tap->held_virtual_for_phys[i] != 0U) {
+            n_out = push_btn(out_btns, max_btns, n_out, tap->held_virtual_for_phys[i], false);
+            tap->held_virtual_for_phys[i] = 0U;
+        }
     }
+    if (tap->middle_emu_state == TPP_MIDDLE_BOTH) {
+        n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_MIDDLE, false);
+    }
+    reset_middle_emu(tap);
+
     if (tap_is_holding_left(tap->state)) {
         n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
     }
@@ -569,6 +764,8 @@ int tpp_tap_click_cancel_all(tpp_tap_click_t *tap,
 
 bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tap, const tpp_config_t *cfg) {
     if (!tap || !cfg) return false;
+    if (tap_middle_emu_waiting(tap)) return true;
+
     switch (tap->state) {
     case TPP_TAP_TAPPED:
     case TPP_TAP_DRAGGING_OR_DOUBLETAP:
@@ -587,5 +784,7 @@ bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tap, const tpp_config_t *cf
 
 bool tpp_tap_click_is_dragging(const tpp_tap_click_t *tap) {
     if (!tap) return false;
-    return tap_is_holding_left(tap->state) || (tap->held_virtual_btn != 0);
+    return tap_is_holding_left(tap->state) ||
+           tap_has_held_physical_btn(tap) ||
+           tap_middle_emu_holding(tap);
 }

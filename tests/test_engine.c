@@ -119,8 +119,10 @@ static void test_create_validation_and_defaults(void) {
     TPP_CHECK_NEAR(cfg.tap_drag_lock_timeout_s, 0.500, 1e-9);
     TPP_CHECK_EQ_U64(cfg.tap_drag_lock, TPP_DRAG_LOCK_NONE);
     TPP_CHECK_EQ_U64(cfg.tap_button_map, TPP_TAP_MAP_LRM);
+    TPP_CHECK_EQ_U64(cfg.click_method, TPP_CLICK_METHOD_CLICKFINGER);
     TPP_CHECK(cfg.natural_scroll && cfg.tap_to_click && cfg.tap_drag);
     TPP_CHECK(cfg.momentum_enabled && cfg.disable_while_typing);
+    TPP_CHECK(!cfg.left_handed && !cfg.middle_button_emulation);
 
     tpp_engine_t *eng = create_default_engine(true, NULL);
     TPP_REQUIRE(eng != NULL);
@@ -1722,6 +1724,11 @@ static void test_config_validation_and_version_macros(void) {
     TPP_CHECK(!tpp_config_validate(&bad_enum));
     TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
+    bad_enum = cfg;
+    bad_enum.click_method = TPP_CLICK_METHOD_NONE + 1U;
+    TPP_CHECK(!tpp_config_validate(&bad_enum));
+    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
+
     /* 3. tpp_engine_set_config() ignores NULL and invalid configs, preserving prior valid config. */
     tpp_engine_t *eng = create_default_engine(true, &cfg);
     TPP_REQUIRE(eng != NULL);
@@ -1793,9 +1800,119 @@ static void test_config_validation_and_version_macros(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_click_methods_left_handed_and_middle_emulation(void) {
+    /* 1. Clickpad BUTTON_AREAS works in bottom-right corner inside palm.edge_x_mm,
+     *    still rejects oversized palms (TPP_ROLE_PALM_LOCKED), and supports left_handed
+     *    and 2-zone middle_button_emulation.
+     */
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    cfg.click_method = TPP_CLICK_METHOD_BUTTON_AREAS;
+    tpp_engine_t *pad = create_default_engine(true, &cfg);
+    TPP_REQUIRE(pad != NULL);
+
+    uint64_t t = 1000000000ULL;
+    tpp_contact_t corner_finger = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 115.0, 4.0, 0.6);
+    tpp_push_contacts(pad, t, t, &corner_finger, 1);
+    tpp_event_batch_t b = push_btn_at(pad, t + 1000000ULL, TPP_BTN_LEFT, true);
+    int btn_idx = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(b.events[btn_idx].data.button.code, TPP_BTN_RIGHT);
+    TPP_CHECK(b.events[btn_idx].data.button.pressed);
+    b = push_btn_at(pad, t + 20000000ULL, TPP_BTN_LEFT, false);
+    btn_idx = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(b.events[btn_idx].data.button.code, TPP_BTN_RIGHT);
+    TPP_CHECK(!b.events[btn_idx].data.button.pressed);
+
+    /* Oversized palm (size > 1.85) in bottom-right corner is ignored -> emits BTN_LEFT. */
+    t += 50000000ULL;
+    tpp_contact_t big_palm = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 115.0, 4.0, 2.5);
+    tpp_push_contacts(pad, t, t, &big_palm, 1);
+    b = push_btn_at(pad, t + 1000000ULL, TPP_BTN_LEFT, true);
+    btn_idx = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(b.events[btn_idx].data.button.code, TPP_BTN_LEFT);
+    push_btn_at(pad, t + 20000000ULL, TPP_BTN_LEFT, false);
+
+    /* Simultaneous bottom-left + bottom-right contacts with middle_button_emulation emit MIDDLE. */
+    cfg.middle_button_emulation = true;
+    tpp_engine_set_config(pad, &cfg, NULL);
+    t += 50000000ULL;
+    tpp_contact_t lr_contacts[2] = {
+        tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 15.0, 4.0, 0.6),
+        tpp_make_contact(4, TPP_CONTACT_MAKE_TOUCH, 105.0, 4.0, 0.6),
+    };
+    tpp_push_contacts(pad, t, t, lr_contacts, 2);
+    b = push_btn_at(pad, t + 1000000ULL, TPP_BTN_LEFT, true);
+    btn_idx = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(b.events[btn_idx].data.button.code, TPP_BTN_MIDDLE);
+    push_btn_at(pad, t + 20000000ULL, TPP_BTN_LEFT, false);
+
+    /* TPP_CLICK_METHOD_NONE forces BTN_LEFT even with two fingers down. */
+    cfg.click_method = TPP_CLICK_METHOD_NONE;
+    tpp_engine_set_config(pad, &cfg, NULL);
+    t += 50000000ULL;
+    tpp_push_contacts(pad, t, t, lr_contacts, 2);
+    b = push_btn_at(pad, t + 1000000ULL, TPP_BTN_LEFT, true);
+    btn_idx = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(b.events[btn_idx].data.button.code, TPP_BTN_LEFT);
+    push_btn_at(pad, t + 20000000ULL, TPP_BTN_LEFT, false);
+    tpp_engine_destroy(pad);
+
+    /* 2. Non-buttonpad 50 ms middle-button emulation wakes VSync and flushes on timeout. */
+    tpp_config_t nonpad_cfg;
+    tpp_config_default(&nonpad_cfg);
+    nonpad_cfg.middle_button_emulation = true;
+    tpp_engine_t *nonpad = create_default_engine(false, &nonpad_cfg);
+    TPP_REQUIRE(nonpad != NULL);
+
+    uint64_t t0 = 2000000000ULL;
+    b = push_btn_at(nonpad, t0, TPP_BTN_LEFT, true);
+    TPP_CHECK_EQ_U64(b.count, 0);
+    TPP_CHECK(b.need_vsync_tick);
+
+    /* VSync tick at t0 + 70 ms (t_sample ~ t0 + 61.5 ms >= 50 ms) flushes BTN_LEFT(true). */
+    b = tick_vsync_at(nonpad, t0 + 70000000ULL);
+    btn_idx = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(b.events[btn_idx].data.button.code, TPP_BTN_LEFT);
+    TPP_CHECK(b.events[btn_idx].data.button.pressed);
+    TPP_CHECK(!b.need_vsync_tick);
+
+    b = push_btn_at(nonpad, t0 + 100000000ULL, TPP_BTN_LEFT, false);
+    btn_idx = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(b.events[btn_idx].data.button.code, TPP_BTN_LEFT);
+    TPP_CHECK(!b.events[btn_idx].data.button.pressed);
+
+    /* L + R within 25 ms emits BTN_MIDDLE(true) immediately without waiting for VSync. */
+    b = push_btn_at(nonpad, t0 + 200000000ULL, TPP_BTN_LEFT, true);
+    TPP_CHECK_EQ_U64(b.count, 0);
+    b = push_btn_at(nonpad, t0 + 225000000ULL, TPP_BTN_RIGHT, true);
+    btn_idx = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(b.events[btn_idx].data.button.code, TPP_BTN_MIDDLE);
+    TPP_CHECK(b.events[btn_idx].data.button.pressed);
+    TPP_CHECK(!b.need_vsync_tick);
+
+    b = push_btn_at(nonpad, t0 + 260000000ULL, TPP_BTN_LEFT, false);
+    btn_idx = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(b.events[btn_idx].data.button.code, TPP_BTN_MIDDLE);
+    TPP_CHECK(!b.events[btn_idx].data.button.pressed);
+
+    b = push_btn_at(nonpad, t0 + 270000000ULL, TPP_BTN_RIGHT, false);
+    TPP_CHECK_EQ_U64(b.count, 0);
+    tpp_engine_destroy(nonpad);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
+    TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);
     TPP_RUN_TEST(test_wayland_2d_scroll_signs_and_natural_toggle);
     TPP_RUN_TEST(test_per_axis_scroll_stop_and_momentum_coast);
     TPP_RUN_TEST(test_momentum_caught_and_modifier_and_focus_cancel);
