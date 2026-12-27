@@ -52,20 +52,17 @@ typedef enum {
     TPP_PTR_TRACKING
 } tpp_ptr_state_t;
 
-/* State machine 4: Two-finger scroll state. */
+/* State machine 4: Scroll and inertial momentum lifecycle. */
 typedef enum {
     TPP_SCROLL_IDLE = 0,
-    TPP_SCROLL_HOLD_NORMAL,
-    TPP_SCROLL_HOLD_BEZEL,
-    TPP_SCROLL_ACTIVE
+    TPP_SCROLL_HOLD_TWO_FINGER_NORMAL,
+    TPP_SCROLL_HOLD_TWO_FINGER_BEZEL,
+    TPP_SCROLL_HOLD_EDGE,
+    TPP_SCROLL_ACTIVE_TWO_FINGER,
+    TPP_SCROLL_ACTIVE_EDGE,
+    TPP_SCROLL_MOMENTUM_RAMP,
+    TPP_SCROLL_MOMENTUM_COAST
 } tpp_scroll_state_t;
-
-/* State machine 5: Inertial scroll momentum state. */
-typedef enum {
-    TPP_MOM_IDLE = 0,
-    TPP_MOM_LAUNCH_TRANSITION,
-    TPP_MOM_COASTING
-} tpp_mom_state_t;
 
 /* Internal 6-state scroll/momentum phase emitted by physics_model.c.
  * Numeric values are preserved for tools/replay_traces.py; engine.c maps
@@ -123,7 +120,12 @@ typedef struct {
 } tpp_pointer_fsm_t;
 
 typedef struct {
-    tpp_scroll_state_t state;
+    bool has_dir;
+    uint64_t cancel_ns;
+    tpp_vec2_t dir;
+} tpp_scroll_cancel_memory_t;
+
+typedef struct {
     bool has_speed;
     int32_t contact_ids[2];
     uint64_t touchdown_hw_ns;
@@ -136,6 +138,24 @@ typedef struct {
     tpp_vec2_t launch_vel_stage2;
     tpp_vec2_t launch_vel_slow;
     tpp_vec2_t remainder_pt;
+} tpp_scroll_active_t;
+
+typedef struct {
+    bool saw_full_lift;
+    bool emitted_began;
+    uint64_t start_ns;
+    uint64_t last_step_ns;
+    tpp_vec2_t vel_pt_s;
+    tpp_vec2_t remainder_pt;
+} tpp_scroll_momentum_t;
+
+typedef struct {
+    tpp_scroll_state_t state;
+    tpp_scroll_cancel_memory_t cancel_memory;
+    union {
+        tpp_scroll_active_t active;
+        tpp_scroll_momentum_t momentum;
+    };
 } tpp_scroll_fsm_t;
 
 typedef struct {
@@ -143,19 +163,6 @@ typedef struct {
     int32_t prev_ids[TPP_MAX_CONTACTS];
     tpp_vec2_t prev_centroid_mm;
 } tpp_gesture_fsm_t;
-
-typedef struct {
-    tpp_mom_state_t state;
-    bool saw_full_lift;
-    bool emitted_began;
-    bool has_cancel_dir;
-    uint64_t start_ns;
-    uint64_t last_step_ns;
-    uint64_t cancel_ns;
-    tpp_vec2_t vel_pt_s;
-    tpp_vec2_t cancel_dir;
-    tpp_vec2_t remainder_pt;
-} tpp_momentum_fsm_t;
 
 typedef struct {
     tpp_pad_geometry_t geometry;
@@ -170,7 +177,6 @@ typedef struct {
     tpp_pointer_fsm_t ptr;
     tpp_scroll_fsm_t scroll;
     tpp_gesture_fsm_t gesture;
-    tpp_momentum_fsm_t momentum;
 } tpp_model_t;
 
 /* FFI size helpers used by optional tools/replay_traces.py. */
@@ -199,7 +205,9 @@ void tpp_model_notify_click(tpp_model_t *model, uint64_t t_ns, bool pressed);
 void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_output_t *out);
 void tpp_model_cancel_scroll(tpp_model_t *model);
 void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out);
+bool tpp_model_scroll_active(const tpp_model_t *model);
 bool tpp_model_in_momentum(const tpp_model_t *model);
+bool tpp_model_pointer_tracking(const tpp_model_t *model);
 bool tpp_model_contact_is_non_palm(const tpp_model_t *model, int32_t contact_id);
 bool tpp_model_contact_is_not_palm_locked(const tpp_model_t *model, int32_t contact_id);
 

@@ -12,6 +12,8 @@
 
 #define TPP_ENGINE_MAX_STEP_BUTTONS  8
 #define TPP_ENGINE_MAX_VSYNC_SAMPLES 16
+#define TPP_SCROLL_AXIS_X            (1U << 0)
+#define TPP_SCROLL_AXIS_Y            (1U << 1)
 
 struct tpp_engine {
     tpp_device_info_t dev;
@@ -29,9 +31,7 @@ struct tpp_engine {
     uint64_t last_key_ns;
     bool dwt_suppressed;
 
-    bool scroll_seq_active;
-    bool scrolled_x;
-    bool scrolled_y;
+    uint8_t open_scroll_axes;
 };
 
 static bool has_cancel_modifiers(uint32_t modifiers) {
@@ -55,8 +55,8 @@ static bool engine_has_contacts(const tpp_engine_t *engine) {
 
 static bool has_active_interaction(const tpp_engine_t *engine) {
     return tpp_tap_click_is_dragging(&engine->tap_click) ||
-           (engine->model.scroll.state == TPP_SCROLL_ACTIVE) ||
-           (engine->model.ptr.state == TPP_PTR_TRACKING) ||
+           tpp_model_scroll_active(&engine->model) ||
+           tpp_model_pointer_tracking(&engine->model) ||
            (engine->active_gesture_fingers >= 3);
 }
 
@@ -250,12 +250,10 @@ static void record_and_emit_scroll(tpp_engine_t *engine,
     double wayland_dx = -model_dx_pt * engine->cfg.scroll_scale;
     double wayland_dy = -model_dy_pt * engine->cfg.scroll_scale;
     if (wayland_dx != 0.0) {
-        engine->scrolled_x = true;
-        engine->scroll_seq_active = true;
+        engine->open_scroll_axes |= TPP_SCROLL_AXIS_X;
     }
     if (wayland_dy != 0.0) {
-        engine->scrolled_y = true;
-        engine->scroll_seq_active = true;
+        engine->open_scroll_axes |= TPP_SCROLL_AXIS_Y;
     }
     batch_emit_scroll(out, wayland_dx, wayland_dy, scroll_phase, momentum_phase);
 }
@@ -263,17 +261,18 @@ static void record_and_emit_scroll(tpp_engine_t *engine,
 static void emit_and_clear_scroll_stop(tpp_engine_t *engine,
                                        tpp_event_batch_t *out,
                                        tpp_scroll_stop_reason_t reason) {
-    if (!engine->scroll_seq_active) return;
-    batch_emit_scroll_stop(out, engine->scrolled_x, engine->scrolled_y, reason);
-    engine->scrolled_x = false;
-    engine->scrolled_y = false;
-    engine->scroll_seq_active = false;
+    if (engine->open_scroll_axes == 0U) return;
+    batch_emit_scroll_stop(out,
+                           (engine->open_scroll_axes & TPP_SCROLL_AXIS_X) != 0U,
+                           (engine->open_scroll_axes & TPP_SCROLL_AXIS_Y) != 0U,
+                           reason);
+    engine->open_scroll_axes = 0U;
 }
 
 static void emit_scroll_stop_if_ended(tpp_engine_t *engine,
                                       tpp_event_batch_t *out,
                                       tpp_scroll_stop_reason_t reason) {
-    bool still_scrolling = (engine->model.scroll.state == TPP_SCROLL_ACTIVE) ||
+    bool still_scrolling = tpp_model_scroll_active(&engine->model) ||
                            tpp_model_in_momentum(&engine->model);
     if (!still_scrolling) {
         emit_and_clear_scroll_stop(engine, out, reason);
@@ -342,7 +341,7 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
     int n_active = collect_touching_contacts(engine, contacts, n_contacts, false, active_contacts);
     tpp_tap_frame_ctx_t tap_ctx = {
         .eligible_fingers = engine->model.eligible_fingers,
-        .scroll_active = (engine->model.scroll.state == TPP_SCROLL_ACTIVE),
+        .scroll_active = tpp_model_scroll_active(&engine->model),
         .had_momentum_before = had_momentum_before,
         .momentum_cancelled = momentum_caught,
     };
@@ -395,10 +394,6 @@ static void feed_contact_frame(tpp_engine_t *engine,
         emit_and_clear_scroll_stop(engine, out, TPP_SCROLL_STOP_TOUCH_CAUGHT);
     }
 
-    if (model_out.scroll_phase == TPP_MODEL_PHASE_BEGAN) {
-        engine->scroll_seq_active = true;
-    }
-
     batch_emit_pointer_motion(out,
                               model_out.ptr_dx_pt * engine->cfg.pointer_scale,
                               model_out.ptr_dy_pt * engine->cfg.pointer_scale);
@@ -411,7 +406,7 @@ static void feed_contact_frame(tpp_engine_t *engine,
                                         : map_model_phase((tpp_model_phase_t)model_out.momentum_phase),
                            out);
 
-    if (engine->scroll_seq_active) {
+    if (engine->open_scroll_axes != 0U) {
         tpp_scroll_stop_reason_t reason =
             cancelled_by_gate ? TPP_SCROLL_STOP_CANCELLED : TPP_SCROLL_STOP_NATURAL;
         emit_scroll_stop_if_ended(engine, out, reason);
@@ -588,9 +583,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
     engine->has_last_key = false;
     engine->last_key_ns = 0;
     engine->dwt_suppressed = false;
-    engine->scroll_seq_active = false;
-    engine->scrolled_x = false;
-    engine->scrolled_y = false;
+    engine->open_scroll_axes = 0U;
 
     if (out) {
         out->need_vsync_tick = false;

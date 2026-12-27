@@ -2111,11 +2111,173 @@ static void test_flat_accel_scroll_methods_and_resting_thumb(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_edge_scroll_and_thumb_interaction_contracts(void) {
+    const uint64_t sensor_dt = 7080000ULL;
+    const uint64_t vsync_dt = 16682000ULL;
+
+    /* 1. Rapid edge-scroll re-touch inside the 50 ms debounce emits SCROLL_STOP(TOUCH_CAUGHT)
+     *    before any new active scroll deltas, never mid-scroll.
+     */
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    cfg.scroll_method = TPP_SCROLL_EDGE;
+    tpp_engine_t *eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    uint64_t t = 1000000000ULL;
+    uint64_t v = t + vsync_dt;
+    double flick_y = 0.0;
+    for (int k = 0; k < 14; k++) {
+        uint64_t ts = t + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(1, st, 116.0, 15.0 + k * 1.6, 0.6);
+        tpp_push_contacts(eng, ts, ts, &c, 1);
+        while (v <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            double sy = 0.0;
+            batch_sum_scroll(&b, NULL, &sy);
+            flick_y += fabs(sy);
+            v += vsync_dt;
+        }
+    }
+    TPP_CHECK(flick_y > 20.0);
+
+    uint64_t t_lift = t + 14ULL * sensor_dt;
+    tpp_push_contacts(eng, t_lift, t_lift, NULL, 0);
+    tpp_event_batch_t lift_b = tick_vsync_at(eng, t_lift + 10000000ULL);
+    TPP_CHECK(lift_b.need_vsync_tick);
+    TPP_CHECK(batch_find_scroll_stop(&lift_b) == NULL);
+
+    /* Re-touch 15 ms after lift on a 120 Hz VSync cadence and drag continuously past 120 ms. */
+    const uint64_t vsync_120_dt = 8333333ULL;
+    uint64_t t_retouch = t_lift + 15000000ULL;
+    v = t_retouch + vsync_120_dt;
+    bool saw_touch_caught = false;
+    bool saw_active_scroll_before_stop = false;
+    double post_stop_scroll_y = 0.0;
+    for (int k = 0; k < 18; k++) {
+        uint64_t ts = t_retouch + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(2, st, 116.0, 20.0 + k * 1.8, 0.6);
+        tpp_push_contacts(eng, ts, ts, &c, 1);
+        while (v <= ts + vsync_120_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            for (uint32_t i = 0; i < b.count; i++) {
+                if (b.events[i].type == TPP_EVENT_SCROLL) {
+                    const tpp_event_scroll_t *sc = &b.events[i].data.scroll;
+                    TPP_CHECK_NEAR(sc->dx, 0.0, 1e-9);
+                    if (!saw_touch_caught && sc->scroll_phase != TPP_PHASE_NONE) {
+                        saw_active_scroll_before_stop = true;
+                    }
+                    if (saw_touch_caught) {
+                        post_stop_scroll_y += fabs(sc->dy);
+                    }
+                } else if (b.events[i].type == TPP_EVENT_SCROLL_STOP) {
+                    const tpp_event_scroll_stop_t *ss = &b.events[i].data.scroll_stop;
+                    TPP_CHECK(!saw_touch_caught);
+                    TPP_CHECK_EQ_U64(ss->reason, TPP_SCROLL_STOP_TOUCH_CAUGHT);
+                    TPP_CHECK(!ss->horizontal && ss->vertical);
+                    saw_touch_caught = true;
+                }
+            }
+            v += vsync_120_dt;
+        }
+    }
+    TPP_CHECK(saw_touch_caught);
+    TPP_CHECK(!saw_active_scroll_before_stop);
+    TPP_CHECK(post_stop_scroll_y > 15.0);
+    tpp_engine_destroy(eng);
+
+    /* 2. Switching TWO_FINGER -> EDGE cancels active scroll (CANCELLED), while switching during
+     *    coasting momentum lets momentum finish with SCROLL_STOP_NATURAL.
+     */
+    tpp_config_default(&cfg);
+    eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    t = 3000000000ULL;
+    v = t + vsync_dt;
+    for (int k = 0; k < 10; k++) {
+        uint64_t ts = t + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(10, st, 50.0, 20.0 + k * 1.5, 0.6),
+            tpp_make_contact(11, st, 68.0, 20.0 + k * 1.5, 0.6),
+        };
+        tpp_push_contacts(eng, ts, ts, cs, 2);
+        while (v <= ts + vsync_dt) {
+            tick_vsync_at(eng, v);
+            v += vsync_dt;
+        }
+    }
+    cfg.scroll_method = TPP_SCROLL_EDGE;
+    tpp_event_batch_t switch_active_b;
+    tpp_engine_set_config(eng, &cfg, &switch_active_b);
+    const tpp_event_scroll_stop_t *active_stop = batch_find_scroll_stop(&switch_active_b);
+    TPP_REQUIRE(active_stop != NULL);
+    TPP_CHECK_EQ_U64(active_stop->reason, TPP_SCROLL_STOP_CANCELLED);
+    TPP_CHECK(active_stop->vertical);
+
+    /* Lift, restore TWO_FINGER, flick into momentum, then switch to EDGE mid-coast. */
+    t = v + 50000000ULL;
+    tpp_push_contacts(eng, t, t, NULL, 0);
+    tick_vsync_at(eng, t + vsync_dt);
+    cfg.scroll_method = TPP_SCROLL_TWO_FINGER;
+    tpp_engine_set_config(eng, &cfg, NULL);
+
+    t += 100000000ULL;
+    v = t + vsync_dt;
+    for (int k = 0; k < 14; k++) {
+        uint64_t ts = t + (uint64_t)k * sensor_dt;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(12, st, 50.0, 20.0 + k * 1.8, 0.6),
+            tpp_make_contact(13, st, 68.0, 20.0 + k * 1.8, 0.6),
+        };
+        tpp_push_contacts(eng, ts, ts, cs, 2);
+        while (v <= ts + vsync_dt) {
+            tick_vsync_at(eng, v);
+            v += vsync_dt;
+        }
+    }
+    tpp_push_contacts(eng, t + 14ULL * sensor_dt, t + 14ULL * sensor_dt, NULL, 0);
+    tpp_event_batch_t mom_b = tick_vsync_at(eng, v);
+    TPP_CHECK(mom_b.need_vsync_tick);
+    TPP_CHECK(batch_find_scroll_stop(&mom_b) == NULL);
+
+    cfg.scroll_method = TPP_SCROLL_EDGE;
+    tpp_event_batch_t switch_mom_b;
+    bool still_ticking = tpp_engine_set_config(eng, &cfg, &switch_mom_b);
+    TPP_CHECK(still_ticking);
+    TPP_CHECK(batch_find_scroll_stop(&switch_mom_b) == NULL);
+
+    bool saw_natural_stop = false;
+    double coast_y = 0.0;
+    for (int f = 0; f < 120; f++) {
+        v += vsync_dt;
+        tpp_event_batch_t b = tick_vsync_at(eng, v);
+        double sy = 0.0;
+        batch_sum_scroll(&b, NULL, &sy);
+        coast_y += fabs(sy);
+        const tpp_event_scroll_stop_t *s = batch_find_scroll_stop(&b);
+        if (s) {
+            TPP_CHECK_EQ_U64(s->reason, TPP_SCROLL_STOP_NATURAL);
+            TPP_CHECK(s->vertical);
+            saw_natural_stop = true;
+            break;
+        }
+    }
+    TPP_CHECK(coast_y > 10.0);
+    TPP_CHECK(saw_natural_stop);
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
     TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);
     TPP_RUN_TEST(test_flat_accel_scroll_methods_and_resting_thumb);
+    TPP_RUN_TEST(test_edge_scroll_and_thumb_interaction_contracts);
     TPP_RUN_TEST(test_wayland_2d_scroll_signs_and_natural_toggle);
     TPP_RUN_TEST(test_per_axis_scroll_stop_and_momentum_coast);
     TPP_RUN_TEST(test_momentum_caught_and_modifier_and_focus_cancel);

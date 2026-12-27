@@ -1301,6 +1301,38 @@ static void test_scroll_methods_edge_and_none_and_rate_invariance(void) {
         TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
         TPP_CHECK_EQ_I64(m.eligible_fingers, 2);
     }
+
+    /* 5. Edge-scroll BreakTouch emits a vertical-only final step, and a 15 ms lift bounce
+     *    preserves coasting momentum.
+     */
+    init_model_macos(&m);
+    m.params.scroll.quantize_integers = false;
+    tpp_model_set_scroll_method(&m, TPP_SCROLL_EDGE);
+    uint64_t t_edge = 1500000000ULL;
+    double last_y = 20.0;
+    for (int k = 0; k < 14; k++) {
+        last_y = 20.0 + k * 1.6;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(9, st, 152.0, last_y, 0.6);
+        feed(&m, t_edge + (uint64_t)k * dt, t_edge + (uint64_t)k * dt, &c, 1);
+    }
+    uint64_t t_break = t_edge + 14ULL * dt;
+    tpp_contact_t c_break = tpp_make_contact(9, TPP_CONTACT_BREAK_TOUCH, 152.0, last_y + 2.0, 0.6);
+    tpp_model_output_t out_break = feed(&m, t_break, t_break, &c_break, 1);
+    TPP_CHECK_EQ_I64(out_break.scroll_phase, TPP_MODEL_PHASE_ENDED);
+    TPP_CHECK_NEAR(out_break.scroll_dx_pt, 0.0, 1e-9);
+    TPP_CHECK(fabs(out_break.scroll_dy_pt) > 0.5);
+    TPP_CHECK(out_break.in_momentum);
+
+    tpp_contact_t bounce = tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 152.0, 42.0, 0.6);
+    tpp_model_output_t out_bounce = feed(&m, t_break + 15000000ULL, t_break + 15000000ULL, &bounce, 1);
+    TPP_CHECK(out_bounce.in_momentum);
+    tpp_model_output_t out_bounce_lift = feed(&m, t_break + 23000000ULL, t_break + 23000000ULL, NULL, 0);
+    TPP_CHECK(out_bounce_lift.in_momentum);
+    tpp_model_output_t out_mom = step_mom(&m, t_break + 33000000ULL);
+    TPP_CHECK(out_mom.in_momentum);
+    TPP_CHECK_NEAR(out_mom.scroll_dx_pt, 0.0, 1e-9);
+    TPP_CHECK(fabs(out_mom.scroll_dy_pt) > 0.5);
 }
 
 static void test_resting_thumb_and_bottom_button_areas(void) {
