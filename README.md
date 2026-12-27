@@ -3,14 +3,14 @@
 Think of it as **`libxkbcommon` for touchpads**. `libtouchpadphysics` brings macOS-matched pointer ballistics, VSync-aligned two-finger scrolling, and focus-aware inertial momentum to Linux Wayland compositors without replacing `libinput`.
 
 - **Clean-room modeled from macOS multitouch trackpad telemetry.** Derived from black-box measurements across 52 synchronized sessions (zero proprietary code or binaries inspected): `< 0.1%` active scroll scale error (`0.9991x`), `0.12%` to `0.17%` pointer scale error, and `< 0.28%` distance drift across `60` to `240 Hz` and VRR displays.
-- **Inertial smooth scrolling and macOS pointer curves.** Smooth three-segment acceleration curves, VSync lookback resampling, palm and edge rejection, tap-to-click, tap-and-drag, 3/4-finger drag, palm-safe clickfinger, and 3/4-finger swipes.
+- **Inertial smooth scrolling and macOS pointer curves.** Adaptive three-segment or flat pointer acceleration, two-finger or right-edge scrolling, VSync lookback resampling, palm and resting-thumb rejection, tap-to-click, tap-and-drag with drag-lock, 3/4-finger drag, clickfinger and software button areas, middle-button emulation, and 3/4-finger swipes.
 - **Focus- and modifier-aware.** Because it runs inside the compositor, changing pointer focus, holding `Ctrl`/`Alt`/`Super`, or resting a finger mid-glide stops momentum cleanly (no accidental `Ctrl+scroll` zoom or coasting into a newly focused window).
 
 ## Where it works
 
 - **Wayland compositors.** Working today in [COSMIC (`cosmic-comp`)](#try-it-with-cosmic-cosmic-comp), and designed for integration into `mutter`, `kwin`, `wlroots`, or any Smithay compositor.
 - **Works alongside `libinput`, does not replace it.** Claims only the touchpad while mice, keyboards, trackpoints, and tablets stay on `libinput`.
-- **Works across all Wayland apps and toolkits.** Emits `WL_POINTER_AXIS_SOURCE_FINGER` and per-axis `wl_pointer::axis_stop`, giving consistent `1:1` pixel scrolling and inertia in GTK, Qt/KDE, Firefox, Chromium/Electron, Iced, Zed/GPUI, and Wayland terminals.
+- **Works across Wayland apps and toolkits.** Emits `WL_POINTER_AXIS_SOURCE_FINGER` and per-axis `wl_pointer::axis_stop` for `1:1` pixel scrolling and shared inertia across GTK, Qt/KDE, Firefox, Chromium/Electron, Iced, Zed/GPUI, and Wayland terminals. See [docs/app-recommendations.md](docs/app-recommendations.md) for recommended Chromium/Electron launch flags and Gecko `about:config` settings.
 - **Zero-syscall C11 core plus bundled Rust crate.** Links only `libm`, opens no devices, spawns no threads, and owns no event loop.
 
 ## Build and install (Meson)
@@ -164,5 +164,10 @@ A working Wayland compositor integration lives on the `touchpadphysics` branch o
 
 * [docs/foundation.md](docs/foundation.md): Architecture, C11 API contract, and Wayland compositor integration guide.
 * [docs/rationale.md](docs/rationale.md): Ecosystem tradeoffs, empirical `uinput` findings, and language selection.
+* [docs/app-recommendations.md](docs/app-recommendations.md): Per-app scroll settings for Chromium, Electron, and Gecko browsers.
 * [docs/glossary.md](docs/glossary.md): Plain-English definitions for touchpad physics and Linux input terms.
 * [docs/engineering-practices.md](docs/engineering-practices.md): Engineering principles, recurring design patterns, and API hygiene guidelines.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
