@@ -2505,12 +2505,11 @@ static void test_multifinger_drag_wayland_lifecycle_and_clutching(void) {
     tpp_engine_destroy(eng);
 
     /* 2. Coexistence: 3-finger tap and 3-finger clickfinger (including same-frame movement) emit
-     *    BTN_MIDDLE with zero stray BTN_LEFT; quick drop-tap during WAIT_RELEASE emits zero extra
-     *    click; 2-finger landing during WAIT_RELEASE does not scroll while BTN_LEFT is held.
+     *    BTN_MIDDLE with zero stray BTN_LEFT; quick drop-tap and stationary WAIT_RESUME expiry
+     *    release BTN_LEFT with zero extra click.
      */
     tpp_config_default(&cfg);
     cfg.multifinger_drag = TPP_MULTIFINGER_DRAG_3_FINGERS;
-    cfg.multifinger_drag_timeout_s = 0.350;
     eng = create_default_engine(true, &cfg);
     TPP_REQUIRE(eng != NULL);
 
@@ -2577,53 +2576,70 @@ static void test_multifinger_drag_wayland_lifecycle_and_clutching(void) {
     b = tick_vsync_at(eng, t + 350000000ULL);
     TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
 
-    /* 2 fingers landing during WAIT_RELEASE emit no scroll while BTN_LEFT is still held. */
+    /* Stationary 1-finger touch during WAIT_RELEASE expires WAIT_RESUME via tpp_tick_vsync()
+     * past 90 ms, releases BTN_LEFT(false), and consumes the touch so lifting emits zero click.
+     */
     t = 5000000000ULL;
     v = t + vsync_dt;
     TPP_CHECK(start_3fg_drag(eng, &t, &v, 40, NULL, NULL));
     tpp_push_contacts(eng, t, t, NULL, 0);
     tick_vsync_at(eng, v);
-    tpp_contact_t two_land[2] = {
-        tpp_make_contact(45, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6),
-        tpp_make_contact(46, TPP_CONTACT_MAKE_TOUCH, 68.0, 40.0, 0.6),
-    };
-    tpp_push_contacts(eng, t + 50000000ULL, t + 50000000ULL, two_land, 2);
-    b = tick_vsync_at(eng, t + 66000000ULL);
-    TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_SCROLL), 0);
+    tpp_contact_t rest1 = tpp_make_contact(45, TPP_CONTACT_MAKE_TOUCH, 60.0, 45.0, 0.6);
+    uint64_t t_rest = t + 50000000ULL;
+    tpp_push_contacts(eng, t_rest, t_rest, &rest1, 1);
+    b = tick_vsync_at(eng, t_rest + vsync_dt);
     TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
 
-    /* Physical BTN_LEFT press during held drag hands off without duplicate BTN_LEFT(true). */
-    b = push_btn_at(eng, t + 75000000ULL, TPP_BTN_LEFT, true);
-    /* 2 fingers down on CLICKFINGER resolves BTN_RIGHT, so BTN_LEFT releases ahead of BTN_RIGHT. */
-    TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 2);
-    if (b.count >= 2) {
-        TPP_CHECK_EQ_U64(b.events[0].data.button.code, TPP_BTN_LEFT);
-        TPP_CHECK(!b.events[0].data.button.pressed);
-        TPP_CHECK_EQ_U64(b.events[1].data.button.code, TPP_BTN_RIGHT);
-        TPP_CHECK(b.events[1].data.button.pressed);
+    bool saw_resume_timeout = false;
+    uint64_t v_rest = t_rest + 2ULL * vsync_dt;
+    for (int f = 0; f < 10; f++) {
+        b = tick_vsync_at(eng, v_rest);
+        int rbi = batch_find_event(&b, TPP_EVENT_BUTTON);
+        if (rbi >= 0) {
+            TPP_CHECK_EQ_U64(b.events[rbi].data.button.code, TPP_BTN_LEFT);
+            TPP_CHECK(!b.events[rbi].data.button.pressed);
+            saw_resume_timeout = true;
+            break;
+        }
+        v_rest += vsync_dt;
     }
-    push_btn_at(eng, t + 95000000ULL, TPP_BTN_LEFT, false);
-    tpp_push_contacts(eng, t + 100000000ULL, t + 100000000ULL, NULL, 0);
-    tick_vsync_at(eng, t + 120000000ULL);
+    TPP_CHECK(saw_resume_timeout);
 
-    /* 3. timeout_s == 0.0 releases immediately on lift; physical BTN_LEFT hands off with zero
-     *    duplicate press; set_config disable and reset release BTN_LEFT.
+    tpp_push_contacts(eng, v_rest + sensor_dt, v_rest + sensor_dt, NULL, 0);
+    b = tick_vsync_at(eng, v_rest + 2ULL * vsync_dt);
+    TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
+    b = tick_vsync_at(eng, v_rest + 250000000ULL);
+    TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
+
+    /* 3. timeout_s == 0.0 releases immediately on lift and mid-WAIT_RELEASE; physical BTN_LEFT
+     *    hands off with zero duplicate press; set_config disable and reset release BTN_LEFT.
      */
-    cfg.multifinger_drag_timeout_s = 0.0;
-    tpp_engine_set_config(eng, &cfg, NULL);
     t = 6000000000ULL;
     v = t + vsync_dt;
     TPP_CHECK(start_3fg_drag(eng, &t, &v, 50, NULL, NULL));
     tpp_push_contacts(eng, t, t, NULL, 0);
-    b = tick_vsync_at(eng, v);
+    tick_vsync_at(eng, v);
+    cfg.multifinger_drag_timeout_s = 0.0;
+    tpp_engine_set_config(eng, &cfg, &b);
     int bi = batch_find_event(&b, TPP_EVENT_BUTTON);
     TPP_REQUIRE(bi >= 0);
     TPP_CHECK_EQ_U64(b.events[bi].data.button.code, TPP_BTN_LEFT);
     TPP_CHECK(!b.events[bi].data.button.pressed);
     TPP_CHECK(!b.need_vsync_tick);
 
+    t = 6500000000ULL;
+    v = t + vsync_dt;
+    TPP_CHECK(start_3fg_drag(eng, &t, &v, 55, NULL, NULL));
+    tpp_push_contacts(eng, t, t, NULL, 0);
+    b = tick_vsync_at(eng, v);
+    bi = batch_find_event(&b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(bi >= 0);
+    TPP_CHECK_EQ_U64(b.events[bi].data.button.code, TPP_BTN_LEFT);
+    TPP_CHECK(!b.events[bi].data.button.pressed);
+    TPP_CHECK(!b.need_vsync_tick);
+
     /* Physical BTN_LEFT press during WAIT_RELEASE (0 fingers) hands off with zero duplicate press. */
-    cfg.multifinger_drag_timeout_s = 0.350;
+    cfg.multifinger_drag_timeout_s = 0.500;
     tpp_engine_set_config(eng, &cfg, NULL);
     t = 7000000000ULL;
     v = t + vsync_dt;
