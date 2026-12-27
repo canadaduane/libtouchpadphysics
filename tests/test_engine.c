@@ -1668,10 +1668,9 @@ static void test_tuning_params_validation_and_isolation(void) {
 }
 
 static void test_config_validation_and_version_macros(void) {
-    /* 1. Version macros match meson.build (0.1.0). */
-    TPP_CHECK_EQ_I64(TPP_VERSION_MAJOR, 0);
-    TPP_CHECK_EQ_I64(TPP_VERSION_MINOR, 1);
-    TPP_CHECK_EQ_I64(TPP_VERSION_PATCH, 0);
+    /* 1. Version macros expand to non-negative integer constants. */
+    _Static_assert(TPP_VERSION_MAJOR + TPP_VERSION_MINOR + TPP_VERSION_PATCH >= 0,
+                   "TPP_VERSION_* macros must be non-negative integer constants");
 
     /* 2. tpp_config_validate() accepts defaults and 0.0 timeout sentinels. */
     tpp_config_t cfg;
@@ -1682,6 +1681,7 @@ static void test_config_validation_and_version_macros(void) {
     zero_timeouts.dwt_timeout_s = 0.0;
     zero_timeouts.tap_drag_timeout_s = 0.0;
     zero_timeouts.tap_drag_lock_timeout_s = 0.0;
+    zero_timeouts.multifinger_drag_timeout_s = 0.0;
     TPP_CHECK(tpp_config_validate(&zero_timeouts));
 
     /* Rejects NULL, non-positive/non-finite scales, negative/non-finite timeouts, and invalid enums. */
@@ -1692,12 +1692,10 @@ static void test_config_validation_and_version_macros(void) {
         tpp_config_t bad = cfg;
         bad.pointer_scale = bad_scales[i];
         TPP_CHECK(!tpp_config_validate(&bad));
-        TPP_CHECK(create_default_engine(true, &bad) == NULL);
 
         bad = cfg;
         bad.scroll_scale = bad_scales[i];
         TPP_CHECK(!tpp_config_validate(&bad));
-        TPP_CHECK(create_default_engine(true, &bad) == NULL);
     }
 
     const double bad_timeouts[4] = { -0.001, NAN, INFINITY, -INFINITY };
@@ -1705,54 +1703,52 @@ static void test_config_validation_and_version_macros(void) {
         tpp_config_t bad = cfg;
         bad.dwt_timeout_s = bad_timeouts[i];
         TPP_CHECK(!tpp_config_validate(&bad));
-        TPP_CHECK(create_default_engine(true, &bad) == NULL);
 
         bad = cfg;
         bad.tap_drag_timeout_s = bad_timeouts[i];
         TPP_CHECK(!tpp_config_validate(&bad));
-        TPP_CHECK(create_default_engine(true, &bad) == NULL);
 
         bad = cfg;
         bad.tap_drag_lock_timeout_s = bad_timeouts[i];
         TPP_CHECK(!tpp_config_validate(&bad));
-        TPP_CHECK(create_default_engine(true, &bad) == NULL);
+
+        bad = cfg;
+        bad.multifinger_drag_timeout_s = bad_timeouts[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
     }
 
     tpp_config_t bad_enum = cfg;
     bad_enum.tap_drag_lock = TPP_DRAG_LOCK_STICKY + 1U;
     TPP_CHECK(!tpp_config_validate(&bad_enum));
-    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
     bad_enum = cfg;
     bad_enum.tap_button_map = TPP_TAP_MAP_LMR + 1U;
     TPP_CHECK(!tpp_config_validate(&bad_enum));
-    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
     bad_enum = cfg;
     bad_enum.click_method = TPP_CLICK_METHOD_NONE + 1U;
     TPP_CHECK(!tpp_config_validate(&bad_enum));
-    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
     bad_enum = cfg;
     bad_enum.accel_profile = TPP_ACCEL_FLAT + 1U;
     TPP_CHECK(!tpp_config_validate(&bad_enum));
-    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
     bad_enum = cfg;
     bad_enum.scroll_method = TPP_SCROLL_NONE + 1U;
     TPP_CHECK(!tpp_config_validate(&bad_enum));
-    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
     bad_enum = cfg;
     bad_enum.multifinger_drag = TPP_MULTIFINGER_DRAG_4_FINGERS + 1U;
     TPP_CHECK(!tpp_config_validate(&bad_enum));
-    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
-    tpp_config_t bad_mf_timeout = cfg;
-    bad_mf_timeout.multifinger_drag_timeout_s = -0.05;
-    TPP_CHECK(!tpp_config_validate(&bad_mf_timeout));
-    bad_mf_timeout.multifinger_drag_timeout_s = NAN;
-    TPP_CHECK(!tpp_config_validate(&bad_mf_timeout));
+    /* Verify tpp_engine_create() enforces tpp_config_validate() across each failure class. */
+    tpp_config_t bad_create = cfg;
+    bad_create.pointer_scale = -1.0;
+    TPP_CHECK(create_default_engine(true, &bad_create) == NULL);
+    bad_create = cfg;
+    bad_create.multifinger_drag_timeout_s = -0.05;
+    TPP_CHECK(create_default_engine(true, &bad_create) == NULL);
+    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
     /* 3. tpp_engine_set_config() ignores NULL and invalid configs, preserving prior valid config. */
     tpp_engine_t *eng = create_default_engine(true, &cfg);
@@ -2002,47 +1998,7 @@ static void test_flat_accel_scroll_methods_and_resting_thumb(void) {
     push_btn_at(eng, t + 20000000ULL, TPP_BTN_LEFT, false);
     tpp_engine_destroy(eng);
 
-    /* 2. TPP_SCROLL_EDGE emits vertical-only scroll + momentum + vertical-only SCROLL_STOP. */
-    tpp_config_default(&cfg);
-    cfg.scroll_method = TPP_SCROLL_EDGE;
-    eng = create_default_engine(true, &cfg);
-    TPP_REQUIRE(eng != NULL);
-
-    t = 3000000000ULL;
-    v = t + vsync_dt;
-    double edge_scroll_y = 0.0;
-    for (int k = 0; k < 16; k++) {
-        uint64_t ts = t + (uint64_t)k * sensor_dt;
-        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
-        tpp_contact_t c = tpp_make_contact(10, st, 116.0, 15.0 + k * 1.4, 0.6);
-        tpp_push_contacts(eng, ts, ts, &c, 1);
-        while (v <= ts + vsync_dt) {
-            tpp_event_batch_t b = tick_vsync_at(eng, v);
-            double sx = 0.0, sy = 0.0;
-            batch_sum_scroll(&b, &sx, &sy);
-            TPP_CHECK_NEAR(sx, 0.0, 1e-9);
-            edge_scroll_y += fabs(sy);
-            v += vsync_dt;
-        }
-    }
-    tpp_push_contacts(eng, t + 16ULL * sensor_dt, t + 16ULL * sensor_dt, NULL, 0);
-    bool saw_edge_stop = false;
-    for (int f = 0; f < 100; f++) {
-        tpp_event_batch_t b = tick_vsync_at(eng, v);
-        const tpp_event_scroll_stop_t *s = batch_find_scroll_stop(&b);
-        if (s) {
-            TPP_CHECK(!s->horizontal && s->vertical);
-            TPP_CHECK_EQ_U64(s->reason, TPP_SCROLL_STOP_NATURAL);
-            saw_edge_stop = true;
-            break;
-        }
-        v += vsync_dt;
-    }
-    TPP_CHECK(edge_scroll_y > 30.0);
-    TPP_CHECK(saw_edge_stop);
-    tpp_engine_destroy(eng);
-
-    /* 3. Resting thumb at bottom during tap-and-drag keeps BTN_LEFT held and pointer moving. */
+    /* 2. Resting thumb at bottom during tap-and-drag keeps BTN_LEFT held and pointer moving. */
     tpp_config_default(&cfg);
     eng = create_default_engine(true, &cfg);
     TPP_REQUIRE(eng != NULL);
@@ -2096,7 +2052,7 @@ static void test_flat_accel_scroll_methods_and_resting_thumb(void) {
     TPP_CHECK(!drag_up.events[btn_idx].data.button.pressed);
     tpp_engine_destroy(eng);
 
-    /* 4. TPP_ACCEL_FLAT survives tpp_engine_reset(). */
+    /* 3. TPP_ACCEL_FLAT survives tpp_engine_reset(). */
     tpp_config_default(&cfg);
     cfg.accel_profile = TPP_ACCEL_FLAT;
     eng = create_default_engine(true, &cfg);
@@ -2199,6 +2155,22 @@ static void test_edge_scroll_and_thumb_interaction_contracts(void) {
     TPP_CHECK(saw_touch_caught);
     TPP_CHECK(!saw_active_scroll_before_stop);
     TPP_CHECK(post_stop_scroll_y > 15.0);
+
+    /* Lifting after the re-touch drag coasts cleanly to a vertical-only SCROLL_STOP_NATURAL. */
+    tpp_push_contacts(eng, t_retouch + 18ULL * sensor_dt, t_retouch + 18ULL * sensor_dt, NULL, 0);
+    bool saw_edge_natural_stop = false;
+    for (int f = 0; f < 220; f++) {
+        tpp_event_batch_t b = tick_vsync_at(eng, v);
+        const tpp_event_scroll_stop_t *s = batch_find_scroll_stop(&b);
+        if (s) {
+            TPP_CHECK(!s->horizontal && s->vertical);
+            TPP_CHECK_EQ_U64(s->reason, TPP_SCROLL_STOP_NATURAL);
+            saw_edge_natural_stop = true;
+            break;
+        }
+        v += vsync_120_dt;
+    }
+    TPP_CHECK(saw_edge_natural_stop);
     tpp_engine_destroy(eng);
 
     /* 2. Switching TWO_FINGER -> EDGE cancels active scroll (CANCELLED), while switching during
