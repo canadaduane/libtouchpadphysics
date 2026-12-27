@@ -94,9 +94,10 @@ typedef struct {
 typedef struct {
     int32_t id;
     tpp_contact_role_t role;
-    double birth_x_mm;
     double birth_y_mm;
     uint64_t birth_hw_ns;
+    double touch_x_mm;
+    double touch_y_mm;
     double entry_vy_mm_s;
 } tpp_contact_slot_t;
 
@@ -208,7 +209,7 @@ void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out);
 bool tpp_model_scroll_active(const tpp_model_t *model);
 bool tpp_model_in_momentum(const tpp_model_t *model);
 bool tpp_model_pointer_tracking(const tpp_model_t *model);
-bool tpp_model_contact_is_non_palm(const tpp_model_t *model, int32_t contact_id);
+bool tpp_model_contact_is_tap_eligible(const tpp_model_t *model, int32_t contact_id);
 bool tpp_model_contact_is_not_palm_locked(const tpp_model_t *model, int32_t contact_id);
 
 #ifdef __cplusplus

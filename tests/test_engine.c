@@ -2270,6 +2270,63 @@ static void test_edge_scroll_and_thumb_interaction_contracts(void) {
     TPP_CHECK(coast_y > 10.0);
     TPP_CHECK(saw_natural_stop);
     tpp_engine_destroy(eng);
+
+    /* 3. Brief right-edge touch-and-lift under TPP_SCROLL_EDGE with tap_to_click emits zero buttons. */
+    tpp_config_default(&cfg);
+    cfg.scroll_method = TPP_SCROLL_EDGE;
+    cfg.tap_to_click = true;
+    cfg.tap_drag = false;
+    eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    t = 5000000000ULL;
+    tpp_contact_t edge_graze = tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 116.0, 40.0, 0.6);
+    tpp_push_contacts(eng, t, t, &edge_graze, 1);
+    tpp_event_batch_t graze_down = tick_vsync_at(eng, t + vsync_dt);
+    TPP_CHECK_EQ_I64(batch_count_type(&graze_down, TPP_EVENT_BUTTON), 0);
+    tpp_push_contacts(eng, t + 35000000ULL, t + 35000000ULL, NULL, 0);
+    tpp_event_batch_t graze_up = tick_vsync_at(eng, t + 55000000ULL);
+    TPP_CHECK_EQ_I64(batch_count_type(&graze_up, TPP_EVENT_BUTTON), 0);
+    tpp_engine_destroy(eng);
+
+    /* 4. Physical click with resting thumb + active index emits BTN_LEFT under CLICKFINGER,
+     *    and BTN_RIGHT when the thumb rests in the bottom-right area under BUTTON_AREAS.
+     */
+    tpp_config_default(&cfg);
+    cfg.click_method = TPP_CLICK_METHOD_CLICKFINGER;
+    eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    t = 6000000000ULL;
+    tpp_contact_t cf_cs[2] = {
+        tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 50.0, 5.0, 0.8),
+        tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 70.0, 45.0, 0.6),
+    };
+    tpp_push_contacts(eng, t, t, cf_cs, 2);
+    tpp_event_batch_t cf_click = push_btn_at(eng, t + 1000000ULL, TPP_BTN_LEFT, true);
+    int btn_idx = batch_find_event(&cf_click, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(cf_click.events[btn_idx].data.button.code, TPP_BTN_LEFT);
+    push_btn_at(eng, t + 20000000ULL, TPP_BTN_LEFT, false);
+    tpp_engine_destroy(eng);
+
+    tpp_config_default(&cfg);
+    cfg.click_method = TPP_CLICK_METHOD_BUTTON_AREAS;
+    eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    t = 7000000000ULL;
+    tpp_contact_t ba_cs[2] = {
+        tpp_make_contact(40, TPP_CONTACT_MAKE_TOUCH, 100.0, 5.0, 0.8),
+        tpp_make_contact(41, TPP_CONTACT_MAKE_TOUCH, 70.0, 45.0, 0.6),
+    };
+    tpp_push_contacts(eng, t, t, ba_cs, 2);
+    tpp_event_batch_t ba_click = push_btn_at(eng, t + 1000000ULL, TPP_BTN_LEFT, true);
+    btn_idx = batch_find_event(&ba_click, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(btn_idx >= 0);
+    TPP_CHECK_EQ_U64(ba_click.events[btn_idx].data.button.code, TPP_BTN_RIGHT);
+    push_btn_at(eng, t + 20000000ULL, TPP_BTN_LEFT, false);
+    tpp_engine_destroy(eng);
 }
 
 int main(void) {

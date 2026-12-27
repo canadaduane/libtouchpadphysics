@@ -1333,6 +1333,21 @@ static void test_scroll_methods_edge_and_none_and_rate_invariance(void) {
     TPP_CHECK(out_mom.in_momentum);
     TPP_CHECK_NEAR(out_mom.scroll_dx_pt, 0.0, 1e-9);
     TPP_CHECK(fabs(out_mom.scroll_dy_pt) > 0.5);
+
+    /* 6. Unpaired right-edge contact 52 mm from an active finger does not freeze pointer tracking. */
+    init_model_macos(&m);
+    tpp_model_set_scroll_method(&m, TPP_SCROLL_EDGE);
+    double unpaired_ptr_dx = 0.0;
+    for (int k = 0; k < 14; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(11, st, 152.0, 45.0, 0.6),
+            tpp_make_contact(12, st, 100.0 - k * 1.4, 45.0, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        unpaired_ptr_dx += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(unpaired_ptr_dx > 20.0);
 }
 
 static void test_resting_thumb_and_bottom_button_areas(void) {
@@ -1340,27 +1355,34 @@ static void test_resting_thumb_and_bottom_button_areas(void) {
     const uint64_t dt = 8000000ULL;
     uint64_t t = 2000000000ULL;
 
-    /* 1. Resting thumb at bottom while index finger points above: no 2-finger scroll, eligible == 1. */
+    /* 1. Resting thumb lands before upper index finger, promotes to THUMB once index lands,
+     *    prevents 2-finger scroll, and stays THUMB after index lifts.
+     */
     init_model_macos(&m);
-    double ptr_dx = 0.0;
-    for (int k = 0; k < 14; k++) {
+    for (int k = 0; k < 2; k++) {
         tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t thumb_first = tpp_make_contact(1, st, 50.0, 5.0, 0.8);
+        feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &thumb_first, 1);
+    }
+    double ptr_dx = 0.0;
+    for (int k = 2; k < 16; k++) {
+        tpp_contact_state_t idx_st = (k == 2) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
         tpp_contact_t cs[2] = {
-            tpp_make_contact(1, st, 50.0, 5.0, 0.8),
-            tpp_make_contact(2, st, 70.0 + k * 1.4, 45.0, 0.6),
+            tpp_make_contact(1, TPP_CONTACT_TOUCHING, 50.0, 5.0, 0.8),
+            tpp_make_contact(2, idx_st, 70.0 + (k - 2) * 1.4, 45.0, 0.6),
         };
         tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
         TPP_CHECK_EQ_I64(m.eligible_fingers, 1);
-        TPP_CHECK(!tpp_model_contact_is_non_palm(&m, 1));
+        TPP_CHECK(!tpp_model_contact_is_tap_eligible(&m, 1));
         TPP_CHECK(tpp_model_contact_is_not_palm_locked(&m, 1));
-        TPP_CHECK(tpp_model_contact_is_non_palm(&m, 2));
+        TPP_CHECK(tpp_model_contact_is_tap_eligible(&m, 2));
         TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
         ptr_dx += out.ptr_dx_pt;
     }
     TPP_CHECK(ptr_dx > 30.0);
 
     /* Lifting index finger while thumb stays resting at bottom does not jump pointer. */
-    for (int k = 14; k < 18; k++) {
+    for (int k = 16; k < 20; k++) {
         tpp_contact_t thumb = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 50.5, 5.0, 0.8);
         tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &thumb, 1);
         TPP_CHECK_EQ_I64(m.eligible_fingers, 0);
@@ -1368,7 +1390,7 @@ static void test_resting_thumb_and_bottom_button_areas(void) {
     }
 
     /* 2. Bottom softbutton suppression (BUTTON_AREAS): jiggling in bottom strip emits zero motion,
-     *    while moving upward out of the strip escapes to normal pointer tracking.
+     *    moving upward escapes to pointer tracking, and dragging back down stays active.
      */
     init_model_macos(&m);
     tpp_model_set_bottom_button_areas(&m, true);
@@ -1389,19 +1411,63 @@ static void test_resting_thumb_and_bottom_button_areas(void) {
     }
     TPP_CHECK(escaped_dy > 20.0);
 
-    /* 3. Hovering bottom-strip thumb does not freeze pointer tracking. */
+    double return_in_strip_dy = 0.0;
+    for (int k = 22; k < 36; k++) {
+        double y = 27.8 - (k - 22) * 1.8;
+        tpp_contact_t c = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 106.0, y, 0.6);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK_EQ_I64(m.eligible_fingers, 1);
+        if (y <= 10.0) {
+            return_in_strip_dy += fabs(out.ptr_dy_pt);
+        }
+    }
+    TPP_CHECK(return_in_strip_dy > 5.0);
+
+    /* 3. Bottom-strip hover does not freeze pointer tracking (including y = 15 mm under BUTTON_AREAS),
+     *    and hover positions above the strip or drifting > 4 mm do not bypass touchdown origin.
+     */
     init_model_macos(&m);
+    tpp_model_set_bottom_button_areas(&m, true);
     double hover_ptr_dx = 0.0;
     for (int k = 0; k < 12; k++) {
         tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
         tpp_contact_t cs[2] = {
-            tpp_make_contact(20, st, 60.0 + k * 1.4, 45.0, 0.6),
+            tpp_make_contact(20, st, 60.0 + k * 1.4, 15.0, 0.6),
             tpp_make_contact(21, TPP_CONTACT_HOVER, 65.0, 5.0, 0.7),
         };
         tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
         hover_ptr_dx += out.ptr_dx_pt;
     }
     TPP_CHECK(hover_ptr_dx > 20.0);
+
+    init_model_macos(&m);
+    tpp_model_set_bottom_button_areas(&m, true);
+    tpp_contact_t hover_high = tpp_make_contact(22, TPP_CONTACT_START_IN_RANGE, 60.0, 25.0, 0.6);
+    feed(&m, t, t, &hover_high, 1);
+    for (int k = 1; k < 8; k++) {
+        tpp_contact_state_t st = (k == 1) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(22, st, 60.0 + k * 0.8, 5.0, 0.6);
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, &c, 1);
+        TPP_CHECK_EQ_I64(m.eligible_fingers, 0);
+        TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+    }
+
+    init_model_macos(&m);
+    tpp_contact_t hover_drift[2] = {
+        tpp_make_contact(23, TPP_CONTACT_START_IN_RANGE, 42.0, 5.0, 0.8),
+        tpp_make_contact(24, TPP_CONTACT_MAKE_TOUCH, 70.0, 45.0, 0.6),
+    };
+    feed(&m, t, t, hover_drift, 2);
+    for (int k = 1; k < 8; k++) {
+        tpp_contact_state_t st = (k == 1) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(23, st, 49.0, 5.0, 0.8),
+            tpp_make_contact(24, TPP_CONTACT_TOUCHING, 70.0 + k * 1.4, 45.0, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK_EQ_I64(m.eligible_fingers, 1);
+        TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
+    }
 
     /* 4. Resting thumb within pair_exempt_mm does not block right-edge scroll. */
     init_model_macos(&m);
@@ -1417,6 +1483,21 @@ static void test_resting_thumb_and_bottom_button_areas(void) {
         thumb_edge_scroll += fabs(out.scroll_dy_pt);
     }
     TPP_CHECK(thumb_edge_scroll > 20.0);
+
+    /* 5. Left-bezel palm does not trigger resting-thumb suppression on a bottom finger. */
+    init_model_macos(&m);
+    double bottom_with_palm_dx = 0.0;
+    for (int k = 0; k < 12; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(40, st, 3.0, 45.0, 0.8),
+            tpp_make_contact(41, st, 60.0 + k * 1.4, 5.0, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t + (uint64_t)k * dt, t + (uint64_t)k * dt, cs, 2);
+        TPP_CHECK_EQ_I64(m.eligible_fingers, 1);
+        bottom_with_palm_dx += out.ptr_dx_pt;
+    }
+    TPP_CHECK(bottom_with_palm_dx > 20.0);
 }
 
 int main(void) {

@@ -308,22 +308,36 @@ static void update_gesture_actions(tpp_engine_t *engine,
     }
 }
 
-static int collect_touching_contacts(const tpp_engine_t *engine,
-                                     const tpp_contact_t *contacts,
-                                     int n_contacts,
-                                     bool include_edge_palm,
-                                     tpp_contact_t *out) {
+static bool contact_is_valid_touch(const tpp_contact_t *c) {
+    return tpp_contact_is_touching(c->state) && isfinite(c->x_mm) && isfinite(c->y_mm);
+}
+
+static int collect_tap_contacts(const tpp_engine_t *engine,
+                                const tpp_contact_t *contacts,
+                                int n_contacts,
+                                tpp_contact_t *out) {
     int count = 0;
     if (!contacts) return 0;
     for (int i = 0; i < n_contacts && count < TPP_MAX_CONTACTS; i++) {
         const tpp_contact_t *c = &contacts[i];
-        if (!tpp_contact_is_touching(c->state) || !isfinite(c->x_mm) || !isfinite(c->y_mm)) {
-            continue;
+        if (!contact_is_valid_touch(c)) continue;
+        if (tpp_model_contact_is_tap_eligible(&engine->model, c->id)) {
+            out[count++] = *c;
         }
-        bool keep = include_edge_palm
-            ? tpp_model_contact_is_not_palm_locked(&engine->model, c->id)
-            : tpp_model_contact_is_non_palm(&engine->model, c->id);
-        if (keep) {
+    }
+    return count;
+}
+
+static int collect_button_area_contacts(const tpp_engine_t *engine,
+                                        const tpp_contact_t *contacts,
+                                        int n_contacts,
+                                        tpp_contact_t *out) {
+    int count = 0;
+    if (!contacts) return 0;
+    for (int i = 0; i < n_contacts && count < TPP_MAX_CONTACTS; i++) {
+        const tpp_contact_t *c = &contacts[i];
+        if (!contact_is_valid_touch(c)) continue;
+        if (tpp_model_contact_is_not_palm_locked(&engine->model, c->id)) {
             out[count++] = *c;
         }
     }
@@ -337,8 +351,8 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
                                      bool had_momentum_before,
                                      bool momentum_caught,
                                      tpp_event_batch_t *out) {
-    tpp_contact_t active_contacts[TPP_MAX_CONTACTS];
-    int n_active = collect_touching_contacts(engine, contacts, n_contacts, false, active_contacts);
+    tpp_contact_t tap_contacts[TPP_MAX_CONTACTS];
+    int n_tap = collect_tap_contacts(engine, contacts, n_contacts, tap_contacts);
     tpp_tap_frame_ctx_t tap_ctx = {
         .eligible_fingers = engine->model.eligible_fingers,
         .scroll_active = tpp_model_scroll_active(&engine->model),
@@ -349,8 +363,8 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
     int n_btns = tpp_tap_click_step_contacts(&engine->tap_click,
                                              &engine->cfg,
                                              t_ns,
-                                             active_contacts,
-                                             n_active,
+                                             tap_contacts,
+                                             n_tap,
                                              &tap_ctx,
                                              btns,
                                              TPP_ENGINE_MAX_STEP_BUTTONS);
@@ -631,7 +645,7 @@ bool tpp_push_button(tpp_engine_t *engine,
 
     tpp_contact_t button_contacts[TPP_MAX_CONTACTS];
     int n_button_contacts = latest
-        ? collect_touching_contacts(engine, latest->contacts, latest->n_contacts, true, button_contacts)
+        ? collect_button_area_contacts(engine, latest->contacts, latest->n_contacts, button_contacts)
         : 0;
 
     tpp_tap_button_ctx_t btn_ctx = {

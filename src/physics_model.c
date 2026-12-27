@@ -139,6 +139,18 @@ static tpp_vec2_t apply_axis_deadband(tpp_vec2_t pos, tpp_vec2_t *anchor, double
     return step;
 }
 
+static double eval_pointer_gain(const tpp_pointer_params_t *ptr_params,
+                                tpp_accel_profile_t accel_profile,
+                                double speed_mm_s) {
+    switch (accel_profile) {
+    case TPP_ACCEL_ADAPTIVE:
+        return eval_curve(&ptr_params->curve, speed_mm_s);
+    case TPP_ACCEL_FLAT:
+        return eval_curve_base_gain(&ptr_params->curve);
+    }
+    return eval_curve_base_gain(&ptr_params->curve);
+}
+
 static double eval_scroll_gain(const tpp_scroll_params_t *scroll_params, double speed_mm_s) {
     double gain = eval_curve(&scroll_params->curve, speed_mm_s);
     if (scroll_params->low_rate_pt_s > 0.0 && isfinite(speed_mm_s) && speed_mm_s > 1e-4) {
@@ -545,6 +557,67 @@ static bool is_in_top_or_side_bezel(const tpp_pad_geometry_t *geom,
     return false;
 }
 
+static bool role_is_routing_eligible(tpp_contact_role_t role) {
+    switch (role) {
+    case TPP_ROLE_ACTIVE:
+    case TPP_ROLE_SCROLL_LOCKED_OUT:
+    case TPP_ROLE_EDGE_SCROLL:
+        return true;
+    case TPP_ROLE_ABSENT:
+    case TPP_ROLE_PRE_TOUCH:
+    case TPP_ROLE_PALM_EDGE:
+    case TPP_ROLE_PALM_LOCKED:
+    case TPP_ROLE_THUMB:
+        return false;
+    }
+    return false;
+}
+
+static bool role_is_tap_eligible(tpp_contact_role_t role) {
+    switch (role) {
+    case TPP_ROLE_ACTIVE:
+    case TPP_ROLE_SCROLL_LOCKED_OUT:
+        return true;
+    case TPP_ROLE_ABSENT:
+    case TPP_ROLE_PRE_TOUCH:
+    case TPP_ROLE_PALM_EDGE:
+    case TPP_ROLE_PALM_LOCKED:
+    case TPP_ROLE_THUMB:
+    case TPP_ROLE_EDGE_SCROLL:
+        return false;
+    }
+    return false;
+}
+
+static bool role_is_not_palm_locked(tpp_contact_role_t role) {
+    switch (role) {
+    case TPP_ROLE_PALM_LOCKED:
+        return false;
+    case TPP_ROLE_ABSENT:
+    case TPP_ROLE_PRE_TOUCH:
+    case TPP_ROLE_PALM_EDGE:
+    case TPP_ROLE_THUMB:
+    case TPP_ROLE_EDGE_SCROLL:
+    case TPP_ROLE_ACTIVE:
+    case TPP_ROLE_SCROLL_LOCKED_OUT:
+        return true;
+    }
+    return false;
+}
+
+typedef struct {
+    tpp_contact_t contact;
+    int prev_i;
+    tpp_contact_role_t prev_role;
+    bool first_touch;
+    double touch_x_mm;
+    double touch_y_mm;
+    bool palm_locked;
+    bool in_side_margin;
+    bool in_bottom_strip;
+    bool in_right_scroll;
+} tpp_touch_gather_t;
+
 static void contact_tracker_update(const tpp_pad_geometry_t *geom,
                                    const tpp_palm_params_t *palm,
                                    tpp_scroll_method_t scroll_method,
@@ -556,22 +629,49 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
                                    int n_contacts,
                                    tpp_tracked_contact_t *eligible_out,
                                    int *n_eligible_out) {
-    int touch_idx[TPP_MAX_CONTACTS];
-    int n_touch = 0;
-    for (int i = 0; i < n_contacts && n_touch < TPP_MAX_CONTACTS; i++) {
-        if (tpp_contact_is_touching(contacts[i].state) && contact_coords_valid(&contacts[i])) {
-            touch_idx[n_touch++] = i;
-        }
-    }
-
     double strip_h = tpp_bottom_strip_height_mm(geom->height_mm);
     double upper_threshold_mm = strip_h + TPP_MODEL_THUMB_UPPER_CLEARANCE_MM;
+    double edge_scroll_w = edge_scroll_width_mm(geom);
+    bool edge_scroll_enabled = (scroll_method == TPP_SCROLL_EDGE);
+
+    /* Pass 1 (gather): resolve prior slot, touchdown origin, and zone flags once per contact. */
+    tpp_touch_gather_t touch_ctx[TPP_MAX_CONTACTS];
+    int n_touch = 0;
+    for (int i = 0; i < n_contacts && n_touch < TPP_MAX_CONTACTS; i++) {
+        if (!tpp_contact_is_touching(contacts[i].state) || !contact_coords_valid(&contacts[i])) {
+            continue;
+        }
+        tpp_touch_gather_t *ctx = &touch_ctx[n_touch++];
+        ctx->contact = contacts[i];
+        ctx->contact.size = sanitize_size(ctx->contact.size);
+        ctx->prev_i = find_slot(tracker, ctx->contact.id);
+        ctx->prev_role = (ctx->prev_i >= 0) ? tracker->slots[ctx->prev_i].role : TPP_ROLE_ABSENT;
+        ctx->first_touch =
+            (ctx->prev_role == TPP_ROLE_ABSENT || ctx->prev_role == TPP_ROLE_PRE_TOUCH);
+        ctx->touch_x_mm =
+            ctx->first_touch ? ctx->contact.x_mm : tracker->slots[ctx->prev_i].touch_x_mm;
+        ctx->touch_y_mm =
+            ctx->first_touch ? ctx->contact.y_mm : tracker->slots[ctx->prev_i].touch_y_mm;
+        ctx->palm_locked = (ctx->prev_role == TPP_ROLE_PALM_LOCKED) ||
+                           (palm->max_size > 0.0 && ctx->contact.size > palm->max_size);
+        ctx->in_side_margin = is_in_side_palm_margin(geom, palm, &ctx->contact);
+        ctx->in_bottom_strip = (strip_h > 0.0 && ctx->contact.y_mm <= strip_h);
+        ctx->in_right_scroll = edge_scroll_enabled &&
+                               !ctx->in_bottom_strip &&
+                               is_in_right_edge_scroll_zone(geom, &ctx->contact);
+    }
+
+    /* Pass 2 (classify): determine upper active fingers, resting thumbs, and paired touches. */
     bool has_upper_contact = false;
     if (strip_h > 0.0) {
         for (int a = 0; a < n_touch; a++) {
-            const tpp_contact_t *c = &contacts[touch_idx[a]];
-            if (is_contact_palm_locked(tracker, palm, c)) continue;
-            if (c->y_mm > upper_threshold_mm) {
+            const tpp_touch_gather_t *ctx = &touch_ctx[a];
+            if (ctx->palm_locked) continue;
+            if (!ctx->in_right_scroll && ctx->in_side_margin &&
+                (ctx->first_touch || ctx->prev_role == TPP_ROLE_PALM_EDGE)) {
+                continue;
+            }
+            if (ctx->contact.y_mm > upper_threshold_mm) {
                 has_upper_contact = true;
                 break;
             }
@@ -582,19 +682,17 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
     memset(thumb_flags, 0, sizeof(thumb_flags));
     if (strip_h > 0.0) {
         for (int a = 0; a < n_touch; a++) {
-            const tpp_contact_t *c = &contacts[touch_idx[a]];
-            if (is_contact_palm_locked(tracker, palm, c)) continue;
-            if (c->y_mm > strip_h) continue;
-            int prev_i = find_slot(tracker, c->id);
-            tpp_contact_role_t prev_role = (prev_i >= 0) ? tracker->slots[prev_i].role : TPP_ROLE_ABSENT;
-            if (prev_role == TPP_ROLE_SCROLL_LOCKED_OUT) continue;
-            double birth_x = (prev_i >= 0) ? tracker->slots[prev_i].birth_x_mm : c->x_mm;
-            double birth_y = (prev_i >= 0) ? tracker->slots[prev_i].birth_y_mm : c->y_mm;
-            if (birth_y > strip_h) continue;
-            double from_birth = hypot(c->x_mm - birth_x, c->y_mm - birth_y);
-            if (bottom_button_areas ||
-                (from_birth <= TPP_MODEL_THUMB_MAX_MOVE_MM &&
-                 (has_upper_contact || prev_role == TPP_ROLE_THUMB))) {
+            const tpp_touch_gather_t *ctx = &touch_ctx[a];
+            if (ctx->palm_locked || !ctx->in_bottom_strip) continue;
+            if (ctx->prev_role == TPP_ROLE_SCROLL_LOCKED_OUT) continue;
+            if (ctx->touch_y_mm > strip_h) continue;
+            bool softbutton_thumb =
+                bottom_button_areas && (ctx->first_touch || ctx->prev_role == TPP_ROLE_THUMB);
+            double from_touch = hypot(ctx->contact.x_mm - ctx->touch_x_mm,
+                                      ctx->contact.y_mm - ctx->touch_y_mm);
+            bool resting_thumb = (from_touch <= TPP_MODEL_THUMB_MAX_MOVE_MM) &&
+                                 (has_upper_contact || ctx->prev_role == TPP_ROLE_THUMB);
+            if (softbutton_thumb || resting_thumb) {
                 thumb_flags[a] = true;
             }
         }
@@ -604,13 +702,12 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
     memset(paired, 0, sizeof(paired));
     if (palm->pair_exempt_mm > 0.0 && n_touch >= 2) {
         for (int a = 0; a < n_touch; a++) {
-            const tpp_contact_t *contact_a = &contacts[touch_idx[a]];
-            if (thumb_flags[a] || is_contact_palm_locked(tracker, palm, contact_a)) continue;
+            if (thumb_flags[a] || touch_ctx[a].palm_locked) continue;
             for (int b = a + 1; b < n_touch; b++) {
-                const tpp_contact_t *contact_b = &contacts[touch_idx[b]];
-                if (thumb_flags[b] || is_contact_palm_locked(tracker, palm, contact_b)) continue;
-                if (hypot(contact_a->x_mm - contact_b->x_mm,
-                          contact_a->y_mm - contact_b->y_mm) <= palm->pair_exempt_mm) {
+                if (thumb_flags[b] || touch_ctx[b].palm_locked) continue;
+                if (hypot(touch_ctx[a].contact.x_mm - touch_ctx[b].contact.x_mm,
+                          touch_ctx[a].contact.y_mm - touch_ctx[b].contact.y_mm) <=
+                    palm->pair_exempt_mm) {
                     paired[a] = true;
                     paired[b] = true;
                 }
@@ -618,68 +715,85 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         }
     }
 
+    /* Pass 3 (transition): step each contact role via an exhaustive switch on prev_role. */
     tpp_contact_tracker_t next;
     memset(&next, 0, sizeof(next));
     int n_eligible = 0;
-    double edge_scroll_w = edge_scroll_width_mm(geom);
-    bool edge_scroll_enabled = (scroll_method == TPP_SCROLL_EDGE);
 
     /* Record touching contacts first so hover contacts cannot crowd them out. */
     for (int touch_i = 0; touch_i < n_touch && next.count < TPP_MAX_CONTACTS; touch_i++) {
-        tpp_contact_t contact = contacts[touch_idx[touch_i]];
-        contact.size = sanitize_size(contact.size);
-
-        int prev_i = find_slot(tracker, contact.id);
-        tpp_contact_role_t prev_role = (prev_i >= 0) ? tracker->slots[prev_i].role : TPP_ROLE_ABSENT;
+        const tpp_touch_gather_t *ctx = &touch_ctx[touch_i];
 
         tpp_contact_slot_t slot;
-        slot.id = contact.id;
-        slot.birth_x_mm = (prev_i >= 0) ? tracker->slots[prev_i].birth_x_mm : contact.x_mm;
-        slot.birth_y_mm = (prev_i >= 0) ? tracker->slots[prev_i].birth_y_mm : contact.y_mm;
-        slot.birth_hw_ns = (prev_i >= 0) ? tracker->slots[prev_i].birth_hw_ns : hw_t_ns;
-        slot.entry_vy_mm_s = (prev_i >= 0) ? tracker->slots[prev_i].entry_vy_mm_s : 0.0;
+        slot.id = ctx->contact.id;
+        slot.birth_y_mm =
+            (ctx->prev_i >= 0) ? tracker->slots[ctx->prev_i].birth_y_mm : ctx->contact.y_mm;
+        slot.birth_hw_ns =
+            (ctx->prev_i >= 0) ? tracker->slots[ctx->prev_i].birth_hw_ns : hw_t_ns;
+        slot.touch_x_mm = ctx->touch_x_mm;
+        slot.touch_y_mm = ctx->touch_y_mm;
+        slot.entry_vy_mm_s =
+            (ctx->prev_i >= 0) ? tracker->slots[ctx->prev_i].entry_vy_mm_s : 0.0;
 
-        bool first_touch = (prev_role == TPP_ROLE_ABSENT || prev_role == TPP_ROLE_PRE_TOUCH);
-        if (first_touch) {
+        if (ctx->first_touch) {
             double since_birth_s = tpp_ns_diff_s(hw_t_ns, slot.birth_hw_ns);
             slot.entry_vy_mm_s = (since_birth_s >= TPP_MODEL_MIN_ENTRY_VY_DT_S)
-                ? ((contact.y_mm - slot.birth_y_mm) / since_birth_s)
+                ? ((ctx->contact.y_mm - slot.birth_y_mm) / since_birth_s)
                 : 0.0;
         }
 
-        bool oversized = (palm->max_size > 0.0 && contact.size > palm->max_size);
-        bool in_edge = is_in_side_palm_margin(geom, palm, &contact);
-        bool in_bottom_strip = (strip_h > 0.0 && contact.y_mm <= strip_h);
-        bool in_right_scroll = edge_scroll_enabled &&
-                               !in_bottom_strip &&
-                               is_in_right_edge_scroll_zone(geom, &contact);
-
-        if (oversized || prev_role == TPP_ROLE_PALM_LOCKED) {
+        if (ctx->palm_locked) {
             slot.role = TPP_ROLE_PALM_LOCKED;
-        } else if (prev_role == TPP_ROLE_SCROLL_LOCKED_OUT) {
-            slot.role = TPP_ROLE_SCROLL_LOCKED_OUT;
-        } else if (thumb_flags[touch_i]) {
-            slot.role = TPP_ROLE_THUMB;
-        } else if (edge_scroll_enabled && prev_role == TPP_ROLE_EDGE_SCROLL) {
-            bool escaped_inward =
-                !scroll_active &&
-                (contact.x_mm < geom->width_mm - edge_scroll_w - TPP_MODEL_EDGE_SCROLL_ESCAPE_MM);
-            slot.role = escaped_inward ? TPP_ROLE_ACTIVE : TPP_ROLE_EDGE_SCROLL;
-        } else if (!paired[touch_i] && in_right_scroll &&
-                   (first_touch || prev_role == TPP_ROLE_PALM_EDGE)) {
-            slot.role = TPP_ROLE_EDGE_SCROLL;
-        } else if (!paired[touch_i] && in_edge && (first_touch || prev_role == TPP_ROLE_PALM_EDGE)) {
-            slot.role = TPP_ROLE_PALM_EDGE;
         } else {
-            slot.role = TPP_ROLE_ACTIVE;
+            switch (ctx->prev_role) {
+            case TPP_ROLE_PALM_LOCKED:
+                slot.role = TPP_ROLE_PALM_LOCKED;
+                break;
+
+            case TPP_ROLE_SCROLL_LOCKED_OUT:
+                slot.role = TPP_ROLE_SCROLL_LOCKED_OUT;
+                break;
+
+            case TPP_ROLE_ABSENT:
+            case TPP_ROLE_PRE_TOUCH:
+            case TPP_ROLE_PALM_EDGE:
+                if (thumb_flags[touch_i]) {
+                    slot.role = TPP_ROLE_THUMB;
+                } else if (!paired[touch_i] && ctx->in_right_scroll) {
+                    slot.role = TPP_ROLE_EDGE_SCROLL;
+                } else if (!paired[touch_i] && ctx->in_side_margin) {
+                    slot.role = TPP_ROLE_PALM_EDGE;
+                } else {
+                    slot.role = TPP_ROLE_ACTIVE;
+                }
+                break;
+
+            case TPP_ROLE_THUMB:
+                slot.role = thumb_flags[touch_i] ? TPP_ROLE_THUMB : TPP_ROLE_ACTIVE;
+                break;
+
+            case TPP_ROLE_EDGE_SCROLL:
+                if (!edge_scroll_enabled) {
+                    slot.role = TPP_ROLE_ACTIVE;
+                } else if (!scroll_active &&
+                           ctx->contact.x_mm <
+                               geom->width_mm - edge_scroll_w - TPP_MODEL_EDGE_SCROLL_ESCAPE_MM) {
+                    slot.role = TPP_ROLE_ACTIVE;
+                } else {
+                    slot.role = TPP_ROLE_EDGE_SCROLL;
+                }
+                break;
+
+            case TPP_ROLE_ACTIVE:
+                slot.role = thumb_flags[touch_i] ? TPP_ROLE_THUMB : TPP_ROLE_ACTIVE;
+                break;
+            }
         }
 
         next.slots[next.count++] = slot;
 
-        if (slot.role == TPP_ROLE_ACTIVE ||
-            slot.role == TPP_ROLE_SCROLL_LOCKED_OUT ||
-            slot.role == TPP_ROLE_EDGE_SCROLL) {
-            eligible_out[n_eligible].contact = contact;
+        if (role_is_routing_eligible(slot.role)) {
+            eligible_out[n_eligible].contact = ctx->contact;
             eligible_out[n_eligible].role = slot.role;
             eligible_out[n_eligible].birth_y_mm = slot.birth_y_mm;
             eligible_out[n_eligible].entry_vy_mm_s = slot.entry_vy_mm_s;
@@ -696,9 +810,10 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
 
         tpp_contact_slot_t slot;
         slot.id = contact->id;
-        slot.birth_x_mm = (prev_i >= 0) ? tracker->slots[prev_i].birth_x_mm : contact->x_mm;
         slot.birth_y_mm = (prev_i >= 0) ? tracker->slots[prev_i].birth_y_mm : contact->y_mm;
         slot.birth_hw_ns = (prev_i >= 0) ? tracker->slots[prev_i].birth_hw_ns : hw_t_ns;
+        slot.touch_x_mm = (prev_i >= 0) ? tracker->slots[prev_i].touch_x_mm : contact->x_mm;
+        slot.touch_y_mm = (prev_i >= 0) ? tracker->slots[prev_i].touch_y_mm : contact->y_mm;
         slot.entry_vy_mm_s = (prev_i >= 0) ? tracker->slots[prev_i].entry_vy_mm_s : 0.0;
 
         /* Keep palm lock, scroll lockout, and resting-thumb lock across brief hover bounces. */
@@ -729,6 +844,7 @@ static void contact_tracker_mark_scroll_lockout(tpp_contact_tracker_t *tracker,
 
 static bool has_second_finger_landing(const tpp_pad_geometry_t *geom,
                                       const tpp_palm_params_t *palm,
+                                      bool bottom_button_areas,
                                       const tpp_contact_tracker_t *tracker,
                                       const tpp_contact_t *primary,
                                       const tpp_contact_t *contacts,
@@ -742,7 +858,8 @@ static bool has_second_finger_landing(const tpp_pad_geometry_t *geom,
         if (prev_role_for(tracker, contacts[i].id) == TPP_ROLE_THUMB) continue;
         if (strip_h > 0.0 &&
             contacts[i].y_mm <= strip_h &&
-            primary->y_mm > strip_h + TPP_MODEL_THUMB_UPPER_CLEARANCE_MM) {
+            (bottom_button_areas ||
+             primary->y_mm > strip_h + TPP_MODEL_THUMB_UPPER_CLEARANCE_MM)) {
             continue;
         }
         double span = hypot(contacts[i].x_mm - primary->x_mm, contacts[i].y_mm - primary->y_mm);
@@ -765,6 +882,25 @@ static tpp_mode_t route_mode(const tpp_pad_geometry_t *geom,
                              tpp_scroll_method_t scroll_method,
                              tpp_tracked_contact_t *eligible,
                              int *n_eligible) {
+    /* Drop unpaired right-edge contacts when active contacts exist elsewhere on the pad. */
+    if (*n_eligible >= 2) {
+        bool has_non_edge = false;
+        bool has_edge = false;
+        for (int i = 0; i < *n_eligible; i++) {
+            if (eligible[i].role == TPP_ROLE_EDGE_SCROLL) has_edge = true;
+            else has_non_edge = true;
+        }
+        if (has_edge && has_non_edge) {
+            int kept = 0;
+            for (int i = 0; i < *n_eligible; i++) {
+                if (eligible[i].role != TPP_ROLE_EDGE_SCROLL) {
+                    eligible[kept++] = eligible[i];
+                }
+            }
+            *n_eligible = kept;
+        }
+    }
+
     /* Drop the edge-closer contact when two touches exceed scroll_max_span_mm. */
     if (*n_eligible == 2 && palm->scroll_max_span_mm > 0.0) {
         double span = hypot(eligible[0].contact.x_mm - eligible[1].contact.x_mm,
@@ -780,13 +916,25 @@ static tpp_mode_t route_mode(const tpp_pad_geometry_t *geom,
     if (*n_eligible == 0) return TPP_MODE_IDLE;
     if (*n_eligible == 1) {
         if (eligible[0].role == TPP_ROLE_SCROLL_LOCKED_OUT) return TPP_MODE_IDLE;
-        if (eligible[0].role == TPP_ROLE_EDGE_SCROLL && scroll_method == TPP_SCROLL_EDGE) {
-            return TPP_MODE_EDGE_SCROLL;
+        switch (scroll_method) {
+        case TPP_SCROLL_EDGE:
+            return (eligible[0].role == TPP_ROLE_EDGE_SCROLL)
+                ? TPP_MODE_EDGE_SCROLL : TPP_MODE_POINTER;
+        case TPP_SCROLL_TWO_FINGER:
+        case TPP_SCROLL_NONE:
+            return TPP_MODE_POINTER;
         }
         return TPP_MODE_POINTER;
     }
     if (*n_eligible == 2) {
-        return (scroll_method == TPP_SCROLL_TWO_FINGER) ? TPP_MODE_SCROLL : TPP_MODE_IDLE;
+        switch (scroll_method) {
+        case TPP_SCROLL_TWO_FINGER:
+            return TPP_MODE_SCROLL;
+        case TPP_SCROLL_EDGE:
+        case TPP_SCROLL_NONE:
+            return TPP_MODE_IDLE;
+        }
+        return TPP_MODE_IDLE;
     }
     return TPP_MODE_GESTURE;
 }
@@ -884,9 +1032,7 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
                                  inst_speed_mm_s, dt_s, ptr_params->speed_ema_s);
 
                 if (step.x != 0.0 || step.y != 0.0) {
-                    double gain = (accel_profile == TPP_ACCEL_FLAT)
-                        ? eval_curve_base_gain(&ptr_params->curve)
-                        : eval_curve(&ptr_params->curve, ptr->speed_ema_mm_s);
+                    double gain = eval_pointer_gain(ptr_params, accel_profile, ptr->speed_ema_mm_s);
                     if (ptr->button_down && ptr_params->click_ramp_s > 0.0) {
                         double ramp_t = tpp_ns_diff_s(t_ns, ptr->click_down_ns);
                         if (ramp_t < ptr_params->click_ramp_s) {
@@ -1608,7 +1754,8 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
         case TPP_MODE_POINTER: {
             bool second_landing =
                 (model->scroll_method == TPP_SCROLL_TWO_FINGER) &&
-                has_second_finger_landing(&model->geometry, &model->params.palm, &model->contacts,
+                has_second_finger_landing(&model->geometry, &model->params.palm,
+                                          model->bottom_button_areas, &model->contacts,
                                           &eligible[0].contact, contacts, n_contacts);
             pointer_fsm_step(&model->params.ptr, model->accel_profile, &model->ptr, t_ns, hw_t_ns,
                              &eligible[0].contact, second_landing, out);
@@ -1785,19 +1932,16 @@ bool tpp_model_pointer_tracking(const tpp_model_t *model) {
     return (model != NULL && model->ptr.state == TPP_PTR_TRACKING);
 }
 
-bool tpp_model_contact_is_non_palm(const tpp_model_t *model, int32_t contact_id) {
+bool tpp_model_contact_is_tap_eligible(const tpp_model_t *model, int32_t contact_id) {
     if (!model) return false;
     int idx = find_slot(&model->contacts, contact_id);
     if (idx < 0) return false;
-    tpp_contact_role_t role = model->contacts.slots[idx].role;
-    return role == TPP_ROLE_ACTIVE ||
-           role == TPP_ROLE_SCROLL_LOCKED_OUT ||
-           role == TPP_ROLE_EDGE_SCROLL;
+    return role_is_tap_eligible(model->contacts.slots[idx].role);
 }
 
 bool tpp_model_contact_is_not_palm_locked(const tpp_model_t *model, int32_t contact_id) {
     if (!model) return false;
     int idx = find_slot(&model->contacts, contact_id);
     if (idx < 0) return false;
-    return model->contacts.slots[idx].role != TPP_ROLE_PALM_LOCKED;
+    return role_is_not_palm_locked(model->contacts.slots[idx].role);
 }
