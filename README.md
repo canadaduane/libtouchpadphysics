@@ -3,7 +3,7 @@
 Think of it as **`libxkbcommon` for touchpads**. `libtouchpadphysics` brings macOS-matched pointer ballistics, VSync-aligned two-finger scrolling, and focus-aware inertial momentum to Linux Wayland compositors without replacing `libinput`.
 
 - **Clean-room modeled from macOS multitouch trackpad telemetry.** Derived from black-box measurements across 52 synchronized sessions (zero proprietary code or binaries inspected): `< 0.1%` active scroll scale error (`0.9991x`), `0.12%` to `0.17%` pointer scale error, and `< 0.28%` distance drift across `60` to `240 Hz` and VRR displays.
-- **Inertial smooth scrolling and macOS pointer curves.** Smooth three-segment acceleration curves, VSync lookback resampling, palm and edge rejection, tap-to-click, tap-and-drag, palm-safe clickfinger, and 3/4-finger swipes.
+- **Inertial smooth scrolling and macOS pointer curves.** Smooth three-segment acceleration curves, VSync lookback resampling, palm and edge rejection, tap-to-click, tap-and-drag, 3/4-finger drag, palm-safe clickfinger, and 3/4-finger swipes.
 - **Focus- and modifier-aware.** Because it runs inside the compositor, changing pointer focus, holding `Ctrl`/`Alt`/`Super`, or resting a finger mid-glide stops momentum cleanly (no accidental `Ctrl+scroll` zoom or coasting into a newly focused window).
 
 ## Where it works

@@ -16,7 +16,7 @@ Toolkits genuinely own:
 
 Toolkits cannot own hardware and ergonomic physics for three concrete reasons:
 
-1. **Toolkits never see raw contacts.** On Wayland, clients only receive processed `wl_pointer` deltas, never `ABS_MT_*` finger coordinates, pad dimensions, edge zones, finger spans, or clickpad switches. Palm rejection, bezel quarantine, tap-to-click, 1/2/3-finger arbitration, scroll deadband, reversal damping, and pointer ballistics cannot live in GTK, Qt, Gecko, or Iced.
+1. **Toolkits never see raw contacts.** On Wayland, clients only receive processed `wl_pointer` deltas, never `ABS_MT_*` finger coordinates, pad dimensions, edge zones, finger spans, or clickpad switches. Palm rejection, bezel quarantine, tap-to-click, multi-finger arbitration, scroll deadband, reversal damping, and pointer ballistics cannot live in GTK, Qt, Gecko, or Iced.
 2. **Toolkits cannot pace raw sensors to VBlank or detect touch-down without motion.** An asynchronous `141 Hz` touchpad feeding a `59.94 Hz` display creates visible frame-to-frame beat stutter unless resampled against the display clock. And because `wl_pointer` sends no finger-down event when a finger rests still to catch momentum, Wayland had to add a separate `pointer-gesture-hold` protocol extension just so toolkits could stop their own kinetic scroll on touch-down.
 3. **Per-toolkit kinetic scrolling fragments the desktop.** Because Wayland stops at `wl_pointer::axis_stop`, toolkits that implement kinetic scrolling (GTK, Qt, Gecko, Iced) diverge in velocity windows, friction curves, and stop thresholds, while other runtimes (Chromium/Electron on Ozone Wayland, GPUI, SDL, JetBrains, and most terminals) either lack kinetic scrolling or behave inconsistently.
 
@@ -78,7 +78,7 @@ The language tradeoff is asymmetric:
 
 | Core language | Experience for Rust compositors (`cosmic-comp`, `niri`) | Experience for C/C++ compositors (`mutter`, `kwin`, `wlroots`, `libinput`) |
 | --- | --- | --- |
-| **Strict C11 core + `cc`-bundled Rust crate** | `cargo add touchpadphysics` compiles the C11 core with zero external system dependencies and exposes a safe, Smithay-free Rust API. | Zero Rust toolchain required. ~55 KB shared library linking only `libm`, builds in under 0.2 seconds, trivial Meson/CMake and distro packaging on every architecture. |
+| **Strict C11 core + `cc`-bundled Rust crate** | `cargo add touchpadphysics` compiles the C11 core with zero external system dependencies and exposes a safe, Smithay-free Rust API. | Zero Rust toolchain required. Under 100 KB shared library linking only `libm`, builds in under 0.2 seconds, trivial Meson/CMake and distro packaging on every architecture. |
 | **Rust core + `cargo-c` C ABI** | Native Rust enums and zero FFI wrapper. | Adds `rustc`, `cargo`, `cargo-c`, and offline crate vendoring to C/C++ build graphs and distro specs, creating high adoption resistance in `wlroots`, `kwin`, and `libinput`. |
 
 Choosing strict `-std=c11 -Wall -Wextra -Werror` for the math and state-machine core maximizes adoption across every compositor while still giving Rust compositors an idiomatic, zero-system-dependency crate.

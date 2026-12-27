@@ -318,12 +318,14 @@ TPP_API bool tpp_set_modifiers(tpp_engine_t *eng,
 
 /* Cancel active momentum when pointer focus changes or a surface unmaps.
  * Emits TPP_EVENT_SCROLL_STOP with TPP_SCROLL_STOP_CANCELLED into out for the previous surface.
+ * Leaves active drags held so dragging across windows keeps TPP_BTN_LEFT pressed.
  * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
 TPP_API bool tpp_notify_focus_changed(tpp_engine_t *eng,
                                       tpp_event_batch_t *out);
 
-/* Sample buffered contacts at target_present_ns and advance momentum by one display frame.
+/* Sample buffered contacts at target_present_ns, expire pending tap/button/drag timers,
+ * and advance momentum by one display frame.
  * Call once per VBlank right before sending Wayland frame callbacks while tpp_need_vsync_tick() is true.
  * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
@@ -332,7 +334,7 @@ TPP_API bool tpp_tick_vsync(tpp_engine_t *eng,
                             uint64_t now_ns,
                             tpp_event_batch_t *out);
 
-/* Return true while contacts are active/buffered, a tap-drag release timer is pending, or momentum coasts. */
+/* Return true while contacts are active/buffered, momentum coasts, or a tap, button, or drag timer is pending. */
 TPP_API bool tpp_need_vsync_tick(const tpp_engine_t *eng);
 
 #ifdef __cplusplus
