@@ -86,7 +86,7 @@ typedef struct {
     double dwt_timeout_s;            /* quiet window after non-modifier key press (default 0.300; finite >= 0.0, 0.0 disables) */
     double tap_drag_timeout_s;       /* max gap between tap lift and re-touch to hold BTN_LEFT (default 0.180; finite >= 0.0, 0.0 disables) */
     double tap_drag_lock_timeout_s;  /* max lift gap to resume drag in TIMEOUT drag-lock (default 0.500; finite >= 0.0, 0.0 disables) */
-    double multifinger_drag_timeout_s; /* post-lift clutch grace window for multifinger drag (default 0.350; finite >= 0.0, 0.0 releases immediately) */
+    double multifinger_drag_timeout_s; /* post-lift clutch grace window for multifinger drag (default 0.500; finite >= 0.0, 0.0 releases immediately) */
     uint32_t tap_drag_lock;          /* tpp_drag_lock_t (default TPP_DRAG_LOCK_NONE) */
     uint32_t tap_button_map;         /* tpp_tap_button_map_t (default TPP_TAP_MAP_LRM) */
     uint32_t click_method;           /* tpp_click_method_t (default TPP_CLICK_METHOD_CLICKFINGER) */

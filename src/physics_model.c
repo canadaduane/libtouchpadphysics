@@ -22,7 +22,7 @@
 #define TPP_MODEL_MULTIFINGER_DRAG_HOLDOFF_S       0.020
 #define TPP_MODEL_MULTIFINGER_DRAG_START_MM        1.8
 #define TPP_MODEL_MULTIFINGER_DRAG_LIFT_DEBOUNCE_S 0.040
-#define TPP_MODEL_MULTIFINGER_DRAG_CLUTCH_LAND_S   0.045
+#define TPP_MODEL_MULTIFINGER_DRAG_CLUTCH_LAND_S   0.090
 #define TPP_MODEL_MULTIFINGER_DRAG_CANCEL_MOVE_MM  2.0
 
 /* ============================================================================
@@ -715,6 +715,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
                                    tpp_scroll_method_t scroll_method,
                                    bool bottom_button_areas,
                                    bool scroll_active,
+                                   bool allow_new_resting_thumb,
                                    tpp_contact_tracker_t *tracker,
                                    uint64_t hw_t_ns,
                                    const tpp_contact_t *contacts,
@@ -779,11 +780,13 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
             if (ctx->prev_role == TPP_ROLE_SCROLL_LOCKED_OUT) continue;
             if (ctx->touch_y_mm > strip_h) continue;
             bool softbutton_thumb =
-                bottom_button_areas && (ctx->first_touch || ctx->prev_role == TPP_ROLE_THUMB);
+                bottom_button_areas &&
+                ((allow_new_resting_thumb && ctx->first_touch) || ctx->prev_role == TPP_ROLE_THUMB);
             double from_touch = hypot(ctx->contact.x_mm - ctx->touch_x_mm,
                                       ctx->contact.y_mm - ctx->touch_y_mm);
             bool resting_thumb = (from_touch <= TPP_MODEL_THUMB_MAX_MOVE_MM) &&
-                                 (has_upper_contact || ctx->prev_role == TPP_ROLE_THUMB);
+                                 ((allow_new_resting_thumb && has_upper_contact) ||
+                                  ctx->prev_role == TPP_ROLE_THUMB);
             if (softbutton_thumb || resting_thumb) {
                 thumb_flags[a] = true;
             }
@@ -1917,20 +1920,14 @@ static tpp_multifinger_drag_event_t multifinger_drag_fsm_transition(
             multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT);
             return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
         }
-        if (tpp_ns_diff_s(t_ns, mf->wait_resume.start_ns) >=
-            TPP_MODEL_MULTIFINGER_DRAG_CLUTCH_LAND_S) {
-            multifinger_drag_set_state(mf,
-                                       (n_eligible == req)
-                                           ? TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT
-                                           : TPP_MULTIFINGER_DRAG_STATE_IDLE);
-            return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
-        }
         if (n_eligible == req) {
             contact_tracker_clear_scroll_lockout(&model->contacts, eligible, n_eligible);
             multifinger_drag_enter_active(mf, hw_t_ns, eligible, n_eligible, centroid);
             return TPP_MULTIFINGER_DRAG_EVENT_NONE;
         }
-        if (multifinger_drag_window_moved(&mf->wait_resume, eligible, n_eligible, centroid)) {
+        if (tpp_ns_diff_s(t_ns, mf->wait_resume.start_ns) >=
+                TPP_MODEL_MULTIFINGER_DRAG_CLUTCH_LAND_S ||
+            multifinger_drag_window_moved(&mf->wait_resume, eligible, n_eligible, centroid)) {
             multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
             return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
         }
@@ -2104,11 +2101,12 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
     memset(out, 0, sizeof(*out));
 
     bool scroll_active = scroll_state_is_active(model->scroll.state);
+    bool allow_new_resting_thumb = !multifinger_drag_is_holding(model->multifinger_drag.state);
     tpp_tracked_contact_t eligible[TPP_MAX_CONTACTS];
     int n_eligible = 0;
     contact_tracker_update(&model->geometry, &model->params.palm,
                            model->scroll_method, model->bottom_button_areas,
-                           scroll_active,
+                           scroll_active, allow_new_resting_thumb,
                            &model->contacts, hw_t_ns, contacts, n_contacts,
                            eligible, &n_eligible);
     drop_unpaired_edge_scroll(eligible, &n_eligible);

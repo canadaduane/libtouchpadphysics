@@ -1808,6 +1808,90 @@ static void test_multifinger_drag_physics_and_rate_invariance(void) {
         cont3_dx += out.ptr_dx_pt;
     }
     TPP_CHECK(cont3_dx > 5.0);
+
+    /* 7. Staggered clutch resume over 60 ms and bottom-strip clutch resume (one finger at
+     *    y = 8.5 mm dragging horizontally) both keep the drag held without dropping.
+     */
+    init_model_macos(&m);
+    tpp_model_set_multifinger_drag(&m, TPP_MULTIFINGER_DRAG_3_FINGERS, 0.500, false);
+
+    tpp_contact_t cl_init[3] = {
+        tpp_make_contact(60, TPP_CONTACT_MAKE_TOUCH, 40.0, 45.0, 0.6),
+        tpp_make_contact(61, TPP_CONTACT_MAKE_TOUCH, 60.0, 45.0, 0.6),
+        tpp_make_contact(62, TPP_CONTACT_MAKE_TOUCH, 80.0, 45.0, 0.6),
+    };
+    bool saw_cl_begin = false;
+    for (int k = 0; k < 8; k++) {
+        for (int f = 0; f < 3; f++) {
+            cl_init[f].state = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            cl_init[f].x_mm += 0.8;
+        }
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, cl_init, 3);
+        if (out.multifinger_drag_event == TPP_MULTIFINGER_DRAG_EVENT_BEGIN) saw_cl_begin = true;
+    }
+    TPP_CHECK(saw_cl_begin);
+
+    /* Lift into WAIT_RELEASE, then re-land 1 -> 2 -> 3 staggered across 60 ms. */
+    uint64_t t_cl = t0 + 8ULL * dt;
+    out = feed(&m, t_cl, t_cl, NULL, 0);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+
+    tpp_contact_t slow_land[3] = {
+        tpp_make_contact(63, TPP_CONTACT_MAKE_TOUCH, 45.0, 40.0, 0.6),
+        tpp_make_contact(64, TPP_CONTACT_MAKE_TOUCH, 65.0, 45.0, 0.6),
+        tpp_make_contact(65, TPP_CONTACT_MAKE_TOUCH, 85.0, 48.0, 0.6),
+    };
+    uint64_t t_f1 = t_cl + 150000000ULL;
+    out = feed(&m, t_f1, t_f1, slow_land, 1);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    slow_land[0].state = TPP_CONTACT_TOUCHING;
+    out = feed(&m, t_f1 + 35000000ULL, t_f1 + 35000000ULL, slow_land, 2);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    slow_land[1].state = TPP_CONTACT_TOUCHING;
+    out = feed(&m, t_f1 + 60000000ULL, t_f1 + 60000000ULL, slow_land, 3);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    slow_land[2].state = TPP_CONTACT_TOUCHING;
+
+    double slow_resume_dx = 0.0;
+    for (int k = 1; k <= 6; k++) {
+        uint64_t ts = t_f1 + 60000000ULL + (uint64_t)k * dt;
+        for (int f = 0; f < 3; f++) slow_land[f].x_mm += 1.0;
+        out = feed(&m, ts, ts, slow_land, 3);
+        TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+        slow_resume_dx += out.ptr_dx_pt;
+    }
+    TPP_CHECK(slow_resume_dx > 5.0);
+
+    /* Lift again, then clutch-resume with lowest finger at y = 8.5 mm (bottom strip) and
+     * drag horizontally so it stays below 10 mm; must resume without thumb-suppression drop.
+     */
+    uint64_t t_cl2 = t_f1 + 120000000ULL;
+    out = feed(&m, t_cl2, t_cl2, NULL, 0);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+
+    tpp_contact_t low_land[3] = {
+        tpp_make_contact(66, TPP_CONTACT_MAKE_TOUCH, 50.0, 8.5, 0.6),
+        tpp_make_contact(67, TPP_CONTACT_MAKE_TOUCH, 65.0, 22.0, 0.6),
+        tpp_make_contact(68, TPP_CONTACT_MAKE_TOUCH, 84.0, 28.0, 0.6),
+    };
+    uint64_t t_low = t_cl2 + 150000000ULL;
+    out = feed(&m, t_low, t_low, low_land, 1);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    low_land[0].state = TPP_CONTACT_TOUCHING;
+    out = feed(&m, t_low + 10000000ULL, t_low + 10000000ULL, low_land, 3);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    low_land[1].state = TPP_CONTACT_TOUCHING;
+    low_land[2].state = TPP_CONTACT_TOUCHING;
+
+    double low_resume_dx = 0.0;
+    for (int k = 1; k <= 8; k++) {
+        uint64_t ts = t_low + 10000000ULL + (uint64_t)k * dt;
+        for (int f = 0; f < 3; f++) low_land[f].x_mm += 0.9;
+        out = feed(&m, ts, ts, low_land, 3);
+        TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+        low_resume_dx += out.ptr_dx_pt;
+    }
+    TPP_CHECK(low_resume_dx > 5.0);
 }
 
 int main(void) {

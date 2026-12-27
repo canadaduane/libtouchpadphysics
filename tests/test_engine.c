@@ -117,7 +117,7 @@ static void test_create_validation_and_defaults(void) {
     TPP_CHECK_NEAR(cfg.dwt_timeout_s, 0.300, 1e-9);
     TPP_CHECK_NEAR(cfg.tap_drag_timeout_s, 0.180, 1e-9);
     TPP_CHECK_NEAR(cfg.tap_drag_lock_timeout_s, 0.500, 1e-9);
-    TPP_CHECK_NEAR(cfg.multifinger_drag_timeout_s, 0.350, 1e-9);
+    TPP_CHECK_NEAR(cfg.multifinger_drag_timeout_s, 0.500, 1e-9);
     TPP_CHECK_EQ_U64(cfg.tap_drag_lock, TPP_DRAG_LOCK_NONE);
     TPP_CHECK_EQ_U64(cfg.tap_button_map, TPP_TAP_MAP_LRM);
     TPP_CHECK_EQ_U64(cfg.click_method, TPP_CLICK_METHOD_CLICKFINGER);
@@ -2401,7 +2401,7 @@ static void test_multifinger_drag_wayland_lifecycle_and_clutching(void) {
     tpp_config_default(&cfg);
     cfg.tap_to_click = false;
     cfg.multifinger_drag = TPP_MULTIFINGER_DRAG_3_FINGERS;
-    cfg.multifinger_drag_timeout_s = 0.350;
+    cfg.multifinger_drag_timeout_s = 0.500;
     tpp_engine_t *eng = create_default_engine(true, &cfg);
     TPP_REQUIRE(eng != NULL);
 
@@ -2425,20 +2425,20 @@ static void test_multifinger_drag_wayland_lifecycle_and_clutching(void) {
     tpp_push_contacts(eng, t, t, NULL, 0);
     uint64_t t_lifted = t;
 
-    /* Advance to ~330 ms after lift while typing; BTN_LEFT stays held and need_vsync_tick stays true. */
-    tpp_notify_typing_activity(eng, t_lifted + 150000000ULL);
-    while (v < t_lifted + 335000000ULL) {
+    /* Advance to ~480 ms after lift while typing; BTN_LEFT stays held and need_vsync_tick stays true. */
+    tpp_notify_typing_activity(eng, t_lifted + 300000000ULL);
+    while (v < t_lifted + 485000000ULL) {
         tpp_event_batch_t b = tick_vsync_at(eng, v);
         TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
         TPP_CHECK(b.need_vsync_tick);
         v += vsync_dt;
     }
 
-    /* Staggered clutch resume 0 -> 1 -> 2 -> 3 starting 335 ms after lift (crossing the 350 ms
-     * WAIT_RELEASE boundary inside WAIT_RESUME's own 45 ms window): zero BTN_LEFT release and
+    /* Staggered clutch resume 0 -> 1 -> 2 -> 3 starting 485 ms after lift (crossing the 500 ms
+     * WAIT_RELEASE boundary inside WAIT_RESUME's own 90 ms window): zero BTN_LEFT release and
      * DWT does not suppress the re-touch.
      */
-    uint64_t t_cl = t_lifted + 335000000ULL;
+    uint64_t t_cl = t_lifted + 485000000ULL;
     tpp_contact_t clutch[3] = {
         tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 40.0, 45.0, 0.6),
         tpp_make_contact(11, TPP_CONTACT_MAKE_TOUCH, 60.0, 45.0, 0.6),
@@ -2449,20 +2449,20 @@ static void test_multifinger_drag_wayland_lifecycle_and_clutching(void) {
     TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
 
     clutch[0].state = TPP_CONTACT_TOUCHING;
-    tpp_push_contacts(eng, t_cl + 12000000ULL, t_cl + 12000000ULL, clutch, 2);
-    b = tick_vsync_at(eng, t_cl + 24000000ULL);
+    tpp_push_contacts(eng, t_cl + 25000000ULL, t_cl + 25000000ULL, clutch, 2);
+    b = tick_vsync_at(eng, t_cl + 35000000ULL);
     TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
     TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_SCROLL), 0);
 
     clutch[1].state = TPP_CONTACT_TOUCHING;
-    tpp_push_contacts(eng, t_cl + 26000000ULL, t_cl + 26000000ULL, clutch, 3);
-    b = tick_vsync_at(eng, t_cl + 36000000ULL);
+    tpp_push_contacts(eng, t_cl + 55000000ULL, t_cl + 55000000ULL, clutch, 3);
+    b = tick_vsync_at(eng, t_cl + 66000000ULL);
     TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 0);
 
     double resume_dx = 0.0;
-    v = t_cl + 40000000ULL;
+    v = t_cl + 72000000ULL;
     for (int k = 1; k <= 8; k++) {
-        uint64_t ts = t_cl + 26000000ULL + (uint64_t)k * sensor_dt;
+        uint64_t ts = t_cl + 55000000ULL + (uint64_t)k * sensor_dt;
         for (int f = 0; f < 3; f++) {
             clutch[f].state = TPP_CONTACT_TOUCHING;
             clutch[f].x_mm += 1.0;
@@ -2484,12 +2484,12 @@ static void test_multifinger_drag_wayland_lifecycle_and_clutching(void) {
     tpp_notify_focus_changed(eng, &foc_b);
     TPP_CHECK_EQ_I64(batch_count_type(&foc_b, TPP_EVENT_BUTTON), 0);
 
-    /* Full lift and wait past 350 ms releases BTN_LEFT(false) and stops VSync ticks. */
+    /* Full lift and wait past 500 ms releases BTN_LEFT(false) and stops VSync ticks. */
     uint64_t t_lift2 = v + sensor_dt;
     tpp_push_contacts(eng, t_lift2, t_lift2, NULL, 0);
     v = t_lift2 + vsync_dt;
     bool saw_timeout_release = false;
-    for (int f = 0; f < 30; f++) {
+    for (int f = 0; f < 40; f++) {
         b = tick_vsync_at(eng, v);
         int bi = batch_find_event(&b, TPP_EVENT_BUTTON);
         if (bi >= 0) {

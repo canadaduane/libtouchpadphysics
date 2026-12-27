@@ -85,7 +85,7 @@ Display VSync tick (60 to 240 Hz / VRR, target_present_ns)
   │          deceleration cap, <= 2 ms sub-stepped integration, touch/modifier/focus cancel)
   ├─> FSM 5: Multi-finger drag (3-finger or 4-finger drag; 20 ms / 1.8 mm arming holdoff,
   │          3->2 continuity without span collapse, 40 ms lift debounce, clutching wait-release
-  │          and 45 ms staggered wait-resume, shared pointer ballistics)
+  │          and 90 ms staggered wait-resume, shared pointer ballistics)
   └─> Tap & button FSM (LRM/LMR 1/2/3-finger taps, deferred tap-and-drag, timeout/sticky drag-lock,
                         multi-finger drag BTN_LEFT arbitration and physical click handoff,
                         clickfinger/button-areas/none, left-handed, 50 ms middle-button emulation)
@@ -145,7 +145,7 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 | **Pointer** | `pointer_scale`, `accel_profile` | `1.0` (finite `> 0.0`), `TPP_ACCEL_ADAPTIVE` (`ADAPTIVE`/`FLAT`). |
 | **Scroll & momentum** | `scroll_scale`, `scroll_method`, `natural_scroll`, `momentum_enabled` | `1.0` (finite `> 0.0`), `TPP_SCROLL_TWO_FINGER` (`TWO_FINGER`/`EDGE`/`NONE`), `true`, `true`. |
 | **Tap & drag** | `tap_to_click`, `tap_drag`, `tap_drag_timeout_s`, `tap_drag_lock`, `tap_drag_lock_timeout_s`, `tap_button_map` | `true`, `true`, `0.180 s` (`0.0` disables), `TPP_DRAG_LOCK_NONE` (`NONE`/`TIMEOUT`/`STICKY`), `0.500 s` (`0.0` disables `TIMEOUT`), `TPP_TAP_MAP_LRM` (`LRM`/`LMR`). |
-| **Multi-finger drag** | `multifinger_drag`, `multifinger_drag_timeout_s` | `TPP_MULTIFINGER_DRAG_NONE` (`NONE`/`3_FINGERS`/`4_FINGERS`), `0.350 s` (finite `>= 0.0`, `0.0` releases `BTN_LEFT` immediately on lift). |
+| **Multi-finger drag** | `multifinger_drag`, `multifinger_drag_timeout_s` | `TPP_MULTIFINGER_DRAG_NONE` (`NONE`/`3_FINGERS`/`4_FINGERS`), `0.500 s` (finite `>= 0.0`, `0.0` releases `BTN_LEFT` immediately on lift). |
 | **Buttons & clickpad** | `click_method`, `left_handed`, `middle_button_emulation` | `TPP_CLICK_METHOD_CLICKFINGER` (`CLICKFINGER`/`BUTTON_AREAS`/`NONE`), `false` (swaps physical and bottom softbutton left/right; leaves main-body click, clickfinger, and taps untouched), `false` (`50 ms` L+R chord on non-clickpads, or 2-zone L+R on `BUTTON_AREAS` clickpads). |
 | **Typing hygiene** | `disable_while_typing`, `dwt_timeout_s` | `true`, `0.300 s` (finite `>= 0.0`, `0.0` disables). |
 

@@ -487,7 +487,7 @@ void tpp_config_default(tpp_config_t *cfg) {
     cfg->dwt_timeout_s = 0.300;
     cfg->tap_drag_timeout_s = 0.180;
     cfg->tap_drag_lock_timeout_s = 0.500;
-    cfg->multifinger_drag_timeout_s = 0.350;
+    cfg->multifinger_drag_timeout_s = 0.500;
     cfg->tap_drag_lock = TPP_DRAG_LOCK_NONE;
     cfg->tap_button_map = TPP_TAP_MAP_LRM;
     cfg->click_method = TPP_CLICK_METHOD_CLICKFINGER;
