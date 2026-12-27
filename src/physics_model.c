@@ -2414,3 +2414,14 @@ bool tpp_model_contact_is_not_palm_locked(const tpp_model_t *model, int32_t cont
     if (idx < 0) return false;
     return role_is_not_palm_locked(model->contacts.slots[idx].role);
 }
+
+int tpp_model_collect_palm_locked_ids(const tpp_model_t *model, int32_t *out_ids, int max_ids) {
+    if (!model || !out_ids || max_ids <= 0) return 0;
+    int count = 0;
+    for (int i = 0; i < model->contacts.count && count < max_ids; i++) {
+        if (model->contacts.slots[i].role == TPP_ROLE_PALM_LOCKED) {
+            out_ids[count++] = model->contacts.slots[i].id;
+        }
+    }
+    return count;
+}

@@ -2685,6 +2685,104 @@ static void test_multifinger_drag_wayland_lifecycle_and_clutching(void) {
     tpp_engine_destroy(nonpad);
 }
 
+static void test_late_palm_lock_suppresses_tap_clicks(void) {
+    const uint64_t sensor_dt = 7000000ULL;
+    const uint64_t vsync_dt = 16666667ULL;
+
+    /* 1. Single contact starting at size 0.0 and upgrading to the 10.0 palm sentinel
+     *    emits zero button events for both tap_drag = true and tap_drag = false.
+     */
+    const bool drag_modes[2] = { true, false };
+    for (int m = 0; m < 2; m++) {
+        tpp_config_t cfg;
+        tpp_config_default(&cfg);
+        cfg.tap_drag = drag_modes[m];
+        tpp_engine_t *eng = create_default_engine(true, &cfg);
+        TPP_REQUIRE(eng != NULL);
+
+        uint64_t t = 1000000000ULL;
+        tpp_contact_t f0 = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.0);
+        tpp_contact_t f1 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 60.0, 40.0, 0.0);
+        tpp_contact_t f2 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 60.0, 40.0, 10.0);
+        tpp_push_contacts(eng, t, t, &f0, 1);
+        tpp_push_contacts(eng, t + sensor_dt, t + sensor_dt, &f1, 1);
+        tpp_push_contacts(eng, t + 2ULL * sensor_dt, t + 2ULL * sensor_dt, &f2, 1);
+        tpp_push_contacts(eng, t + 3ULL * sensor_dt, t + 3ULL * sensor_dt, NULL, 0);
+
+        int btn_events = 0;
+        for (int i = 1; i <= 20; i++) {
+            tpp_event_batch_t b = tick_vsync_at(eng, t + (uint64_t)i * vsync_dt);
+            btn_events += batch_count_type(&b, TPP_EVENT_BUTTON);
+        }
+        TPP_CHECK_EQ_I64(btn_events, 0);
+        tpp_engine_destroy(eng);
+    }
+
+    /* 2. Contact 2 blooming past palm.max_size 1.85 suppresses any right-click when
+     *    contact 1 lifts. A later tap by contact 3 emits BTN_LEFT while contact 2 rests.
+     */
+    {
+        tpp_config_t cfg;
+        tpp_config_default(&cfg);
+        cfg.tap_drag = false;
+        tpp_engine_t *eng = create_default_engine(true, &cfg);
+        TPP_REQUIRE(eng != NULL);
+
+        uint64_t t = 2000000000ULL;
+        tpp_contact_t down2[2] = {
+            tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 45.0, 40.0, 0.6),
+            tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 63.0, 40.0, 0.8),
+        };
+        tpp_contact_t bloom2[2] = {
+            tpp_make_contact(1, TPP_CONTACT_TOUCHING, 45.0, 40.0, 0.6),
+            tpp_make_contact(2, TPP_CONTACT_TOUCHING, 63.0, 40.0, 2.2),
+        };
+        tpp_contact_t palm_only = tpp_make_contact(2, TPP_CONTACT_TOUCHING, 63.0, 40.0, 2.2);
+
+        tpp_push_contacts(eng, t, t, down2, 2);
+        tpp_push_contacts(eng, t + sensor_dt, t + sensor_dt, bloom2, 2);
+        tpp_push_contacts(eng, t + 2ULL * sensor_dt, t + 2ULL * sensor_dt, &palm_only, 1);
+
+        int btn_events = 0;
+        uint64_t v = t + vsync_dt;
+        for (int i = 0; i < 6; i++, v += vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            btn_events += batch_count_type(&b, TPP_EVENT_BUTTON);
+        }
+        TPP_CHECK_EQ_I64(btn_events, 0);
+
+        /* Deliberate 1-finger tap from contact 3 while palm contact 2 stays resting. */
+        uint64_t t_tap = v;
+        tpp_contact_t tap_down[2] = {
+            tpp_make_contact(2, TPP_CONTACT_TOUCHING, 63.0, 40.0, 2.2),
+            tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 45.0, 40.0, 0.6),
+        };
+        tpp_push_contacts(eng, t_tap, t_tap, tap_down, 2);
+        tpp_push_contacts(eng, t_tap + 40000000ULL, t_tap + 40000000ULL, &palm_only, 1);
+
+        int left_presses = 0;
+        int left_releases = 0;
+        int other_btns = 0;
+        for (int i = 1; i <= 8; i++) {
+            tpp_event_batch_t b = tick_vsync_at(eng, t_tap + (uint64_t)i * vsync_dt);
+            for (uint32_t j = 0; j < b.count; j++) {
+                if (b.events[j].type == TPP_EVENT_BUTTON) {
+                    if (b.events[j].data.button.code == TPP_BTN_LEFT) {
+                        if (b.events[j].data.button.pressed) left_presses++;
+                        else left_releases++;
+                    } else {
+                        other_btns++;
+                    }
+                }
+            }
+        }
+        TPP_CHECK_EQ_I64(left_presses, 1);
+        TPP_CHECK_EQ_I64(left_releases, 1);
+        TPP_CHECK_EQ_I64(other_btns, 0);
+        tpp_engine_destroy(eng);
+    }
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
@@ -2708,5 +2806,6 @@ int main(void) {
     TPP_RUN_TEST(test_modifier_bitmask_policy_and_typing_isolation);
     TPP_RUN_TEST(test_out_null_contract);
     TPP_RUN_TEST(test_tuning_params_validation_and_isolation);
+    TPP_RUN_TEST(test_late_palm_lock_suppresses_tap_clicks);
     return tpp_test_finish();
 }

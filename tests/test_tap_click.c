@@ -1,7 +1,8 @@
-/* Standalone unit tests for src/tap_click.c verifying the 8-state tap/drag/drag-lock
+/* Standalone unit tests for src/tap_click.c verifying the 9-state tap/drag/drag-lock
  * FSM, timeout boundaries, LRM/LMR tap mapping, off-to-on tap_to_click toggle safety,
- * clickfinger/button-areas/none click methods, left-handed mapping, 50 ms middle-button
- * emulation chord FSM, physical handoff, and multi-button tracking without physics_model.c.
+ * late palm-lock cancellation, clickfinger/button-areas/none click methods, left-handed
+ * mapping, 50 ms middle-button emulation chord FSM, physical handoff, and multi-button
+ * tracking without physics_model.c.
  */
 
 #include <stdbool.h>
@@ -1028,6 +1029,161 @@ static void test_multifinger_drag_arbitration_and_handoff(void) {
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 }
 
+static void test_late_palm_lock_cancels_anchored_tap_and_drag(void) {
+    tpp_tap_click_t tap;
+    tpp_event_button_t btns[4];
+
+    /* 1. Single contact locking as palm cancels TPP_TAP_TOUCHING without clicking
+     *    under both tap_drag modes. A subsequent tap still clicks while the palm rests.
+     */
+    const bool drag_modes[2] = { false, true };
+    for (int m = 0; m < 2; m++) {
+        tpp_config_t cfg = make_cfg(drag_modes[m]);
+        tpp_tap_click_init(&tap);
+
+        tpp_contact_t palm = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.0);
+        tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
+        TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), &palm, 1, &ctx_1f, btns, 4), 0);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TOUCHING);
+
+        const int32_t locked_1[1] = { 1 };
+        tpp_tap_frame_ctx_t ctx_palm_0f = make_ctx(0);
+        ctx_palm_0f.palm_locked_ids = locked_1;
+        ctx_palm_0f.n_palm_locked = 1;
+        TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(120), NULL, 0, &ctx_palm_0f, btns, 4), 0);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+        TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(400), btns, 4, NULL), 0);
+
+        /* Deliberate tap from contact 2 succeeds while contact 1 remains palm-locked. */
+        tpp_contact_t finger = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 45.0, 40.0, 0.6);
+        tpp_tap_frame_ctx_t ctx_palm_1f = make_ctx(1);
+        ctx_palm_1f.palm_locked_ids = locked_1;
+        ctx_palm_1f.n_palm_locked = 1;
+        TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(450), &finger, 1, &ctx_palm_1f, btns, 4), 0);
+        int n = tpp_tap_click_step_contacts(&tap, &cfg, MS(490), NULL, 0, &ctx_palm_0f, btns, 4);
+        if (drag_modes[m]) {
+            TPP_CHECK_EQ_I64(n, 0);
+            TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TAPPED);
+            n = tpp_tap_click_tick(&tap, &cfg, MS(670), btns, 4, NULL);
+        }
+        TPP_REQUIRE(n == 2);
+        TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+        TPP_CHECK(btns[0].pressed);
+        TPP_CHECK_EQ_U64(btns[1].code, TPP_BTN_LEFT);
+        TPP_CHECK(!btns[1].pressed);
+    }
+
+    /* 2. Multi-finger tap where one anchored contact locks as palm enters TPP_TAP_DEAD
+     *    and emits no false right-click when the remaining finger lifts.
+     */
+    {
+        tpp_config_t cfg = make_cfg(false);
+        tpp_tap_click_init(&tap);
+
+        tpp_contact_t c2[2] = {
+            tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 45.0, 40.0, 0.6),
+            tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 63.0, 40.0, 0.8),
+        };
+        tpp_tap_frame_ctx_t ctx_2f = make_ctx(2);
+        TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), c2, 2, &ctx_2f, btns, 4), 0);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TOUCHING);
+
+        const int32_t locked_2[1] = { 2 };
+        tpp_tap_frame_ctx_t ctx_1f_palm = make_ctx(1);
+        ctx_1f_palm.palm_locked_ids = locked_2;
+        ctx_1f_palm.n_palm_locked = 1;
+        tpp_contact_t c1 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 45.0, 40.0, 0.6);
+        TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(120), &c1, 1, &ctx_1f_palm, btns, 4), 0);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+
+        tpp_tap_frame_ctx_t ctx_0f_palm = make_ctx(0);
+        ctx_0f_palm.palm_locked_ids = locked_2;
+        ctx_0f_palm.n_palm_locked = 1;
+        TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(140), NULL, 0, &ctx_0f_palm, btns, 4), 0);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+    }
+
+    /* 3. Late palm-lock releases held drag immediately across DRAGGING_OR_DOUBLETAP,
+     *    DRAGGING under sticky drag-lock, and DRAGGING_OR_RELEASE.
+     */
+    {
+        tpp_config_t cfg = make_cfg(true);
+        const int32_t locked_2[1] = { 2 };
+        tpp_tap_frame_ctx_t ctx_0f_palm = make_ctx(0);
+        ctx_0f_palm.palm_locked_ids = locked_2;
+        ctx_0f_palm.n_palm_locked = 1;
+
+        enter_dragging_or_doubletap(&tap, &cfg, MS(100), MS(140), MS(200));
+        int n = tpp_tap_click_step_contacts(&tap, &cfg, MS(220), NULL, 0, &ctx_0f_palm, btns, 4);
+        TPP_REQUIRE(n == 1);
+        TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+        TPP_CHECK(!btns[0].pressed);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+        TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(500), btns, 4, NULL), 0);
+
+        cfg.tap_drag_lock = TPP_DRAG_LOCK_STICKY;
+        enter_confirmed_dragging(&tap, &cfg, MS(600), MS(640), MS(700), MS(740));
+        n = tpp_tap_click_step_contacts(&tap, &cfg, MS(760), NULL, 0, &ctx_0f_palm, btns, 4);
+        TPP_REQUIRE(n == 1);
+        TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+        TPP_CHECK(!btns[0].pressed);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+
+        /* Aborting held drag while another contact remains down enters TPP_TAP_DEAD. */
+        enter_confirmed_dragging(&tap, &cfg, MS(900), MS(940), MS(1000), MS(1040));
+        tpp_contact_t other = tpp_make_contact(5, TPP_CONTACT_MAKE_TOUCH, 80.0, 40.0, 0.6);
+        tpp_tap_frame_ctx_t ctx_1f_palm = make_ctx(1);
+        ctx_1f_palm.palm_locked_ids = locked_2;
+        ctx_1f_palm.n_palm_locked = 1;
+        n = tpp_tap_click_step_contacts(&tap, &cfg, MS(1060), &other, 1, &ctx_1f_palm, btns, 4);
+        TPP_REQUIRE(n == 1);
+        TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+        TPP_CHECK(!btns[0].pressed);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+
+        /* Late palm-lock in DRAGGING_OR_RELEASE releases BTN_LEFT and resets to IDLE. */
+        enter_confirmed_dragging(&tap, &cfg, MS(1200), MS(1240), MS(1300), MS(1340));
+        tpp_tap_frame_ctx_t ctx_0f = make_ctx(0);
+        tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
+        TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1380), NULL, 0, &ctx_0f, btns, 4), 0);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_WAIT);
+        tpp_contact_t retouch = tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+        TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(1420), &retouch, 1, &ctx_1f, btns, 4), 0);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_OR_RELEASE);
+        const int32_t locked_3[1] = { 3 };
+        tpp_tap_frame_ctx_t ctx_0f_palm3 = make_ctx(0);
+        ctx_0f_palm3.palm_locked_ids = locked_3;
+        ctx_0f_palm3.n_palm_locked = 1;
+        n = tpp_tap_click_step_contacts(&tap, &cfg, MS(1440), NULL, 0, &ctx_0f_palm3, btns, 4);
+        TPP_REQUIRE(n == 1);
+        TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+        TPP_CHECK(!btns[0].pressed);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+    }
+
+    /* 4. An unrelated resting palm does not interfere with an active tap-and-drag. */
+    {
+        tpp_config_t cfg = make_cfg(true);
+        const int32_t locked_99[1] = { 99 };
+        tpp_tap_frame_ctx_t ctx_1f_rest = make_ctx(1);
+        ctx_1f_rest.palm_locked_ids = locked_99;
+        ctx_1f_rest.n_palm_locked = 1;
+        tpp_tap_frame_ctx_t ctx_0f_rest = make_ctx(0);
+        ctx_0f_rest.palm_locked_ids = locked_99;
+        ctx_0f_rest.n_palm_locked = 1;
+
+        enter_confirmed_dragging(&tap, &cfg, MS(100), MS(140), MS(200), MS(240));
+        tpp_contact_t moving = tpp_make_contact(2, TPP_CONTACT_TOUCHING, 60.0, 40.0, 0.6);
+        TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(260), &moving, 1, &ctx_1f_rest, btns, 4), 0);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING);
+        int n = tpp_tap_click_step_contacts(&tap, &cfg, MS(300), NULL, 0, &ctx_0f_rest, btns, 4);
+        TPP_REQUIRE(n == 1);
+        TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+        TPP_CHECK(!btns[0].pressed);
+        TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+    }
+}
+
 int main(void) {
     TPP_RUN_TEST(test_tap_thresholds_mapping_and_disqualification);
     TPP_RUN_TEST(test_deferred_tap_drag_multitap_and_config_guards);
@@ -1037,6 +1193,7 @@ int main(void) {
     TPP_RUN_TEST(test_middle_button_emulation_fsm);
     TPP_RUN_TEST(test_enable_tap_to_click_mid_physical_click_no_double_click);
     TPP_RUN_TEST(test_multifinger_drag_arbitration_and_handoff);
+    TPP_RUN_TEST(test_late_palm_lock_cancels_anchored_tap_and_drag);
 
     int rc = tpp_test_finish();
     if (rc == 0) {

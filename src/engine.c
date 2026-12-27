@@ -383,11 +383,16 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
                                      tpp_event_batch_t *out) {
     tpp_contact_t tap_contacts[TPP_MAX_CONTACTS];
     int n_tap = collect_tap_contacts(engine, contacts, n_contacts, tap_contacts);
+    int32_t palm_locked_ids[TPP_MAX_CONTACTS];
+    int n_palm_locked = tpp_model_collect_palm_locked_ids(
+        &engine->model, palm_locked_ids, TPP_MAX_CONTACTS);
     tpp_tap_frame_ctx_t tap_ctx = {
         .eligible_fingers = engine->model.eligible_fingers,
         .scroll_active = tpp_model_scroll_active(&engine->model),
         .had_momentum_before = had_momentum_before,
         .momentum_cancelled = momentum_caught,
+        .palm_locked_ids = palm_locked_ids,
+        .n_palm_locked = n_palm_locked,
     };
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
     int n_btns = tpp_tap_click_step_contacts(&engine->tap_click,

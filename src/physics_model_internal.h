@@ -282,6 +282,7 @@ bool tpp_model_multifinger_drag_needs_tick(const tpp_model_t *model);
 bool tpp_model_pointer_tracking(const tpp_model_t *model);
 bool tpp_model_contact_is_tap_eligible(const tpp_model_t *model, int32_t contact_id);
 bool tpp_model_contact_is_not_palm_locked(const tpp_model_t *model, int32_t contact_id);
+int tpp_model_collect_palm_locked_ids(const tpp_model_t *model, int32_t *out_ids, int max_ids);
 
 #ifdef __cplusplus
 }

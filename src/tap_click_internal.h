@@ -49,6 +49,8 @@ typedef struct {
     bool scroll_active;
     bool had_momentum_before;
     bool momentum_cancelled;
+    const int32_t *palm_locked_ids;
+    int n_palm_locked;
 } tpp_tap_frame_ctx_t;
 
 typedef struct {

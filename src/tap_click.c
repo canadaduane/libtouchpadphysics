@@ -198,13 +198,65 @@ static int finish_drag_lift(tpp_tap_click_t *tap,
 }
 
 static int abort_held_drag(tpp_tap_click_t *tap,
+                           bool consume_touch,
                            tpp_event_button_t *out_btns,
                            int max_btns,
                            int n_out) {
     n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
     reset_tap_tracking(tap);
-    tap->state = TPP_TAP_DEAD;
+    if (consume_touch) {
+        tap->state = TPP_TAP_DEAD;
+    }
     return n_out;
+}
+
+static bool has_palm_locked_anchor(const tpp_tap_click_t *tap, const tpp_tap_frame_ctx_t *ctx) {
+    if (!ctx->palm_locked_ids || ctx->n_palm_locked <= 0 || tap->n_anchors <= 0) {
+        return false;
+    }
+    for (int i = 0; i < ctx->n_palm_locked; i++) {
+        if (find_anchor(tap, ctx->palm_locked_ids[i]) >= 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int cancel_if_anchored_palm_locked(tpp_tap_click_t *tap,
+                                          int n_non_palm,
+                                          const tpp_tap_frame_ctx_t *ctx,
+                                          tpp_event_button_t *out_btns,
+                                          int max_btns,
+                                          bool *handled) {
+    *handled = false;
+    if (!has_palm_locked_anchor(tap, ctx)) {
+        return 0;
+    }
+
+    switch (tap->state) {
+    case TPP_TAP_TOUCHING:
+        reset_tap_tracking(tap);
+        if (n_non_palm > 0) {
+            tap->state = TPP_TAP_DEAD;
+        }
+        *handled = true;
+        return 0;
+
+    case TPP_TAP_DRAGGING_OR_DOUBLETAP:
+    case TPP_TAP_DRAGGING:
+    case TPP_TAP_DRAGGING_OR_RELEASE:
+        *handled = true;
+        return abort_held_drag(tap, n_non_palm > 0, out_btns, max_btns, 0);
+
+    case TPP_TAP_IDLE:
+    case TPP_TAP_DEAD:
+    case TPP_TAP_TAPPED:
+    case TPP_TAP_DRAGGING_WAIT:
+    case TPP_TAP_MULTIFINGER_DRAG:
+        return 0;
+    }
+
+    return 0;
 }
 
 static uint32_t resolve_tap_button(int max_fingers, uint32_t tap_button_map) {
@@ -376,6 +428,13 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         return tpp_tap_click_on_config_change(tap, cfg, n_non_palm > 0, out_btns, max_btns);
     }
 
+    bool palm_cancelled = false;
+    int n_palm_out = cancel_if_anchored_palm_locked(
+        tap, n_non_palm, ctx, out_btns, max_btns, &palm_cancelled);
+    if (palm_cancelled) {
+        return n_palm_out;
+    }
+
     int effective_fingers = ctx->eligible_fingers;
     if (effective_fingers < 0) effective_fingers = 0;
     if (effective_fingers > n_non_palm) effective_fingers = n_non_palm;
@@ -484,7 +543,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         }
 
         if (!tap_drag_enabled(cfg) || effective_fingers > 1 || phys_held) {
-            return abort_held_drag(tap, out_btns, max_btns, n_out);
+            return abort_held_drag(tap, true, out_btns, max_btns, n_out);
         }
 
         if (should_promote_to_dragging(tap, t_ns, non_palm_contacts, n_non_palm)) {
@@ -498,7 +557,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         }
 
         if (!tap_drag_enabled(cfg) || effective_fingers > 1 || phys_held) {
-            return abort_held_drag(tap, out_btns, max_btns, n_out);
+            return abort_held_drag(tap, true, out_btns, max_btns, n_out);
         }
         return 0;
 
@@ -519,7 +578,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
             return 0;
         }
 
-        return abort_held_drag(tap, out_btns, max_btns, n_out);
+        return abort_held_drag(tap, true, out_btns, max_btns, n_out);
     }
 
     case TPP_TAP_DRAGGING_OR_RELEASE:
@@ -533,7 +592,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         }
 
         if (!tap_drag_enabled(cfg) || effective_fingers > 1 || phys_held) {
-            return abort_held_drag(tap, out_btns, max_btns, n_out);
+            return abort_held_drag(tap, true, out_btns, max_btns, n_out);
         }
 
         if (should_promote_to_dragging(tap, t_ns, non_palm_contacts, n_non_palm)) {
@@ -680,7 +739,7 @@ int tpp_tap_click_tick(tpp_tap_click_t *tap,
     case TPP_TAP_DRAGGING_OR_DOUBLETAP:
     case TPP_TAP_DRAGGING_OR_RELEASE:
         if (!tap_drag_enabled(cfg)) {
-            return abort_held_drag(tap, out_btns, max_btns, n_out);
+            return abort_held_drag(tap, true, out_btns, max_btns, n_out);
         }
         if (tap_exceeded_duration(tap, t_ns)) {
             tap->state = TPP_TAP_DRAGGING;
@@ -689,7 +748,7 @@ int tpp_tap_click_tick(tpp_tap_click_t *tap,
 
     case TPP_TAP_DRAGGING:
         if (!tap_drag_enabled(cfg)) {
-            return abort_held_drag(tap, out_btns, max_btns, n_out);
+            return abort_held_drag(tap, true, out_btns, max_btns, n_out);
         }
         return n_out;
 
