@@ -256,7 +256,8 @@ TPP_API void tpp_engine_destroy(tpp_engine_t *eng);
 
 /* Update runtime configuration without resetting active contacts.
  * Ignores cfg if NULL or if tpp_config_validate(cfg) is false, preserving the prior valid config.
- * Emits cleanup events into out if disabling momentum or tap-drag stops an active interaction.
+ * Emits cleanup events into out if changing scroll_method or disabling momentum or tap-drag
+ * stops an active interaction (switching to TPP_SCROLL_NONE also cancels coasting momentum).
  * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
 TPP_API bool tpp_engine_set_config(tpp_engine_t *eng,
