@@ -945,6 +945,89 @@ static void test_enable_tap_to_click_mid_physical_click_no_double_click(void) {
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 }
 
+static void test_multifinger_drag_arbitration_and_handoff(void) {
+    tpp_tap_click_t tap;
+    tpp_config_t cfg = make_cfg(false);
+    tpp_config_t cfg_no_tap = cfg;
+    cfg_no_tap.tap_to_click = false;
+    tpp_event_button_t btns[4];
+    tpp_click_notify_t notify = TPP_CLICK_NOTIFY_NONE;
+    tpp_tap_frame_ctx_t ctx_1f = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx_0f = make_ctx(0);
+    tpp_tap_button_ctx_t pad_1f = make_btn_ctx(1, true, NULL, 0);
+    tpp_tap_button_ctx_t nonpad_1f = make_btn_ctx(1, false, NULL, 0);
+    tpp_contact_t finger = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
+
+    /* 1. Begin emits BTN_LEFT(true), survives tap_to_click = false, and end(consume_touch)
+     *    releases BTN_LEFT(false) while consuming the touching finger until lift.
+     */
+    tpp_tap_click_init(&tap);
+    int n = tpp_tap_click_begin_multifinger_drag(&tap, btns, 4);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(btns[0].pressed);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_MULTIFINGER_DRAG);
+    TPP_CHECK(tpp_tap_click_is_dragging(&tap));
+    TPP_CHECK(!tpp_tap_click_needs_tick(&tap, &cfg));
+
+    /* Disabling tap_to_click does not release multifinger drag. */
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_no_tap, true, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_MULTIFINGER_DRAG);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_no_tap, MS(100), &finger, 1, &ctx_1f, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_MULTIFINGER_DRAG);
+
+    /* End with consume_touch enters DEAD so lifting the finger emits no synthetic tap. */
+    n = tpp_tap_click_end_multifinger_drag(&tap, true, btns, 4);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(130), NULL, 0, &ctx_0f, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+
+    /* End without consume_touch returns directly to IDLE. */
+    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4) == 1);
+    n = tpp_tap_click_end_multifinger_drag(&tap, false, btns, 4);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+
+    /* 2. Physical BTN_LEFT hands off with zero duplicate press; physical BTN_RIGHT releases
+     *    BTN_LEFT ahead of BTN_RIGHT(true).
+     */
+    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4) == 1);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(200), &pad_1f, TPP_BTN_LEFT, true, btns, 4, &notify);
+    TPP_CHECK_EQ_I64(n, 0);
+    TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
+    TPP_CHECK(tpp_tap_click_has_held_physical_button(&tap));
+    /* While physical button is held, begin_multifinger_drag is ignored. */
+    TPP_CHECK_EQ_I64(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4), 0);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(230), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK(!tpp_tap_click_has_held_physical_button(&tap));
+
+    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4) == 1);
+    n = tpp_tap_click_step_button(&tap, &cfg, MS(300), &nonpad_1f, TPP_BTN_RIGHT, true, btns, 4, &notify);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_U64(btns[1].code, TPP_BTN_RIGHT);
+    TPP_CHECK(btns[1].pressed);
+    TPP_CHECK(tpp_tap_click_has_held_physical_button(&tap));
+    TPP_CHECK_EQ_I64(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4), 0);
+    tpp_tap_click_step_button(&tap, &cfg, MS(320), &nonpad_1f, TPP_BTN_RIGHT, false, btns, 4, &notify);
+
+    /* 3. Cancel-all releases held multifinger drag cleanly. */
+    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4) == 1);
+    n = tpp_tap_click_cancel_all(&tap, btns, 4);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(!btns[0].pressed);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_tap_thresholds_mapping_and_disqualification);
     TPP_RUN_TEST(test_deferred_tap_drag_multitap_and_config_guards);
@@ -953,6 +1036,7 @@ int main(void) {
     TPP_RUN_TEST(test_button_areas_click_none_and_left_handed);
     TPP_RUN_TEST(test_middle_button_emulation_fsm);
     TPP_RUN_TEST(test_enable_tap_to_click_mid_physical_click_no_double_click);
+    TPP_RUN_TEST(test_multifinger_drag_arbitration_and_handoff);
 
     int rc = tpp_test_finish();
     if (rc == 0) {

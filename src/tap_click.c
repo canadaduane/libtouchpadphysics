@@ -22,11 +22,15 @@ static bool tap_drag_lock_enabled(const tpp_config_t *cfg) {
     return tap_drag_lock_timeout_active(cfg) || tap_drag_lock_sticky_active(cfg);
 }
 
-static bool tap_is_holding_left(tpp_tap_state_t state) {
+static bool tap_is_holding_tap_drag_left(tpp_tap_state_t state) {
     return state == TPP_TAP_DRAGGING_OR_DOUBLETAP ||
            state == TPP_TAP_DRAGGING ||
            state == TPP_TAP_DRAGGING_WAIT ||
            state == TPP_TAP_DRAGGING_OR_RELEASE;
+}
+
+static bool tap_is_holding_left(tpp_tap_state_t state) {
+    return tap_is_holding_tap_drag_left(state) || state == TPP_TAP_MULTIFINGER_DRAG;
 }
 
 static int phys_btn_slot(uint32_t phys_btn_code) {
@@ -536,6 +540,9 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
             tap->state = TPP_TAP_DRAGGING;
         }
         return 0;
+
+    case TPP_TAP_MULTIFINGER_DRAG:
+        return 0;
     }
 
     return n_out;
@@ -660,6 +667,7 @@ int tpp_tap_click_tick(tpp_tap_click_t *tap,
     case TPP_TAP_IDLE:
     case TPP_TAP_TOUCHING:
     case TPP_TAP_DEAD:
+    case TPP_TAP_MULTIFINGER_DRAG:
         return n_out;
 
     case TPP_TAP_TAPPED:
@@ -709,25 +717,27 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
         n_out = flush_middle_emu_maybe(tap, out_btns, max_btns, n_out, NULL);
     }
 
-    if (!cfg->tap_to_click) {
-        if (tap_is_holding_left(tap->state)) {
-            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
-        }
-        reset_tap_tracking(tap);
-    } else if (!tap_drag_enabled(cfg)) {
-        if (tap->state == TPP_TAP_TAPPED) {
-            n_out = push_click(out_btns, max_btns, n_out, TPP_BTN_LEFT);
+    if (tap->state != TPP_TAP_MULTIFINGER_DRAG) {
+        if (!cfg->tap_to_click) {
+            if (tap_is_holding_tap_drag_left(tap->state)) {
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
+            }
             reset_tap_tracking(tap);
-        } else if (tap_is_holding_left(tap->state)) {
-            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
-            reset_tap_tracking(tap);
-        }
-    } else if (!tap_drag_lock_enabled(cfg)) {
-        if (tap->state == TPP_TAP_DRAGGING_WAIT) {
-            n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
-            reset_tap_tracking(tap);
-        } else if (tap->state == TPP_TAP_DRAGGING_OR_RELEASE) {
-            tap->state = TPP_TAP_DRAGGING;
+        } else if (!tap_drag_enabled(cfg)) {
+            if (tap->state == TPP_TAP_TAPPED) {
+                n_out = push_click(out_btns, max_btns, n_out, TPP_BTN_LEFT);
+                reset_tap_tracking(tap);
+            } else if (tap_is_holding_tap_drag_left(tap->state)) {
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
+                reset_tap_tracking(tap);
+            }
+        } else if (!tap_drag_lock_enabled(cfg)) {
+            if (tap->state == TPP_TAP_DRAGGING_WAIT) {
+                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
+                reset_tap_tracking(tap);
+            } else if (tap->state == TPP_TAP_DRAGGING_OR_RELEASE) {
+                tap->state = TPP_TAP_DRAGGING;
+            }
         }
     }
 
@@ -735,6 +745,46 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
         tap->state = TPP_TAP_DEAD;
     }
     return n_out;
+}
+
+int tpp_tap_click_begin_multifinger_drag(tpp_tap_click_t *tap,
+                                         tpp_event_button_t *out_btns,
+                                         int max_btns) {
+    if (!tap) return 0;
+    if (tap->state == TPP_TAP_MULTIFINGER_DRAG) return 0;
+    if (tpp_tap_click_has_held_physical_button(tap)) return 0;
+
+    int n_out = 0;
+    if (tap->state == TPP_TAP_TAPPED) {
+        n_out = push_click(out_btns, max_btns, n_out, TPP_BTN_LEFT);
+        reset_tap_tracking(tap);
+    } else if (tap_is_holding_tap_drag_left(tap->state)) {
+        reset_tap_tracking(tap);
+        tap->state = TPP_TAP_MULTIFINGER_DRAG;
+        return n_out;
+    }
+
+    reset_tap_tracking(tap);
+    tap->state = TPP_TAP_MULTIFINGER_DRAG;
+    return push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, true);
+}
+
+int tpp_tap_click_end_multifinger_drag(tpp_tap_click_t *tap,
+                                       bool consume_touch,
+                                       tpp_event_button_t *out_btns,
+                                       int max_btns) {
+    if (!tap || tap->state != TPP_TAP_MULTIFINGER_DRAG) return 0;
+    int n_out = push_btn(out_btns, max_btns, 0, TPP_BTN_LEFT, false);
+    reset_tap_tracking(tap);
+    if (consume_touch) {
+        tap->state = TPP_TAP_DEAD;
+    }
+    return n_out;
+}
+
+bool tpp_tap_click_has_held_physical_button(const tpp_tap_click_t *tap) {
+    if (!tap) return false;
+    return tap_has_held_physical_btn(tap) || tap_middle_emu_holding(tap);
 }
 
 int tpp_tap_click_cancel_all(tpp_tap_click_t *tap,
@@ -776,6 +826,7 @@ bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tap, const tpp_config_t *cf
     case TPP_TAP_TOUCHING:
     case TPP_TAP_DEAD:
     case TPP_TAP_DRAGGING:
+    case TPP_TAP_MULTIFINGER_DRAG:
         return false;
     }
     return false;

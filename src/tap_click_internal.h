@@ -25,7 +25,8 @@ typedef enum {
     TPP_TAP_DRAGGING_OR_DOUBLETAP,
     TPP_TAP_DRAGGING,
     TPP_TAP_DRAGGING_WAIT,
-    TPP_TAP_DRAGGING_OR_RELEASE
+    TPP_TAP_DRAGGING_OR_RELEASE,
+    TPP_TAP_MULTIFINGER_DRAG
 } tpp_tap_state_t;
 
 typedef enum {
@@ -115,6 +116,17 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
 int tpp_tap_click_cancel_all(tpp_tap_click_t *tap,
                              tpp_event_button_t *out_btns,
                              int max_btns);
+
+int tpp_tap_click_begin_multifinger_drag(tpp_tap_click_t *tap,
+                                         tpp_event_button_t *out_btns,
+                                         int max_btns);
+
+int tpp_tap_click_end_multifinger_drag(tpp_tap_click_t *tap,
+                                       bool consume_touch,
+                                       tpp_event_button_t *out_btns,
+                                       int max_btns);
+
+bool tpp_tap_click_has_held_physical_button(const tpp_tap_click_t *tap);
 
 bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tap, const tpp_config_t *cfg);
 
