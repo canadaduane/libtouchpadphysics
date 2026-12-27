@@ -19,6 +19,11 @@
 #define TPP_MODEL_EDGE_SCROLL_ESCAPE_MM      3.0
 #define TPP_MODEL_THUMB_UPPER_CLEARANCE_MM   10.0
 #define TPP_MODEL_THUMB_MAX_MOVE_MM          4.0
+#define TPP_MODEL_MULTIFINGER_DRAG_HOLDOFF_S       0.020
+#define TPP_MODEL_MULTIFINGER_DRAG_START_MM        1.8
+#define TPP_MODEL_MULTIFINGER_DRAG_LIFT_DEBOUNCE_S 0.040
+#define TPP_MODEL_MULTIFINGER_DRAG_CLUTCH_LAND_S   0.045
+#define TPP_MODEL_MULTIFINGER_DRAG_CANCEL_MOVE_MM  2.0
 
 /* ============================================================================
  * Stateless math helpers
@@ -463,6 +468,93 @@ void tpp_model_set_bottom_button_areas(tpp_model_t *model, bool enabled) {
     model->bottom_button_areas = enabled;
 }
 
+static bool multifinger_drag_is_holding(tpp_multifinger_drag_state_t state) {
+    switch (state) {
+    case TPP_MULTIFINGER_DRAG_STATE_ACTIVE:
+    case TPP_MULTIFINGER_DRAG_STATE_LIFT_DEBOUNCE:
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RELEASE:
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RESUME:
+        return true;
+    case TPP_MULTIFINGER_DRAG_STATE_IDLE:
+    case TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT:
+    case TPP_MULTIFINGER_DRAG_STATE_ARMED:
+        return false;
+    }
+    return false;
+}
+
+static bool multifinger_drag_owns_contacts(tpp_multifinger_drag_state_t state) {
+    switch (state) {
+    case TPP_MULTIFINGER_DRAG_STATE_ARMED:
+    case TPP_MULTIFINGER_DRAG_STATE_ACTIVE:
+    case TPP_MULTIFINGER_DRAG_STATE_LIFT_DEBOUNCE:
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RESUME:
+        return true;
+    case TPP_MULTIFINGER_DRAG_STATE_IDLE:
+    case TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT:
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RELEASE:
+        return false;
+    }
+    return false;
+}
+
+static void multifinger_drag_set_state(tpp_multifinger_drag_fsm_t *mf,
+                                       tpp_multifinger_drag_state_t next_state) {
+    memset(mf, 0, sizeof(*mf));
+    mf->state = next_state;
+}
+
+tpp_multifinger_drag_event_t tpp_model_set_multifinger_drag(tpp_model_t *model,
+                                                            tpp_multifinger_drag_t mode,
+                                                            double timeout_s,
+                                                            bool has_contacts) {
+    if (!model) return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+    model->multifinger_drag_timeout_s =
+        (isfinite(timeout_s) && timeout_s > 0.0) ? timeout_s : 0.0;
+
+    if (mode != model->multifinger_drag_mode) {
+        model->multifinger_drag_mode = mode;
+        bool was_holding = multifinger_drag_is_holding(model->multifinger_drag.state);
+        bool keep_locked = has_contacts && (mode != TPP_MULTIFINGER_DRAG_NONE);
+
+        switch (model->multifinger_drag.state) {
+        case TPP_MULTIFINGER_DRAG_STATE_IDLE:
+            break;
+        case TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT:
+            if (mode == TPP_MULTIFINGER_DRAG_NONE) {
+                multifinger_drag_set_state(&model->multifinger_drag,
+                                           TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            }
+            break;
+        case TPP_MULTIFINGER_DRAG_STATE_ARMED:
+        case TPP_MULTIFINGER_DRAG_STATE_ACTIVE:
+        case TPP_MULTIFINGER_DRAG_STATE_LIFT_DEBOUNCE:
+        case TPP_MULTIFINGER_DRAG_STATE_WAIT_RELEASE:
+        case TPP_MULTIFINGER_DRAG_STATE_WAIT_RESUME:
+            multifinger_drag_set_state(&model->multifinger_drag,
+                                       keep_locked ? TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT
+                                                   : TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            if (model->mode == TPP_MODE_MULTIFINGER_DRAG) {
+                model->mode = TPP_MODE_IDLE;
+            }
+            break;
+        }
+        return was_holding ? TPP_MULTIFINGER_DRAG_EVENT_END : TPP_MULTIFINGER_DRAG_EVENT_NONE;
+    }
+
+    if (model->multifinger_drag_timeout_s <= 0.0 &&
+        model->multifinger_drag.state == TPP_MULTIFINGER_DRAG_STATE_WAIT_RELEASE) {
+        multifinger_drag_set_state(&model->multifinger_drag, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+        return TPP_MULTIFINGER_DRAG_EVENT_END;
+    }
+    return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+}
+
+void tpp_model_set_phys_button_held(tpp_model_t *model, bool held) {
+    if (!model) return;
+    model->phys_button_held = held;
+}
+
 /* ============================================================================
  * State machine 1: Per-contact role tracker
  * ============================================================================ */
@@ -842,6 +934,21 @@ static void contact_tracker_mark_scroll_lockout(tpp_contact_tracker_t *tracker,
     }
 }
 
+static void contact_tracker_clear_scroll_lockout(tpp_contact_tracker_t *tracker,
+                                                 tpp_tracked_contact_t *eligible,
+                                                 int n_eligible) {
+    for (int i = 0; i < tracker->count; i++) {
+        if (tracker->slots[i].role == TPP_ROLE_SCROLL_LOCKED_OUT) {
+            tracker->slots[i].role = TPP_ROLE_ACTIVE;
+        }
+    }
+    for (int i = 0; i < n_eligible; i++) {
+        if (eligible[i].role == TPP_ROLE_SCROLL_LOCKED_OUT) {
+            eligible[i].role = TPP_ROLE_ACTIVE;
+        }
+    }
+}
+
 static bool has_second_finger_landing(const tpp_pad_geometry_t *geom,
                                       const tpp_palm_params_t *palm,
                                       bool bottom_button_areas,
@@ -898,8 +1005,13 @@ static void drop_unpaired_edge_scroll(tpp_tracked_contact_t *eligible, int *n_el
 static tpp_mode_t route_mode(const tpp_pad_geometry_t *geom,
                              const tpp_palm_params_t *palm,
                              tpp_scroll_method_t scroll_method,
+                             tpp_multifinger_drag_state_t mf_drag_state,
                              tpp_tracked_contact_t *eligible,
                              int *n_eligible) {
+    if (multifinger_drag_owns_contacts(mf_drag_state)) {
+        return TPP_MODE_MULTIFINGER_DRAG;
+    }
+
     /* Drop the edge-closer contact when two touches exceed scroll_max_span_mm. */
     if (*n_eligible == 2 && palm->scroll_max_span_mm > 0.0) {
         double span = hypot(eligible[0].contact.x_mm - eligible[1].contact.x_mm,
@@ -1580,6 +1692,14 @@ static bool same_id_set(const int32_t *prev_ids, const tpp_tracked_contact_t *el
     return true;
 }
 
+static void copy_eligible_ids(int32_t dst[TPP_MAX_CONTACTS],
+                              const tpp_tracked_contact_t *eligible,
+                              int n_eligible) {
+    for (int i = 0; i < n_eligible && i < TPP_MAX_CONTACTS; i++) {
+        dst[i] = eligible[i].contact.id;
+    }
+}
+
 static tpp_vec2_t compute_centroid(const tpp_tracked_contact_t *eligible, int n_eligible) {
     tpp_vec2_t centroid = { 0.0, 0.0 };
     if (n_eligible <= 0) return centroid;
@@ -1605,10 +1725,241 @@ static void gesture_fsm_step(tpp_gesture_fsm_t *gesture,
         out->gesture_dy_mm = -(centroid.y - gesture->prev_centroid_mm.y);
     }
     gesture->prev_fingers = n_eligible;
-    for (int i = 0; i < n_eligible && i < TPP_MAX_CONTACTS; i++) {
-        gesture->prev_ids[i] = eligible[i].contact.id;
-    }
+    copy_eligible_ids(gesture->prev_ids, eligible, n_eligible);
     gesture->prev_centroid_mm = centroid;
+}
+
+/* ============================================================================
+ * State machine 5: Multi-finger drag (3-finger or 4-finger)
+ * ============================================================================ */
+
+static int multifinger_drag_required_fingers(tpp_multifinger_drag_t mode) {
+    switch (mode) {
+    case TPP_MULTIFINGER_DRAG_NONE:
+        return 0;
+    case TPP_MULTIFINGER_DRAG_3_FINGERS:
+        return 3;
+    case TPP_MULTIFINGER_DRAG_4_FINGERS:
+        return 4;
+    }
+    return 0;
+}
+
+static void multifinger_drag_window_init(tpp_multifinger_drag_window_t *win,
+                                         uint64_t t_ns,
+                                         const tpp_tracked_contact_t *eligible,
+                                         int n_eligible,
+                                         tpp_vec2_t centroid) {
+    win->start_ns = t_ns;
+    win->prev_fingers = n_eligible;
+    copy_eligible_ids(win->prev_ids, eligible, n_eligible);
+    win->anchor_mm = centroid;
+}
+
+/* Return true if the same contact set moved past CANCEL_MOVE_MM; re-anchor on ID-set changes. */
+static bool multifinger_drag_window_moved(tpp_multifinger_drag_window_t *win,
+                                          const tpp_tracked_contact_t *eligible,
+                                          int n_eligible,
+                                          tpp_vec2_t centroid) {
+    if (win->prev_fingers == n_eligible &&
+        same_id_set(win->prev_ids, eligible, n_eligible)) {
+        return hypot(centroid.x - win->anchor_mm.x, centroid.y - win->anchor_mm.y) >=
+               TPP_MODEL_MULTIFINGER_DRAG_CANCEL_MOVE_MM;
+    }
+    win->prev_fingers = n_eligible;
+    copy_eligible_ids(win->prev_ids, eligible, n_eligible);
+    win->anchor_mm = centroid;
+    return false;
+}
+
+static tpp_multifinger_drag_event_t multifinger_drag_on_full_lift(tpp_model_t *model,
+                                                                  uint64_t t_ns) {
+    tpp_multifinger_drag_fsm_t *mf = &model->multifinger_drag;
+    if (model->multifinger_drag_timeout_s > 0.0) {
+        multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_WAIT_RELEASE);
+        mf->wait_release.wait_start_ns = t_ns;
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+    }
+    multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+    return TPP_MULTIFINGER_DRAG_EVENT_END;
+}
+
+static void multifinger_drag_enter_active(tpp_multifinger_drag_fsm_t *mf,
+                                          uint64_t hw_t_ns,
+                                          const tpp_tracked_contact_t *eligible,
+                                          int n_eligible,
+                                          tpp_vec2_t centroid) {
+    multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_ACTIVE);
+    mf->active.prev_fingers = n_eligible;
+    copy_eligible_ids(mf->active.prev_ids, eligible, n_eligible);
+    pointer_track_reset(&mf->active.track, hw_t_ns, centroid);
+}
+
+static tpp_multifinger_drag_event_t multifinger_drag_fsm_transition(
+    tpp_model_t *model,
+    uint64_t t_ns,
+    uint64_t hw_t_ns,
+    bool scroll_active,
+    tpp_tracked_contact_t *eligible,
+    int n_eligible) {
+    int req = multifinger_drag_required_fingers(model->multifinger_drag_mode);
+    if (req <= 0) {
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+    }
+    int min_active = req - 1;
+    tpp_multifinger_drag_fsm_t *mf = &model->multifinger_drag;
+    tpp_vec2_t centroid = compute_centroid(eligible, n_eligible);
+
+    switch (mf->state) {
+    case TPP_MULTIFINGER_DRAG_STATE_IDLE:
+        if (n_eligible > req) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT);
+        } else if (n_eligible == req) {
+            if (scroll_active || model->phys_button_held) {
+                multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT);
+            } else {
+                multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_ARMED);
+                mf->armed.armed_hw_ns = hw_t_ns;
+                copy_eligible_ids(mf->armed.prev_ids, eligible, n_eligible);
+                mf->armed.anchor_mm = centroid;
+            }
+        }
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+
+    case TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT:
+        if (n_eligible == 0) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+        }
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+
+    case TPP_MULTIFINGER_DRAG_STATE_ARMED:
+        if (n_eligible < req) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+        }
+        if (n_eligible > req || scroll_active || model->phys_button_held) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT);
+            return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+        }
+        if (!same_id_set(mf->armed.prev_ids, eligible, n_eligible)) {
+            mf->armed.armed_hw_ns = hw_t_ns;
+            copy_eligible_ids(mf->armed.prev_ids, eligible, n_eligible);
+            mf->armed.anchor_mm = centroid;
+            return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+        }
+        if (tpp_ns_diff_s(hw_t_ns, mf->armed.armed_hw_ns) >= TPP_MODEL_MULTIFINGER_DRAG_HOLDOFF_S &&
+            hypot(centroid.x - mf->armed.anchor_mm.x, centroid.y - mf->armed.anchor_mm.y) >=
+                TPP_MODEL_MULTIFINGER_DRAG_START_MM) {
+            contact_tracker_clear_scroll_lockout(&model->contacts, eligible, n_eligible);
+            multifinger_drag_enter_active(mf, hw_t_ns, eligible, n_eligible, centroid);
+            return TPP_MULTIFINGER_DRAG_EVENT_BEGIN;
+        }
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+
+    case TPP_MULTIFINGER_DRAG_STATE_ACTIVE:
+        if (n_eligible == 0) {
+            return multifinger_drag_on_full_lift(model, t_ns);
+        }
+        if (n_eligible < min_active) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_LIFT_DEBOUNCE);
+            multifinger_drag_window_init(&mf->debounce, t_ns, eligible, n_eligible, centroid);
+        }
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+
+    case TPP_MULTIFINGER_DRAG_STATE_LIFT_DEBOUNCE:
+        if (n_eligible == 0) {
+            return multifinger_drag_on_full_lift(model, t_ns);
+        }
+        if (n_eligible >= min_active) {
+            multifinger_drag_enter_active(mf, hw_t_ns, eligible, n_eligible, centroid);
+            return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+        }
+        if (tpp_ns_diff_s(t_ns, mf->debounce.start_ns) >=
+                TPP_MODEL_MULTIFINGER_DRAG_LIFT_DEBOUNCE_S ||
+            multifinger_drag_window_moved(&mf->debounce, eligible, n_eligible, centroid)) {
+            contact_tracker_clear_scroll_lockout(&model->contacts, eligible, n_eligible);
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
+        }
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RELEASE:
+        if (tpp_ns_diff_s(t_ns, mf->wait_release.wait_start_ns) >=
+            model->multifinger_drag_timeout_s) {
+            multifinger_drag_set_state(mf,
+                                       (n_eligible > req)
+                                           ? TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT
+                                           : TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            return TPP_MULTIFINGER_DRAG_EVENT_END;
+        }
+        if (n_eligible == 0) {
+            return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+        }
+        if (n_eligible == req) {
+            contact_tracker_clear_scroll_lockout(&model->contacts, eligible, n_eligible);
+            multifinger_drag_enter_active(mf, hw_t_ns, eligible, n_eligible, centroid);
+            return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+        }
+        if (n_eligible > req) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT);
+            return TPP_MULTIFINGER_DRAG_EVENT_END;
+        }
+        multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_WAIT_RESUME);
+        multifinger_drag_window_init(&mf->wait_resume, t_ns, eligible, n_eligible, centroid);
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RESUME:
+        if (n_eligible == 0) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
+        }
+        if (n_eligible > req) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT);
+            return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
+        }
+        if (tpp_ns_diff_s(t_ns, mf->wait_resume.start_ns) >=
+            TPP_MODEL_MULTIFINGER_DRAG_CLUTCH_LAND_S) {
+            multifinger_drag_set_state(mf,
+                                       (n_eligible == req)
+                                           ? TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT
+                                           : TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
+        }
+        if (n_eligible == req) {
+            contact_tracker_clear_scroll_lockout(&model->contacts, eligible, n_eligible);
+            multifinger_drag_enter_active(mf, hw_t_ns, eligible, n_eligible, centroid);
+            return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+        }
+        if (multifinger_drag_window_moved(&mf->wait_resume, eligible, n_eligible, centroid)) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
+        }
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+    }
+
+    return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+}
+
+static void multifinger_drag_fsm_track(const tpp_pointer_params_t *ptr_params,
+                                       tpp_accel_profile_t accel_profile,
+                                       tpp_multifinger_drag_fsm_t *mf,
+                                       uint64_t hw_t_ns,
+                                       const tpp_tracked_contact_t *eligible,
+                                       int n_eligible,
+                                       tpp_model_output_t *out) {
+    if (mf->state != TPP_MULTIFINGER_DRAG_STATE_ACTIVE || n_eligible <= 0) {
+        return;
+    }
+    tpp_vec2_t centroid = compute_centroid(eligible, n_eligible);
+    tpp_multifinger_drag_active_t *active = &mf->active;
+    if (active->prev_fingers != n_eligible ||
+        !same_id_set(active->prev_ids, eligible, n_eligible)) {
+        active->prev_fingers = n_eligible;
+        copy_eligible_ids(active->prev_ids, eligible, n_eligible);
+        pointer_track_reset(&active->track, hw_t_ns, centroid);
+        return;
+    }
+    pointer_track_step(ptr_params, accel_profile, &active->track, hw_t_ns, centroid, 1.0, out);
 }
 
 /* ============================================================================
@@ -1752,17 +2103,22 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
     if (!contacts || n_contacts < 0) n_contacts = 0;
     memset(out, 0, sizeof(*out));
 
+    bool scroll_active = scroll_state_is_active(model->scroll.state);
     tpp_tracked_contact_t eligible[TPP_MAX_CONTACTS];
     int n_eligible = 0;
     contact_tracker_update(&model->geometry, &model->params.palm,
                            model->scroll_method, model->bottom_button_areas,
-                           scroll_state_is_active(model->scroll.state),
+                           scroll_active,
                            &model->contacts, hw_t_ns, contacts, n_contacts,
                            eligible, &n_eligible);
     drop_unpaired_edge_scroll(eligible, &n_eligible);
 
+    out->multifinger_drag_event = (int32_t)multifinger_drag_fsm_transition(
+        model, t_ns, hw_t_ns, scroll_active, eligible, n_eligible);
+
     tpp_mode_t next_mode = route_mode(&model->geometry, &model->params.palm,
-                                      model->scroll_method, eligible, &n_eligible);
+                                      model->scroll_method, model->multifinger_drag.state,
+                                      eligible, &n_eligible);
     model->eligible_fingers = n_eligible;
 
     /* Run after route_mode so wide-span palm pairs do not cancel momentum. */
@@ -1821,6 +2177,11 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
             break;
         case TPP_MODE_GESTURE:
             gesture_fsm_step(&model->gesture, eligible, n_eligible, out);
+            break;
+        case TPP_MODE_MULTIFINGER_DRAG:
+            multifinger_drag_fsm_track(&model->params.ptr, model->accel_profile,
+                                       &model->multifinger_drag, hw_t_ns,
+                                       eligible, n_eligible, out);
             break;
         case TPP_MODE_IDLE:
             break;
@@ -1966,12 +2327,98 @@ void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out) {
     }
 }
 
+tpp_multifinger_drag_event_t tpp_model_step_multifinger_drag(tpp_model_t *model, uint64_t now_ns) {
+    if (!model) return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+    tpp_multifinger_drag_fsm_t *mf = &model->multifinger_drag;
+
+    switch (mf->state) {
+    case TPP_MULTIFINGER_DRAG_STATE_IDLE:
+    case TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT:
+    case TPP_MULTIFINGER_DRAG_STATE_ARMED:
+    case TPP_MULTIFINGER_DRAG_STATE_ACTIVE:
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+
+    case TPP_MULTIFINGER_DRAG_STATE_LIFT_DEBOUNCE:
+        if (tpp_ns_diff_s(now_ns, mf->debounce.start_ns) >=
+            TPP_MODEL_MULTIFINGER_DRAG_LIFT_DEBOUNCE_S) {
+            contact_tracker_clear_scroll_lockout(&model->contacts, NULL, 0);
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            if (model->mode == TPP_MODE_MULTIFINGER_DRAG) {
+                model->mode = TPP_MODE_IDLE;
+            }
+            return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
+        }
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RELEASE:
+        if (tpp_ns_diff_s(now_ns, mf->wait_release.wait_start_ns) >=
+            model->multifinger_drag_timeout_s) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            return TPP_MULTIFINGER_DRAG_EVENT_END;
+        }
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RESUME:
+        if (tpp_ns_diff_s(now_ns, mf->wait_resume.start_ns) >=
+            TPP_MODEL_MULTIFINGER_DRAG_CLUTCH_LAND_S) {
+            multifinger_drag_set_state(mf, TPP_MULTIFINGER_DRAG_STATE_IDLE);
+            if (model->mode == TPP_MODE_MULTIFINGER_DRAG) {
+                model->mode = TPP_MODE_IDLE;
+            }
+            return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
+        }
+        return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+    }
+
+    return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+}
+
+void tpp_model_cancel_multifinger_drag(tpp_model_t *model, bool has_contacts) {
+    if (!model || model->multifinger_drag.state == TPP_MULTIFINGER_DRAG_STATE_IDLE) {
+        return;
+    }
+    bool lock_out = has_contacts &&
+                    (model->multifinger_drag_mode != TPP_MULTIFINGER_DRAG_NONE);
+    multifinger_drag_set_state(&model->multifinger_drag,
+                               lock_out ? TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT
+                                        : TPP_MULTIFINGER_DRAG_STATE_IDLE);
+    if (model->mode == TPP_MODE_MULTIFINGER_DRAG) {
+        model->mode = TPP_MODE_IDLE;
+    }
+}
+
+void tpp_model_cancel_multifinger_drag_if_armed(tpp_model_t *model) {
+    if (!model || model->multifinger_drag.state != TPP_MULTIFINGER_DRAG_STATE_ARMED) {
+        return;
+    }
+    multifinger_drag_set_state(&model->multifinger_drag, TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT);
+    if (model->mode == TPP_MODE_MULTIFINGER_DRAG) {
+        model->mode = TPP_MODE_IDLE;
+    }
+}
+
 bool tpp_model_scroll_active(const tpp_model_t *model) {
     return (model != NULL && scroll_state_is_active(model->scroll.state));
 }
 
 bool tpp_model_in_momentum(const tpp_model_t *model) {
     return (model != NULL && scroll_state_is_momentum(model->scroll.state));
+}
+
+bool tpp_model_multifinger_drag_needs_tick(const tpp_model_t *model) {
+    if (!model) return false;
+    switch (model->multifinger_drag.state) {
+    case TPP_MULTIFINGER_DRAG_STATE_LIFT_DEBOUNCE:
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RELEASE:
+    case TPP_MULTIFINGER_DRAG_STATE_WAIT_RESUME:
+        return true;
+    case TPP_MULTIFINGER_DRAG_STATE_IDLE:
+    case TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT:
+    case TPP_MULTIFINGER_DRAG_STATE_ARMED:
+    case TPP_MULTIFINGER_DRAG_STATE_ACTIVE:
+        return false;
+    }
+    return false;
 }
 
 bool tpp_model_pointer_tracking(const tpp_model_t *model) {

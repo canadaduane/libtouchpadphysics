@@ -344,6 +344,36 @@ static int collect_button_area_contacts(const tpp_engine_t *engine,
     return count;
 }
 
+static void apply_multifinger_drag_event(tpp_engine_t *engine,
+                                         tpp_multifinger_drag_event_t event,
+                                         tpp_event_batch_t *out) {
+    tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
+    int n_btns = 0;
+    switch (event) {
+    case TPP_MULTIFINGER_DRAG_EVENT_NONE:
+        return;
+    case TPP_MULTIFINGER_DRAG_EVENT_BEGIN:
+        n_btns = tpp_tap_click_begin_multifinger_drag(&engine->tap_click,
+                                                      btns, TPP_ENGINE_MAX_STEP_BUTTONS);
+        break;
+    case TPP_MULTIFINGER_DRAG_EVENT_END:
+        n_btns = tpp_tap_click_end_multifinger_drag(&engine->tap_click, false,
+                                                    btns, TPP_ENGINE_MAX_STEP_BUTTONS);
+        break;
+    case TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH:
+        n_btns = tpp_tap_click_end_multifinger_drag(&engine->tap_click, true,
+                                                    btns, TPP_ENGINE_MAX_STEP_BUTTONS);
+        break;
+    }
+    batch_emit_buttons(out, btns, n_btns);
+}
+
+static bool is_known_phys_btn(uint32_t phys_btn_code) {
+    return phys_btn_code == TPP_BTN_LEFT ||
+           phys_btn_code == TPP_BTN_RIGHT ||
+           phys_btn_code == TPP_BTN_MIDDLE;
+}
+
 static void step_tap_click_for_frame(tpp_engine_t *engine,
                                      uint64_t t_ns,
                                      const tpp_contact_t *contacts,
@@ -408,6 +438,9 @@ static void feed_contact_frame(tpp_engine_t *engine,
         emit_and_clear_scroll_stop(engine, out, TPP_SCROLL_STOP_TOUCH_CAUGHT);
     }
 
+    apply_multifinger_drag_event(
+        engine, (tpp_multifinger_drag_event_t)model_out.multifinger_drag_event, out);
+
     batch_emit_pointer_motion(out,
                               model_out.ptr_dx_pt * engine->cfg.pointer_scale,
                               model_out.ptr_dy_pt * engine->cfg.pointer_scale);
@@ -434,12 +467,16 @@ static void feed_contact_frame(tpp_engine_t *engine,
     }
 }
 
-static void sync_model_config(tpp_engine_t *engine) {
+static tpp_multifinger_drag_event_t sync_model_config(tpp_engine_t *engine) {
     tpp_model_set_natural_scroll(&engine->model, engine->cfg.natural_scroll);
     tpp_model_set_accel_profile(&engine->model, (tpp_accel_profile_t)engine->cfg.accel_profile);
     tpp_model_set_scroll_method(&engine->model, (tpp_scroll_method_t)engine->cfg.scroll_method);
     tpp_model_set_bottom_button_areas(&engine->model,
         engine->dev.is_buttonpad && engine->cfg.click_method == TPP_CLICK_METHOD_BUTTON_AREAS);
+    return tpp_model_set_multifinger_drag(&engine->model,
+        (tpp_multifinger_drag_t)engine->cfg.multifinger_drag,
+        engine->cfg.multifinger_drag_timeout_s,
+        engine_has_contacts(engine));
 }
 
 void tpp_config_default(tpp_config_t *cfg) {
@@ -529,7 +566,8 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
 
     uint32_t prev_scroll_method = engine->cfg.scroll_method;
     engine->cfg = *cfg;
-    sync_model_config(engine);
+    tpp_multifinger_drag_event_t mf_ev = sync_model_config(engine);
+    apply_multifinger_drag_event(engine, mf_ev, out);
 
     if (engine->cfg.scroll_method != prev_scroll_method) {
         tpp_model_cancel_scroll(&engine->model);
@@ -549,6 +587,8 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
                                                 btns,
                                                 TPP_ENGINE_MAX_STEP_BUTTONS);
     batch_emit_buttons(out, btns, n_btns);
+    tpp_model_set_phys_button_held(&engine->model,
+                                   tpp_tap_click_has_held_physical_button(&engine->tap_click));
 
     return batch_finish(engine, out);
 }
@@ -637,6 +677,14 @@ bool tpp_push_button(tpp_engine_t *engine,
         engine->has_last_key = false;
     }
 
+    bool known_phys_press = pressed && is_known_phys_btn(phys_btn_code);
+    if (known_phys_press) {
+        /* Lock out an ARMED multifinger drag before flushing contacts so a clickfinger press
+         * with same-frame movement cannot emit a stray BTN_LEFT ahead of BTN_MIDDLE.
+         */
+        tpp_model_cancel_multifinger_drag_if_armed(&engine->model);
+    }
+
     /* Flush the latest pushed contact frame so clickfinger and button-area routing see live fingers. */
     const tpp_resampler_slot_t *latest = tpp_resampler_latest(&engine->resampler);
     if (tpp_resampler_has_unfed(&engine->resampler) || (pressed && was_dwt_suppressed)) {
@@ -645,6 +693,13 @@ bool tpp_push_button(tpp_engine_t *engine,
                                latest->contacts, latest->n_contacts, false, out);
         }
         tpp_resampler_mark_all_fed(&engine->resampler);
+    }
+
+    if (known_phys_press) {
+        /* Cancel model-side drag without releasing tap_click so apply_resolved_press() can
+         * hand off BTN_LEFT with zero duplicate press or release it ahead of RIGHT/MIDDLE.
+         */
+        tpp_model_cancel_multifinger_drag(&engine->model, engine_has_contacts(engine));
     }
 
     tpp_contact_t button_contacts[TPP_MAX_CONTACTS];
@@ -676,6 +731,8 @@ bool tpp_push_button(tpp_engine_t *engine,
         tpp_model_notify_click(&engine->model, t_ns, click_notify == TPP_CLICK_NOTIFY_DOWN);
     }
     batch_emit_buttons(out, btns, n_btns);
+    tpp_model_set_phys_button_held(&engine->model,
+                                   tpp_tap_click_has_held_physical_button(&engine->tap_click));
 
     return batch_finish(engine, out);
 }
@@ -737,6 +794,10 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
                            out);
     }
 
+    tpp_multifinger_drag_event_t mf_ev =
+        tpp_model_step_multifinger_drag(&engine->model, t_sample);
+    apply_multifinger_drag_event(engine, mf_ev, out);
+
     /* Resolve pending tap-drag and middle-button-emulation timers. */
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
     tpp_click_notify_t click_notify = TPP_CLICK_NOTIFY_NONE;
@@ -750,6 +811,8 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
         tpp_model_notify_click(&engine->model, t_sample, click_notify == TPP_CLICK_NOTIFY_DOWN);
     }
     batch_emit_buttons(out, btns, n_btns);
+    tpp_model_set_phys_button_held(&engine->model,
+                                   tpp_tap_click_has_held_physical_button(&engine->tap_click));
 
     /* Advance momentum on the same unified monotonic t_sample timeline. */
     if (!momentum_allowed(engine)) {
@@ -774,5 +837,6 @@ bool tpp_need_vsync_tick(const tpp_engine_t *engine) {
     return (engine->last_n_contacts > 0) ||
            tpp_resampler_has_unfed(&engine->resampler) ||
            tpp_model_in_momentum(&engine->model) ||
+           tpp_model_multifinger_drag_needs_tick(&engine->model) ||
            tpp_tap_click_needs_tick(&engine->tap_click, &engine->cfg);
 }

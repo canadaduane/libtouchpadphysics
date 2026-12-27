@@ -41,7 +41,8 @@ typedef enum {
     TPP_MODE_POINTER,
     TPP_MODE_SCROLL,
     TPP_MODE_EDGE_SCROLL,
-    TPP_MODE_GESTURE
+    TPP_MODE_GESTURE,
+    TPP_MODE_MULTIFINGER_DRAG
 } tpp_mode_t;
 
 /* State machine 3: Single-finger pointer state. */
@@ -63,6 +64,24 @@ typedef enum {
     TPP_SCROLL_MOMENTUM_RAMP,
     TPP_SCROLL_MOMENTUM_COAST
 } tpp_scroll_state_t;
+
+/* State machine 5: Multi-finger drag (3-finger or 4-finger). */
+typedef enum {
+    TPP_MULTIFINGER_DRAG_STATE_IDLE = 0,
+    TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT,
+    TPP_MULTIFINGER_DRAG_STATE_ARMED,
+    TPP_MULTIFINGER_DRAG_STATE_ACTIVE,
+    TPP_MULTIFINGER_DRAG_STATE_LIFT_DEBOUNCE,
+    TPP_MULTIFINGER_DRAG_STATE_WAIT_RELEASE,
+    TPP_MULTIFINGER_DRAG_STATE_WAIT_RESUME
+} tpp_multifinger_drag_state_t;
+
+typedef enum {
+    TPP_MULTIFINGER_DRAG_EVENT_NONE = 0,
+    TPP_MULTIFINGER_DRAG_EVENT_BEGIN,
+    TPP_MULTIFINGER_DRAG_EVENT_END,
+    TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH
+} tpp_multifinger_drag_event_t;
 
 /* Internal 6-state scroll/momentum phase emitted by physics_model.c.
  * Numeric values are preserved for tools/replay_traces.py; engine.c maps
@@ -89,6 +108,7 @@ typedef struct {
     double gesture_dy_mm;
     int32_t scroll_phase;        /* tpp_model_phase_t value */
     int32_t momentum_phase;      /* tpp_model_phase_t value */
+    int32_t multifinger_drag_event; /* tpp_multifinger_drag_event_t value */
 } tpp_model_output_t;
 
 typedef struct {
@@ -170,11 +190,48 @@ typedef struct {
 } tpp_gesture_fsm_t;
 
 typedef struct {
+    uint64_t armed_hw_ns;
+    int32_t prev_ids[TPP_MAX_CONTACTS];
+    tpp_vec2_t anchor_mm;
+} tpp_multifinger_drag_armed_t;
+
+typedef struct {
+    int32_t prev_fingers;
+    int32_t prev_ids[TPP_MAX_CONTACTS];
+    tpp_pointer_track_t track;
+} tpp_multifinger_drag_active_t;
+
+typedef struct {
+    uint64_t start_ns;
+    int32_t prev_fingers;
+    int32_t prev_ids[TPP_MAX_CONTACTS];
+    tpp_vec2_t anchor_mm;
+} tpp_multifinger_drag_window_t;
+
+typedef struct {
+    uint64_t wait_start_ns;
+} tpp_multifinger_drag_wait_release_t;
+
+typedef struct {
+    tpp_multifinger_drag_state_t state;
+    union {
+        tpp_multifinger_drag_armed_t armed;
+        tpp_multifinger_drag_active_t active;
+        tpp_multifinger_drag_window_t debounce;
+        tpp_multifinger_drag_wait_release_t wait_release;
+        tpp_multifinger_drag_window_t wait_resume;
+    };
+} tpp_multifinger_drag_fsm_t;
+
+typedef struct {
     tpp_pad_geometry_t geometry;
     double scroll_natural_sign;
     tpp_accel_profile_t accel_profile;
     tpp_scroll_method_t scroll_method;
+    tpp_multifinger_drag_t multifinger_drag_mode;
+    double multifinger_drag_timeout_s;
     bool bottom_button_areas;
+    bool phys_button_held;
     tpp_params_t params;
     tpp_mode_t mode;
     int eligible_fingers;
@@ -182,6 +239,7 @@ typedef struct {
     tpp_pointer_fsm_t ptr;
     tpp_scroll_fsm_t scroll;
     tpp_gesture_fsm_t gesture;
+    tpp_multifinger_drag_fsm_t multifinger_drag;
 } tpp_model_t;
 
 /* FFI size helpers used by optional tools/replay_traces.py. */
@@ -198,6 +256,11 @@ void tpp_model_set_natural_scroll(tpp_model_t *model, bool natural_scroll);
 void tpp_model_set_accel_profile(tpp_model_t *model, tpp_accel_profile_t profile);
 void tpp_model_set_scroll_method(tpp_model_t *model, tpp_scroll_method_t method);
 void tpp_model_set_bottom_button_areas(tpp_model_t *model, bool enabled);
+tpp_multifinger_drag_event_t tpp_model_set_multifinger_drag(tpp_model_t *model,
+                                                            tpp_multifinger_drag_t mode,
+                                                            double timeout_s,
+                                                            bool has_contacts);
+void tpp_model_set_phys_button_held(tpp_model_t *model, bool held);
 
 void tpp_model_feed_frame_hw(tpp_model_t *model,
                              uint64_t t_ns,
@@ -208,10 +271,14 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
 
 void tpp_model_notify_click(tpp_model_t *model, uint64_t t_ns, bool pressed);
 void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_output_t *out);
+tpp_multifinger_drag_event_t tpp_model_step_multifinger_drag(tpp_model_t *model, uint64_t now_ns);
 void tpp_model_cancel_scroll(tpp_model_t *model);
 void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out);
+void tpp_model_cancel_multifinger_drag(tpp_model_t *model, bool has_contacts);
+void tpp_model_cancel_multifinger_drag_if_armed(tpp_model_t *model);
 bool tpp_model_scroll_active(const tpp_model_t *model);
 bool tpp_model_in_momentum(const tpp_model_t *model);
+bool tpp_model_multifinger_drag_needs_tick(const tpp_model_t *model);
 bool tpp_model_pointer_tracking(const tpp_model_t *model);
 bool tpp_model_contact_is_tap_eligible(const tpp_model_t *model, int32_t contact_id);
 bool tpp_model_contact_is_not_palm_locked(const tpp_model_t *model, int32_t contact_id);

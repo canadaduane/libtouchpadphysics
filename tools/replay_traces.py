@@ -48,6 +48,7 @@ class ModelOutput(ctypes.Structure):
         ("gesture_dy_mm", ctypes.c_double),
         ("scroll_phase", ctypes.c_int32),
         ("momentum_phase", ctypes.c_int32),
+        ("multifinger_drag_event", ctypes.c_int32),
     ]
 
 

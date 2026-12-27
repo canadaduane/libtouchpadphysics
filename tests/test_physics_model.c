@@ -1500,6 +1500,316 @@ static void test_resting_thumb_and_bottom_button_areas(void) {
     TPP_CHECK(bottom_with_palm_dx > 20.0);
 }
 
+static double run_multifinger_drag_stroke(double sensor_hz,
+                                          tpp_accel_profile_t profile,
+                                          tpp_multifinger_drag_t mode) {
+    tpp_model_t m;
+    init_model_macos(&m);
+    tpp_model_set_accel_profile(&m, profile);
+    tpp_model_set_multifinger_drag(&m, mode, 0.350, false);
+
+    uint64_t dt_ns = (uint64_t)llround(1e9 / sensor_hz);
+    uint64_t t0 = 1000000000ULL;
+    int n_fingers = (mode == TPP_MULTIFINGER_DRAG_4_FINGERS) ? 4 : 3;
+    int arm_steps = (int)llround(0.050 * sensor_hz);
+    int track_steps = (int)llround(0.250 * sensor_hz);
+    double total_dx = 0.0;
+    bool saw_begin = false;
+
+    /* Arm phase (50 ms, 3 mm) brings both 60 Hz and 240 Hz cleanly into ACTIVE, then measure
+     * 250 ms of steady 120 mm/s tracking to isolate tracking rate invariance from arming jitter.
+     */
+    for (int k = 0; k <= arm_steps + track_steps; k++) {
+        uint64_t ts = t0 + (uint64_t)k * dt_ns;
+        double elapsed_s = (double)k / sensor_hz;
+        double shift_x = (k <= arm_steps)
+            ? (60.0 * elapsed_s)
+            : (60.0 * ((double)arm_steps / sensor_hz) +
+               120.0 * ((double)(k - arm_steps) / sensor_hz));
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[4];
+        for (int f = 0; f < n_fingers; f++) {
+            cs[f] = tpp_make_contact(10 + f, st, 25.0 + f * 15.0 + shift_x, 45.0, 0.6);
+        }
+        tpp_model_output_t out = feed(&m, ts, ts, cs, n_fingers);
+        if (out.multifinger_drag_event == TPP_MULTIFINGER_DRAG_EVENT_BEGIN) {
+            saw_begin = true;
+        }
+        TPP_CHECK_EQ_I64(out.gesture_fingers, 0);
+        TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
+        if (k > arm_steps) {
+            total_dx += out.ptr_dx_pt;
+        }
+    }
+    TPP_CHECK(saw_begin);
+    return total_dx;
+}
+
+static void test_multifinger_drag_physics_and_rate_invariance(void) {
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t0 = 1000000000ULL;
+    tpp_model_t m;
+
+    /* 1. Arming requires both 20 ms holdoff and 1.8 mm travel, then 3 -> 2 with span > 65 mm
+     *    continues dragging with zero centroid-jump velocity spike, and 3 -> 4 stays in drag.
+     */
+    init_model_macos(&m);
+    tpp_model_set_multifinger_drag(&m, TPP_MULTIFINGER_DRAG_3_FINGERS, 0.350, false);
+
+    /* Fast jump > 2 mm before 20 ms holdoff does not emit BEGIN yet. */
+    tpp_contact_t wide3[3] = {
+        tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 25.0, 45.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 65.0, 45.0, 0.6),
+        tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 105.0, 45.0, 0.6),
+    };
+    tpp_model_output_t out = feed(&m, t0, t0, wide3, 3);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    TPP_CHECK_EQ_I64(out.gesture_fingers, 0);
+
+    for (int f = 0; f < 3; f++) {
+        wide3[f].state = TPP_CONTACT_TOUCHING;
+        wide3[f].x_mm += 2.5;
+    }
+    out = feed(&m, t0 + 10000000ULL, t0 + 10000000ULL, wide3, 3);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+
+    /* Past 20 ms holdoff with >= 1.8 mm travel emits BEGIN. */
+    out = feed(&m, t0 + 24000000ULL, t0 + 24000000ULL, wide3, 3);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_BEGIN);
+    TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+
+    /* Drag 3 frames with 3 fingers. */
+    double drag3_dx = 0.0;
+    for (int k = 4; k <= 7; k++) {
+        for (int f = 0; f < 3; f++) wide3[f].x_mm += 1.0;
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, wide3, 3);
+        TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+        drag3_dx += out.ptr_dx_pt;
+    }
+    TPP_CHECK(drag3_dx > 5.0);
+
+    /* Drop middle finger: remaining pair has 80 mm span (> 65 mm scroll_max_span_mm).
+     * Re-anchor frame emits zero spike, and subsequent frames keep dragging without scrolling.
+     */
+    tpp_contact_t wide2[2] = { wide3[0], wide3[2] };
+    wide2[1].x_mm += 20.0; /* force asymmetric centroid shift on finger-set change */
+    out = feed(&m, t0 + 8ULL * dt, t0 + 8ULL * dt, wide2, 2);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+    TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
+
+    double drag2_dx = 0.0;
+    for (int k = 9; k <= 14; k++) {
+        wide2[0].x_mm += 1.0;
+        wide2[1].x_mm += 1.0;
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, wide2, 2);
+        TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+        TPP_CHECK_NEAR(out.scroll_dy_pt, 0.0, 1e-9);
+        drag2_dx += out.ptr_dx_pt;
+    }
+    TPP_CHECK(drag2_dx > 10.0);
+
+    /* Adding 2 more fingers while ACTIVE (2 -> 4) stays in drag and emits zero GESTURE. */
+    tpp_contact_t four_active[4] = {
+        wide2[0],
+        wide2[1],
+        tpp_make_contact(4, TPP_CONTACT_MAKE_TOUCH, 50.0, 50.0, 0.6),
+        tpp_make_contact(5, TPP_CONTACT_MAKE_TOUCH, 70.0, 50.0, 0.6),
+    };
+    out = feed(&m, t0 + 15ULL * dt, t0 + 15ULL * dt, four_active, 4);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    TPP_CHECK_EQ_I64(out.gesture_fingers, 0);
+    TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+
+    four_active[2].state = TPP_CONTACT_TOUCHING;
+    four_active[3].state = TPP_CONTACT_TOUCHING;
+    double drag4_dx = 0.0;
+    for (int k = 16; k <= 20; k++) {
+        for (int f = 0; f < 4; f++) four_active[f].x_mm += 1.0;
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, four_active, 4);
+        TPP_CHECK_EQ_I64(out.gesture_fingers, 0);
+        drag4_dx += out.ptr_dx_pt;
+    }
+    TPP_CHECK(drag4_dx > 5.0);
+
+    /* 2. 4th finger landing while ARMED hands off to 4-finger GESTURE, and lifting 4 -> 3
+     *    stays locked out until full lift.
+     */
+    init_model_macos(&m);
+    tpp_model_set_multifinger_drag(&m, TPP_MULTIFINGER_DRAG_3_FINGERS, 0.350, false);
+
+    tpp_contact_t swipe4[4] = {
+        tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 40.0, 45.0, 0.6),
+        tpp_make_contact(11, TPP_CONTACT_MAKE_TOUCH, 55.0, 45.0, 0.6),
+        tpp_make_contact(12, TPP_CONTACT_MAKE_TOUCH, 70.0, 45.0, 0.6),
+        tpp_make_contact(13, TPP_CONTACT_MAKE_TOUCH, 85.0, 45.0, 0.6),
+    };
+    out = feed(&m, t0, t0, swipe4, 3);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+
+    for (int f = 0; f < 3; f++) swipe4[f].state = TPP_CONTACT_TOUCHING;
+    out = feed(&m, t0 + dt, t0 + dt, swipe4, 4);
+    TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+    TPP_CHECK_EQ_I64(out.gesture_fingers, 4);
+
+    swipe4[3].state = TPP_CONTACT_TOUCHING;
+    double gesture_dx = 0.0;
+    for (int k = 2; k <= 6; k++) {
+        for (int f = 0; f < 4; f++) swipe4[f].x_mm += 2.0;
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, swipe4, 4);
+        TPP_CHECK_EQ_I64(out.gesture_fingers, 4);
+        TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+        gesture_dx += out.gesture_dx_mm;
+    }
+    TPP_CHECK(gesture_dx > 8.0);
+
+    /* Drop 4 -> 3 and move well past 20 ms and 1.8 mm: must NOT arm or emit BEGIN. */
+    for (int k = 7; k <= 14; k++) {
+        for (int f = 0; f < 3; f++) swipe4[f].x_mm += 2.0;
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, swipe4, 3);
+        TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+        TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+    }
+
+    /* 3. Active 2-finger scroll + 3rd finger locks out drag until all fingers lift. */
+    init_model_macos(&m);
+    tpp_model_set_multifinger_drag(&m, TPP_MULTIFINGER_DRAG_3_FINGERS, 0.350, false);
+
+    double scrolled = 0.0;
+    for (int k = 0; k < 8; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(20, st, 50.0, 25.0 + k * 1.4, 0.6),
+            tpp_make_contact(21, st, 68.0, 25.0 + k * 1.4, 0.6),
+        };
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, cs, 2);
+        scrolled += fabs(out.scroll_dy_pt);
+    }
+    TPP_CHECK(scrolled > 5.0);
+
+    for (int k = 8; k < 16; k++) {
+        tpp_contact_t cs[3] = {
+            tpp_make_contact(20, TPP_CONTACT_TOUCHING, 50.0 + (k - 8) * 1.5, 36.0, 0.6),
+            tpp_make_contact(21, TPP_CONTACT_TOUCHING, 68.0 + (k - 8) * 1.5, 36.0, 0.6),
+            tpp_make_contact(22, (k == 8) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING,
+                             86.0 + (k - 8) * 1.5, 36.0, 0.6),
+        };
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, cs, 3);
+        TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+        TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+    }
+
+    /* 4. Staggered 1 -> 2 -> 3 landing (marking contacts SCROLL_LOCKED_OUT during 2-finger hold),
+     *    activating drag, then dropping 3 -> 1 clears SCROLL_LOCKED_OUT and hands off to pointer.
+     */
+    init_model_macos(&m);
+    tpp_model_set_multifinger_drag(&m, TPP_MULTIFINGER_DRAG_3_FINGERS, 0.350, false);
+
+    tpp_contact_t stag[3] = {
+        tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 45.0, 45.0, 0.6),
+        tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 62.0, 45.0, 0.6),
+        tpp_make_contact(32, TPP_CONTACT_MAKE_TOUCH, 79.0, 45.0, 0.6),
+    };
+    feed(&m, t0, t0, stag, 1);
+    stag[0].state = TPP_CONTACT_TOUCHING;
+    feed(&m, t0 + dt, t0 + dt, stag, 2);
+    stag[1].state = TPP_CONTACT_TOUCHING;
+    feed(&m, t0 + 2ULL * dt, t0 + 2ULL * dt, stag, 3);
+    stag[2].state = TPP_CONTACT_TOUCHING;
+
+    bool saw_stag_begin = false;
+    for (int k = 3; k <= 10; k++) {
+        for (int f = 0; f < 3; f++) stag[f].x_mm += 1.0;
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, stag, 3);
+        if (out.multifinger_drag_event == TPP_MULTIFINGER_DRAG_EVENT_BEGIN) {
+            saw_stag_begin = true;
+        }
+    }
+    TPP_CHECK(saw_stag_begin);
+
+    /* Drop to finger 30 (which visited 2-finger scroll hold): moving past 2 mm / 40 ms ends
+     * drag with END_CONSUME_TOUCH and immediately allows normal 1-finger pointer motion.
+     */
+    bool saw_handoff_end = false;
+    double post_handoff_dx = 0.0;
+    for (int k = 11; k <= 26; k++) {
+        stag[0].x_mm += 1.2;
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, stag, 1);
+        if (out.multifinger_drag_event == TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH) {
+            saw_handoff_end = true;
+        } else if (saw_handoff_end) {
+            post_handoff_dx += out.ptr_dx_pt;
+        }
+    }
+    TPP_CHECK(saw_handoff_end);
+    TPP_CHECK(post_handoff_dx > 10.0);
+
+    /* 5. Rate invariance (60 Hz vs. 240 Hz within 3%) and TPP_ACCEL_FLAT parity. */
+    double dx_60 = run_multifinger_drag_stroke(60.0, TPP_ACCEL_ADAPTIVE, TPP_MULTIFINGER_DRAG_3_FINGERS);
+    double dx_240 = run_multifinger_drag_stroke(240.0, TPP_ACCEL_ADAPTIVE, TPP_MULTIFINGER_DRAG_3_FINGERS);
+    TPP_CHECK(dx_60 > 150.0);
+    TPP_CHECK(fabs(dx_60 - dx_240) / dx_240 < 0.03);
+
+    double flat_dx_60 = run_multifinger_drag_stroke(60.0, TPP_ACCEL_FLAT, TPP_MULTIFINGER_DRAG_3_FINGERS);
+    double flat_dx_240 = run_multifinger_drag_stroke(240.0, TPP_ACCEL_FLAT, TPP_MULTIFINGER_DRAG_3_FINGERS);
+    TPP_CHECK(flat_dx_240 > 50.0 && flat_dx_240 < dx_240 * 0.75);
+    TPP_CHECK(fabs(flat_dx_60 - flat_dx_240) / flat_dx_240 < 0.03);
+
+    /* 6. TPP_MULTIFINGER_DRAG_4_FINGERS: 3-finger motion stays GESTURE, 4-finger drags and
+     *    keeps dragging on 4 -> 3.
+     */
+    init_model_macos(&m);
+    tpp_model_set_multifinger_drag(&m, TPP_MULTIFINGER_DRAG_4_FINGERS, 0.350, false);
+
+    double swipe3_dx = 0.0;
+    for (int k = 0; k < 8; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[3] = {
+            tpp_make_contact(40, st, 40.0 + k * 1.5, 45.0, 0.6),
+            tpp_make_contact(41, st, 55.0 + k * 1.5, 45.0, 0.6),
+            tpp_make_contact(42, st, 70.0 + k * 1.5, 45.0, 0.6),
+        };
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, cs, 3);
+        TPP_CHECK_EQ_I64(out.gesture_fingers, 3);
+        TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+        swipe3_dx += out.gesture_dx_mm;
+    }
+    TPP_CHECK(swipe3_dx > 8.0);
+    feed(&m, t0 + 8ULL * dt, t0 + 8ULL * dt, NULL, 0);
+
+    double drag4_mode_dx = run_multifinger_drag_stroke(120.0, TPP_ACCEL_ADAPTIVE, TPP_MULTIFINGER_DRAG_4_FINGERS);
+    TPP_CHECK(drag4_mode_dx > 150.0);
+
+    init_model_macos(&m);
+    tpp_model_set_multifinger_drag(&m, TPP_MULTIFINGER_DRAG_4_FINGERS, 0.350, false);
+    tpp_contact_t cs4[4] = {
+        tpp_make_contact(50, TPP_CONTACT_MAKE_TOUCH, 30.0, 45.0, 0.6),
+        tpp_make_contact(51, TPP_CONTACT_MAKE_TOUCH, 50.0, 45.0, 0.6),
+        tpp_make_contact(52, TPP_CONTACT_MAKE_TOUCH, 70.0, 45.0, 0.6),
+        tpp_make_contact(53, TPP_CONTACT_MAKE_TOUCH, 90.0, 45.0, 0.6),
+    };
+    bool saw_4fg_begin = false;
+    for (int k = 0; k < 8; k++) {
+        for (int f = 0; f < 4; f++) {
+            cs4[f].state = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            cs4[f].x_mm += 0.8;
+        }
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, cs4, 4);
+        if (out.multifinger_drag_event == TPP_MULTIFINGER_DRAG_EVENT_BEGIN) saw_4fg_begin = true;
+    }
+    TPP_CHECK(saw_4fg_begin);
+    double cont3_dx = 0.0;
+    for (int k = 8; k < 14; k++) {
+        for (int f = 0; f < 3; f++) cs4[f].x_mm += 1.0;
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, cs4, 3);
+        TPP_CHECK_EQ_I64(out.multifinger_drag_event, TPP_MULTIFINGER_DRAG_EVENT_NONE);
+        TPP_CHECK_EQ_I64(out.gesture_fingers, 0);
+        cont3_dx += out.ptr_dx_pt;
+    }
+    TPP_CHECK(cont3_dx > 5.0);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_params_validate);
     TPP_RUN_TEST(test_contact_palm_and_inward_escape);
@@ -1517,6 +1827,7 @@ int main(void) {
     TPP_RUN_TEST(test_flat_pointer_acceleration);
     TPP_RUN_TEST(test_scroll_methods_edge_and_none_and_rate_invariance);
     TPP_RUN_TEST(test_resting_thumb_and_bottom_button_areas);
+    TPP_RUN_TEST(test_multifinger_drag_physics_and_rate_invariance);
     TPP_RUN_TEST(test_synthetic_rate_invariance);
     return tpp_test_finish();
 }
