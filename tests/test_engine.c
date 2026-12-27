@@ -117,11 +117,13 @@ static void test_create_validation_and_defaults(void) {
     TPP_CHECK_NEAR(cfg.dwt_timeout_s, 0.300, 1e-9);
     TPP_CHECK_NEAR(cfg.tap_drag_timeout_s, 0.180, 1e-9);
     TPP_CHECK_NEAR(cfg.tap_drag_lock_timeout_s, 0.500, 1e-9);
+    TPP_CHECK_NEAR(cfg.multifinger_drag_timeout_s, 0.350, 1e-9);
     TPP_CHECK_EQ_U64(cfg.tap_drag_lock, TPP_DRAG_LOCK_NONE);
     TPP_CHECK_EQ_U64(cfg.tap_button_map, TPP_TAP_MAP_LRM);
     TPP_CHECK_EQ_U64(cfg.click_method, TPP_CLICK_METHOD_CLICKFINGER);
     TPP_CHECK_EQ_U64(cfg.accel_profile, TPP_ACCEL_ADAPTIVE);
     TPP_CHECK_EQ_U64(cfg.scroll_method, TPP_SCROLL_TWO_FINGER);
+    TPP_CHECK_EQ_U64(cfg.multifinger_drag, TPP_MULTIFINGER_DRAG_NONE);
     TPP_CHECK(cfg.natural_scroll && cfg.tap_to_click && cfg.tap_drag);
     TPP_CHECK(cfg.momentum_enabled && cfg.disable_while_typing);
     TPP_CHECK(!cfg.left_handed && !cfg.middle_button_emulation);
@@ -1740,6 +1742,17 @@ static void test_config_validation_and_version_macros(void) {
     bad_enum.scroll_method = TPP_SCROLL_NONE + 1U;
     TPP_CHECK(!tpp_config_validate(&bad_enum));
     TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
+
+    bad_enum = cfg;
+    bad_enum.multifinger_drag = TPP_MULTIFINGER_DRAG_4_FINGERS + 1U;
+    TPP_CHECK(!tpp_config_validate(&bad_enum));
+    TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
+
+    tpp_config_t bad_mf_timeout = cfg;
+    bad_mf_timeout.multifinger_drag_timeout_s = -0.05;
+    TPP_CHECK(!tpp_config_validate(&bad_mf_timeout));
+    bad_mf_timeout.multifinger_drag_timeout_s = NAN;
+    TPP_CHECK(!tpp_config_validate(&bad_mf_timeout));
 
     /* 3. tpp_engine_set_config() ignores NULL and invalid configs, preserving prior valid config. */
     tpp_engine_t *eng = create_default_engine(true, &cfg);

@@ -148,6 +148,26 @@ impl ScrollMethod {
     }
 }
 
+/// Multi-finger dragging mode (3-finger or 4-finger drag holding `BTN_LEFT`).
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum MultifingerDrag {
+    #[default]
+    None = sys::TPP_MULTIFINGER_DRAG_NONE,
+    ThreeFingers = sys::TPP_MULTIFINGER_DRAG_3_FINGERS,
+    FourFingers = sys::TPP_MULTIFINGER_DRAG_4_FINGERS,
+}
+
+impl MultifingerDrag {
+    fn from_raw(v: u32) -> Self {
+        match v {
+            sys::TPP_MULTIFINGER_DRAG_3_FINGERS => Self::ThreeFingers,
+            sys::TPP_MULTIFINGER_DRAG_4_FINGERS => Self::FourFingers,
+            _ => Self::None,
+        }
+    }
+}
+
 /// Runtime touchpad behavior configuration.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Config {
@@ -156,11 +176,13 @@ pub struct Config {
     pub dwt_timeout_s: f64,
     pub tap_drag_timeout_s: f64,
     pub tap_drag_lock_timeout_s: f64,
+    pub multifinger_drag_timeout_s: f64,
     pub tap_drag_lock: DragLock,
     pub tap_button_map: TapButtonMap,
     pub click_method: ClickMethod,
     pub accel_profile: AccelProfile,
     pub scroll_method: ScrollMethod,
+    pub multifinger_drag: MultifingerDrag,
     pub natural_scroll: bool,
     pub tap_to_click: bool,
     pub tap_drag: bool,
@@ -198,11 +220,13 @@ impl From<Config> for sys::tpp_config_t {
             dwt_timeout_s: c.dwt_timeout_s,
             tap_drag_timeout_s: c.tap_drag_timeout_s,
             tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
+            multifinger_drag_timeout_s: c.multifinger_drag_timeout_s,
             tap_drag_lock: c.tap_drag_lock as u32,
             tap_button_map: c.tap_button_map as u32,
             click_method: c.click_method as u32,
             accel_profile: c.accel_profile as u32,
             scroll_method: c.scroll_method as u32,
+            multifinger_drag: c.multifinger_drag as u32,
             natural_scroll: c.natural_scroll,
             tap_to_click: c.tap_to_click,
             tap_drag: c.tap_drag,
@@ -210,7 +234,7 @@ impl From<Config> for sys::tpp_config_t {
             disable_while_typing: c.disable_while_typing,
             left_handed: c.left_handed,
             middle_button_emulation: c.middle_button_emulation,
-            reserved: [0; 5],
+            reserved: [0; 1],
         }
     }
 }
@@ -223,11 +247,13 @@ impl From<sys::tpp_config_t> for Config {
             dwt_timeout_s: c.dwt_timeout_s,
             tap_drag_timeout_s: c.tap_drag_timeout_s,
             tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
+            multifinger_drag_timeout_s: c.multifinger_drag_timeout_s,
             tap_drag_lock: DragLock::from_raw(c.tap_drag_lock),
             tap_button_map: TapButtonMap::from_raw(c.tap_button_map),
             click_method: ClickMethod::from_raw(c.click_method),
             accel_profile: AccelProfile::from_raw(c.accel_profile),
             scroll_method: ScrollMethod::from_raw(c.scroll_method),
+            multifinger_drag: MultifingerDrag::from_raw(c.multifinger_drag),
             natural_scroll: c.natural_scroll,
             tap_to_click: c.tap_to_click,
             tap_drag: c.tap_drag,
@@ -804,6 +830,13 @@ mod tests {
         assert!(!bad_lock_timeout.is_valid());
         assert!(Engine::new(sample_device(), Some(bad_lock_timeout)).is_none());
 
+        let bad_mf_timeout = Config {
+            multifinger_drag_timeout_s: -0.1,
+            ..default_cfg
+        };
+        assert!(!bad_mf_timeout.is_valid());
+        assert!(Engine::new(sample_device(), Some(bad_mf_timeout)).is_none());
+
         let invalid_batch = eng.set_config(bad_scale);
         assert!(invalid_batch.is_empty());
         assert!(!invalid_batch.need_vsync_tick);
@@ -811,11 +844,13 @@ mod tests {
         let valid_cfg = Config {
             pointer_scale: 1.5,
             natural_scroll: false,
+            multifinger_drag_timeout_s: 0.4,
             tap_drag_lock: DragLock::Timeout,
             tap_button_map: TapButtonMap::LeftMiddleRight,
             click_method: ClickMethod::ButtonAreas,
             accel_profile: AccelProfile::Flat,
             scroll_method: ScrollMethod::Edge,
+            multifinger_drag: MultifingerDrag::ThreeFingers,
             left_handed: true,
             middle_button_emulation: true,
             ..default_cfg
@@ -912,6 +947,21 @@ mod tests {
             ScrollMethod::None
         );
         assert_eq!(ScrollMethod::from_raw(99), ScrollMethod::TwoFinger);
+
+        assert_eq!(MultifingerDrag::default(), MultifingerDrag::None);
+        assert_eq!(
+            MultifingerDrag::from_raw(MultifingerDrag::None as u32),
+            MultifingerDrag::None
+        );
+        assert_eq!(
+            MultifingerDrag::from_raw(MultifingerDrag::ThreeFingers as u32),
+            MultifingerDrag::ThreeFingers
+        );
+        assert_eq!(
+            MultifingerDrag::from_raw(MultifingerDrag::FourFingers as u32),
+            MultifingerDrag::FourFingers
+        );
+        assert_eq!(MultifingerDrag::from_raw(99), MultifingerDrag::None);
 
         assert_eq!(Phase::from_raw(Phase::None as u32), Phase::None);
         assert_eq!(Phase::from_raw(Phase::Began as u32), Phase::Began);
