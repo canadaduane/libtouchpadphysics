@@ -877,30 +877,29 @@ static bool has_second_finger_landing(const tpp_pad_geometry_t *geom,
  * State machine 2: Mode router
  * ============================================================================ */
 
+static void drop_unpaired_edge_scroll(tpp_tracked_contact_t *eligible, int *n_eligible) {
+    if (*n_eligible < 2) return;
+    bool has_non_edge = false;
+    bool has_edge = false;
+    for (int i = 0; i < *n_eligible; i++) {
+        if (eligible[i].role == TPP_ROLE_EDGE_SCROLL) has_edge = true;
+        else has_non_edge = true;
+    }
+    if (!has_edge || !has_non_edge) return;
+    int kept = 0;
+    for (int i = 0; i < *n_eligible; i++) {
+        if (eligible[i].role != TPP_ROLE_EDGE_SCROLL) {
+            eligible[kept++] = eligible[i];
+        }
+    }
+    *n_eligible = kept;
+}
+
 static tpp_mode_t route_mode(const tpp_pad_geometry_t *geom,
                              const tpp_palm_params_t *palm,
                              tpp_scroll_method_t scroll_method,
                              tpp_tracked_contact_t *eligible,
                              int *n_eligible) {
-    /* Drop unpaired right-edge contacts when active contacts exist elsewhere on the pad. */
-    if (*n_eligible >= 2) {
-        bool has_non_edge = false;
-        bool has_edge = false;
-        for (int i = 0; i < *n_eligible; i++) {
-            if (eligible[i].role == TPP_ROLE_EDGE_SCROLL) has_edge = true;
-            else has_non_edge = true;
-        }
-        if (has_edge && has_non_edge) {
-            int kept = 0;
-            for (int i = 0; i < *n_eligible; i++) {
-                if (eligible[i].role != TPP_ROLE_EDGE_SCROLL) {
-                    eligible[kept++] = eligible[i];
-                }
-            }
-            *n_eligible = kept;
-        }
-    }
-
     /* Drop the edge-closer contact when two touches exceed scroll_max_span_mm. */
     if (*n_eligible == 2 && palm->scroll_max_span_mm > 0.0) {
         double span = hypot(eligible[0].contact.x_mm - eligible[1].contact.x_mm,
@@ -943,10 +942,57 @@ static tpp_mode_t route_mode(const tpp_pad_geometry_t *geom,
  * State machine 3: Single-finger pointer
  * ============================================================================ */
 
+static void pointer_track_reset(tpp_pointer_track_t *track, uint64_t hw_t_ns, tpp_vec2_t pos) {
+    track->has_speed = false;
+    track->speed_ema_mm_s = 0.0;
+    track->prev_hw_ns = hw_t_ns;
+    track->prev_pos_mm = pos;
+    track->anchor_mm = pos;
+}
+
+/* Advance deadband, speed EMA, and pointer gain; returns false if dt < MIN_DT_S. */
+static bool pointer_track_step(const tpp_pointer_params_t *ptr_params,
+                               tpp_accel_profile_t accel_profile,
+                               tpp_pointer_track_t *track,
+                               uint64_t hw_t_ns,
+                               tpp_vec2_t pos,
+                               double gain_scale,
+                               tpp_model_output_t *out) {
+    double dt_s = tpp_ns_diff_s(hw_t_ns, track->prev_hw_ns);
+    if (dt_s < TPP_MODEL_MIN_DT_S) {
+        /* Keep prev_hw_ns and prev_pos_mm so sub-millisecond bursts accumulate to >= 1 ms. */
+        return false;
+    }
+
+    if (dt_s > TPP_MODEL_MAX_DT_S) {
+        track->has_speed = false;
+        track->speed_ema_mm_s = 0.0;
+        track->anchor_mm = pos;
+    } else {
+        double raw_dx = pos.x - track->prev_pos_mm.x;
+        double raw_dy = pos.y - track->prev_pos_mm.y;
+        double inst_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
+        tpp_vec2_t step = apply_axis_deadband(pos, &track->anchor_mm, ptr_params->breakout_mm);
+        update_speed_ema(&track->has_speed, &track->speed_ema_mm_s,
+                         inst_speed_mm_s, dt_s, ptr_params->speed_ema_s);
+
+        if (step.x != 0.0 || step.y != 0.0) {
+            double gain =
+                eval_pointer_gain(ptr_params, accel_profile, track->speed_ema_mm_s) * gain_scale;
+            out->ptr_dx_pt = step.x * gain;
+            out->ptr_dy_pt = -step.y * gain;
+        }
+    }
+
+    track->prev_hw_ns = hw_t_ns;
+    track->prev_pos_mm = pos;
+    return true;
+}
+
 static void pointer_fsm_reset(tpp_pointer_fsm_t *ptr) {
     ptr->state = TPP_PTR_IDLE;
-    ptr->has_speed = false;
-    ptr->speed_ema_mm_s = 0.0;
+    ptr->track.has_speed = false;
+    ptr->track.speed_ema_mm_s = 0.0;
 }
 
 static void pointer_try_unlock(tpp_pointer_fsm_t *ptr,
@@ -955,10 +1001,10 @@ static void pointer_try_unlock(tpp_pointer_fsm_t *ptr,
                                double holdoff_s,
                                double radius_mm) {
     double since_down_s = tpp_ns_diff_s(hw_t_ns, ptr->touchdown_hw_ns);
-    double dist = hypot(pos.x - ptr->anchor_mm.x, pos.y - ptr->anchor_mm.y);
+    double dist = hypot(pos.x - ptr->track.anchor_mm.x, pos.y - ptr->track.anchor_mm.y);
     if (since_down_s >= holdoff_s && dist >= radius_mm) {
         ptr->state = TPP_PTR_TRACKING;
-        ptr->anchor_mm = pos;
+        ptr->track.anchor_mm = pos;
     }
 }
 
@@ -976,78 +1022,71 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
         ptr->state = TPP_PTR_TOUCHDOWN_LOCKED;
         ptr->contact_id = contact->id;
         ptr->touchdown_hw_ns = hw_t_ns;
-        ptr->anchor_mm = pos;
-        ptr->has_speed = false;
-        ptr->speed_ema_mm_s = 0.0;
-    } else if (second_landing) {
-        ptr->anchor_mm = pos;
+        pointer_track_reset(&ptr->track, hw_t_ns, pos);
+        ptr->prev_size = contact->size;
+        return;
+    }
+
+    if (second_landing) {
+        ptr->track.anchor_mm = pos;
     } else if (ptr->state == TPP_PTR_CLICK_LOCKED) {
-        double dist = hypot(pos.x - ptr->anchor_mm.x, pos.y - ptr->anchor_mm.y);
+        double dist = hypot(pos.x - ptr->track.anchor_mm.x, pos.y - ptr->track.anchor_mm.y);
         if (dist >= ptr_params->click_breakout_mm) {
             ptr->state = TPP_PTR_TRACKING;
-            ptr->anchor_mm = pos;
+            ptr->track.anchor_mm = pos;
         }
+    } else if (ptr->state == TPP_PTR_TRACKING) {
+        double gain_scale = 1.0;
+        if (ptr->button_down && ptr_params->click_ramp_s > 0.0) {
+            double ramp_t = tpp_ns_diff_s(t_ns, ptr->click_down_ns);
+            if (ramp_t < ptr_params->click_ramp_s) {
+                gain_scale = smoothstep(0.0, ptr_params->click_ramp_s, ramp_t);
+            }
+        }
+        if (!pointer_track_step(ptr_params, accel_profile, &ptr->track,
+                                hw_t_ns, pos, gain_scale, out)) {
+            return;
+        }
+        ptr->prev_size = contact->size;
+        return;
     } else {
-        double dt_s = tpp_ns_diff_s(hw_t_ns, ptr->prev_hw_ns);
+        double dt_s = tpp_ns_diff_s(hw_t_ns, ptr->track.prev_hw_ns);
         if (dt_s < TPP_MODEL_MIN_DT_S) {
-            /* Keep prev_hw_ns and prev_pos_mm so sub-millisecond bursts accumulate to >= 1 ms. */
             return;
         }
 
         if (dt_s > TPP_MODEL_MAX_DT_S) {
-            ptr->has_speed = false;
-            ptr->speed_ema_mm_s = 0.0;
-            if (ptr->state == TPP_PTR_TOUCHDOWN_LOCKED) {
-                pointer_try_unlock(ptr, hw_t_ns, pos,
-                                   ptr_params->holdoff_s, ptr_params->touchdown_mm);
-            } else {
-                ptr->anchor_mm = pos;
-            }
+            ptr->track.has_speed = false;
+            ptr->track.speed_ema_mm_s = 0.0;
+            pointer_try_unlock(ptr, hw_t_ns, pos,
+                               ptr_params->holdoff_s, ptr_params->touchdown_mm);
         } else {
-            double raw_dx = pos.x - ptr->prev_pos_mm.x;
-            double raw_dy = pos.y - ptr->prev_pos_mm.y;
+            double raw_dx = pos.x - ptr->track.prev_pos_mm.x;
+            double raw_dy = pos.y - ptr->track.prev_pos_mm.y;
             double inst_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
             double size_rate = (contact->size > 0.0 && ptr->prev_size > 0.0)
                 ? (contact->size - ptr->prev_size) / dt_s : 0.0;
 
-            if (ptr->state == TPP_PTR_TOUCHDOWN_LOCKED) {
-                if (ptr_params->bloom_rate > 0.0 &&
-                    size_rate > ptr_params->bloom_rate &&
-                    inst_speed_mm_s < ptr_params->bloom_max_mm_s) {
-                    ptr->anchor_mm = pos;
-                } else {
-                    double speed_span = ptr_params->touchdown_v_hi - ptr_params->touchdown_v_lo;
-                    double speed_blend = (speed_span > 1e-6)
-                        ? clamp_d((inst_speed_mm_s - ptr_params->touchdown_v_lo) / speed_span,
-                                  0.0, 1.0)
-                        : 0.0;
-                    double touchdown_radius_mm = ptr_params->touchdown_mm +
-                        speed_blend * (ptr_params->touchdown_fast_mm - ptr_params->touchdown_mm);
-                    pointer_try_unlock(ptr, hw_t_ns, pos,
-                                       ptr_params->holdoff_s, touchdown_radius_mm);
-                }
+            if (ptr_params->bloom_rate > 0.0 &&
+                size_rate > ptr_params->bloom_rate &&
+                inst_speed_mm_s < ptr_params->bloom_max_mm_s) {
+                ptr->track.anchor_mm = pos;
             } else {
-                tpp_vec2_t step = apply_axis_deadband(pos, &ptr->anchor_mm, ptr_params->breakout_mm);
-                update_speed_ema(&ptr->has_speed, &ptr->speed_ema_mm_s,
-                                 inst_speed_mm_s, dt_s, ptr_params->speed_ema_s);
-
-                if (step.x != 0.0 || step.y != 0.0) {
-                    double gain = eval_pointer_gain(ptr_params, accel_profile, ptr->speed_ema_mm_s);
-                    if (ptr->button_down && ptr_params->click_ramp_s > 0.0) {
-                        double ramp_t = tpp_ns_diff_s(t_ns, ptr->click_down_ns);
-                        if (ramp_t < ptr_params->click_ramp_s) {
-                            gain *= smoothstep(0.0, ptr_params->click_ramp_s, ramp_t);
-                        }
-                    }
-                    out->ptr_dx_pt = step.x * gain;
-                    out->ptr_dy_pt = -step.y * gain;
-                }
+                double speed_span = ptr_params->touchdown_v_hi - ptr_params->touchdown_v_lo;
+                double speed_blend = (speed_span > 1e-6)
+                    ? clamp_d((inst_speed_mm_s - ptr_params->touchdown_v_lo) / speed_span,
+                              0.0, 1.0)
+                    : 0.0;
+                double touchdown_radius_mm = ptr_params->touchdown_mm +
+                    speed_blend * (ptr_params->touchdown_fast_mm - ptr_params->touchdown_mm);
+                pointer_try_unlock(ptr, hw_t_ns, pos,
+                                   ptr_params->holdoff_s, touchdown_radius_mm);
             }
         }
     }
 
-    ptr->prev_hw_ns = hw_t_ns;
-    ptr->prev_pos_mm = pos;
+    ptr->track.prev_hw_ns = hw_t_ns;
+    ptr->track.prev_pos_mm = pos;
     ptr->prev_size = contact->size;
 }
 
@@ -1541,17 +1580,23 @@ static bool same_id_set(const int32_t *prev_ids, const tpp_tracked_contact_t *el
     return true;
 }
 
-static void gesture_fsm_step(tpp_gesture_fsm_t *gesture,
-                             const tpp_tracked_contact_t *eligible,
-                             int n_eligible,
-                             tpp_model_output_t *out) {
+static tpp_vec2_t compute_centroid(const tpp_tracked_contact_t *eligible, int n_eligible) {
     tpp_vec2_t centroid = { 0.0, 0.0 };
+    if (n_eligible <= 0) return centroid;
     for (int i = 0; i < n_eligible; i++) {
         centroid.x += eligible[i].contact.x_mm;
         centroid.y += eligible[i].contact.y_mm;
     }
     centroid.x /= (double)n_eligible;
     centroid.y /= (double)n_eligible;
+    return centroid;
+}
+
+static void gesture_fsm_step(tpp_gesture_fsm_t *gesture,
+                             const tpp_tracked_contact_t *eligible,
+                             int n_eligible,
+                             tpp_model_output_t *out) {
+    tpp_vec2_t centroid = compute_centroid(eligible, n_eligible);
 
     out->gesture_fingers = n_eligible;
     if (gesture->prev_fingers == n_eligible &&
@@ -1683,16 +1728,16 @@ void tpp_model_notify_click(tpp_model_t *model, uint64_t t_ns, bool pressed) {
         model->ptr.click_down_ns = t_ns;
         if (model->mode == TPP_MODE_POINTER &&
             (model->ptr.state == TPP_PTR_TOUCHDOWN_LOCKED ||
-             !model->ptr.has_speed ||
-             model->ptr.speed_ema_mm_s < TPP_MODEL_CLICK_LOCK_MAX_SPEED_MM_S)) {
+             !model->ptr.track.has_speed ||
+             model->ptr.track.speed_ema_mm_s < TPP_MODEL_CLICK_LOCK_MAX_SPEED_MM_S)) {
             model->ptr.state = TPP_PTR_CLICK_LOCKED;
-            model->ptr.anchor_mm = model->ptr.prev_pos_mm;
+            model->ptr.track.anchor_mm = model->ptr.track.prev_pos_mm;
         }
     } else {
         model->ptr.click_down_ns = 0;
         if (model->ptr.state == TPP_PTR_CLICK_LOCKED) {
             model->ptr.state = TPP_PTR_TRACKING;
-            model->ptr.anchor_mm = model->ptr.prev_pos_mm;
+            model->ptr.track.anchor_mm = model->ptr.track.prev_pos_mm;
         }
     }
 }
@@ -1714,6 +1759,7 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                            scroll_state_is_active(model->scroll.state),
                            &model->contacts, hw_t_ns, contacts, n_contacts,
                            eligible, &n_eligible);
+    drop_unpaired_edge_scroll(eligible, &n_eligible);
 
     tpp_mode_t next_mode = route_mode(&model->geometry, &model->params.palm,
                                       model->scroll_method, eligible, &n_eligible);

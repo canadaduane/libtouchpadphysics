@@ -107,17 +107,21 @@ typedef struct {
 } tpp_contact_tracker_t;
 
 typedef struct {
-    tpp_ptr_state_t state;
-    bool button_down;
     bool has_speed;
-    int32_t contact_id;
-    uint64_t touchdown_hw_ns;
     uint64_t prev_hw_ns;
-    uint64_t click_down_ns;
     tpp_vec2_t prev_pos_mm;
-    double prev_size;
     tpp_vec2_t anchor_mm;
     double speed_ema_mm_s;
+} tpp_pointer_track_t;
+
+typedef struct {
+    tpp_ptr_state_t state;
+    bool button_down;
+    int32_t contact_id;
+    uint64_t touchdown_hw_ns;
+    uint64_t click_down_ns;
+    double prev_size;
+    tpp_pointer_track_t track;
 } tpp_pointer_fsm_t;
 
 typedef struct {
