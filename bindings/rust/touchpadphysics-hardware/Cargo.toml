@@ -1,0 +1,13 @@
+[package]
+name = "touchpadphysics-hardware"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Optional hardware sensor assist companion crate for libtouchpadphysics"
+
+[dependencies]
+touchpadphysics = { path = "../touchpadphysics" }
+touchpadphysics-sys = { path = "../touchpadphysics-sys" }
+
+[build-dependencies]
+cc = "1"
