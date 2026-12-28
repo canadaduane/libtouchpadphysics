@@ -6,6 +6,18 @@
 #define TPP_RESAMPLER_MAX_LEAD_NS       25000000ULL
 #define TPP_RESAMPLER_MAX_INTERP_GAP_NS 25000000ULL
 #define TPP_RESAMPLER_LEAD_EMA_ALPHA    0.05
+#define TPP_RESAMPLER_PI                3.14159265358979323846
+#define TPP_RESAMPLER_HALF_PI           1.57079632679489661923
+
+static double interp_orientation_mod_pi(double a, double b, double alpha) {
+    double delta = b - a;
+    while (delta > TPP_RESAMPLER_HALF_PI) delta -= TPP_RESAMPLER_PI;
+    while (delta <= -TPP_RESAMPLER_HALF_PI) delta += TPP_RESAMPLER_PI;
+    double res = a + alpha * delta;
+    while (res > TPP_RESAMPLER_HALF_PI) res -= TPP_RESAMPLER_PI;
+    while (res <= -TPP_RESAMPLER_HALF_PI) res += TPP_RESAMPLER_PI;
+    return res;
+}
 
 static bool frames_same_topology(const tpp_resampler_slot_t *frame_before,
                                  const tpp_resampler_slot_t *frame_after) {
@@ -212,12 +224,30 @@ int tpp_resampler_sample(tpp_resampler_t *resampler,
                 dst->contacts[i] = frame_after->contacts[i];
                 for (int j = 0; j < frame_before->n_contacts; j++) {
                     if (frame_before->contacts[j].id == frame_after->contacts[i].id) {
-                        dst->contacts[i].x_mm = frame_before->contacts[j].x_mm +
-                            alpha * (frame_after->contacts[i].x_mm - frame_before->contacts[j].x_mm);
-                        dst->contacts[i].y_mm = frame_before->contacts[j].y_mm +
-                            alpha * (frame_after->contacts[i].y_mm - frame_before->contacts[j].y_mm);
-                        dst->contacts[i].size = frame_before->contacts[j].size +
-                            alpha * (frame_after->contacts[i].size - frame_before->contacts[j].size);
+                        const tpp_contact_t *cb = &frame_before->contacts[j];
+                        const tpp_contact_t *ca = &frame_after->contacts[i];
+                        uint32_t both_flags = cb->flags & ca->flags;
+                        dst->contacts[i].x_mm = cb->x_mm + alpha * (ca->x_mm - cb->x_mm);
+                        dst->contacts[i].y_mm = cb->y_mm + alpha * (ca->y_mm - cb->y_mm);
+                        if ((both_flags & TPP_CONTACT_HAS_SIZE) != 0U) {
+                            dst->contacts[i].size = cb->size + alpha * (ca->size - cb->size);
+                        }
+                        if ((both_flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
+                            dst->contacts[i].major_mm =
+                                cb->major_mm + alpha * (ca->major_mm - cb->major_mm);
+                            dst->contacts[i].minor_mm =
+                                cb->minor_mm + alpha * (ca->minor_mm - cb->minor_mm);
+                        }
+                        if ((both_flags & TPP_CONTACT_HAS_ORIENTATION) != 0U) {
+                            dst->contacts[i].orientation_rad =
+                                interp_orientation_mod_pi(cb->orientation_rad,
+                                                          ca->orientation_rad, alpha);
+                        }
+                        if ((both_flags & TPP_CONTACT_HAS_PRESSURE) != 0U) {
+                            dst->contacts[i].pressure =
+                                cb->pressure + alpha * (ca->pressure - cb->pressure);
+                        }
+                        dst->contacts[i].flags |= (cb->flags & TPP_CONTACT_FW_PALM);
                         break;
                     }
                 }

@@ -255,6 +255,8 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
 
     params->palm.edge_x_mm = 12.0;
     params->palm.max_size = 1.85;
+    params->palm.max_major_mm = 22.0;
+    params->palm.min_pressure = 0.26;
     params->palm.pair_exempt_mm = 45.0;
     params->palm.scroll_max_span_mm = 65.0;
 
@@ -346,6 +348,8 @@ bool tpp_params_validate(const tpp_params_t *params) {
     const tpp_palm_params_t *palm = &params->palm;
     if (!is_nonneg(palm->edge_x_mm) ||
         !is_nonneg(palm->max_size) ||
+        !is_nonneg(palm->max_major_mm) ||
+        !is_nonneg(palm->min_pressure) ||
         !is_nonneg(palm->pair_exempt_mm) ||
         !is_nonneg(palm->scroll_max_span_mm)) {
         return false;
@@ -574,15 +578,41 @@ static bool contact_coords_valid(const tpp_contact_t *contact) {
     return isfinite(contact->x_mm) && isfinite(contact->y_mm);
 }
 
-static double sanitize_size(double size) {
-    return (isfinite(size) && size > 0.0) ? size : 0.0;
+static double sanitize_contact_size(const tpp_contact_t *contact) {
+    if ((contact->flags & TPP_CONTACT_HAS_SIZE) == 0U) return 0.0;
+    return (isfinite(contact->size) && contact->size > 0.0) ? contact->size : 0.0;
+}
+
+bool tpp_model_is_palm_by_metrics(const tpp_palm_params_t *palm,
+                                  uint32_t flags,
+                                  double size,
+                                  double major_mm,
+                                  double pressure) {
+    if (!palm) return false;
+    if ((flags & TPP_CONTACT_FW_PALM) != 0U) return true;
+    if ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
+        if (palm->max_major_mm > 0.0 && isfinite(major_mm) && major_mm >= palm->max_major_mm) {
+            return true;
+        }
+    } else if ((flags & TPP_CONTACT_HAS_SIZE) != 0U) {
+        if (palm->max_size > 0.0 && isfinite(size) && size > palm->max_size) {
+            return true;
+        }
+    }
+    if ((flags & TPP_CONTACT_HAS_PRESSURE) != 0U) {
+        if (palm->min_pressure > 0.0 && isfinite(pressure) && pressure < palm->min_pressure) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool is_contact_palm_locked(const tpp_contact_tracker_t *tracker,
                                    const tpp_palm_params_t *palm,
                                    const tpp_contact_t *contact) {
     if (prev_role_for(tracker, contact->id) == TPP_ROLE_PALM_LOCKED) return true;
-    return (palm->max_size > 0.0 && sanitize_size(contact->size) > palm->max_size);
+    return tpp_model_is_palm_by_metrics(palm, contact->flags, contact->size,
+                                        contact->major_mm, contact->pressure);
 }
 
 static bool is_in_side_palm_margin(const tpp_pad_geometry_t *geom,
@@ -724,7 +754,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         }
         tpp_touch_gather_t *ctx = &touch_ctx[n_touch++];
         ctx->contact = contacts[i];
-        ctx->contact.size = sanitize_size(ctx->contact.size);
+        ctx->contact.size = sanitize_contact_size(&contacts[i]);
         ctx->prev_i = find_slot(tracker, ctx->contact.id);
         ctx->prev_role = (ctx->prev_i >= 0) ? tracker->slots[ctx->prev_i].role : TPP_ROLE_ABSENT;
         ctx->first_touch =
@@ -734,7 +764,10 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         ctx->touch_y_mm =
             ctx->first_touch ? ctx->contact.y_mm : tracker->slots[ctx->prev_i].touch_y_mm;
         ctx->palm_locked = (ctx->prev_role == TPP_ROLE_PALM_LOCKED) ||
-                           (palm->max_size > 0.0 && ctx->contact.size > palm->max_size);
+                           tpp_model_is_palm_by_metrics(palm, ctx->contact.flags,
+                                                        ctx->contact.size,
+                                                        ctx->contact.major_mm,
+                                                        ctx->contact.pressure);
         ctx->in_side_margin = is_in_side_palm_margin(geom, palm, &ctx->contact);
         ctx->in_bottom_strip = (strip_h > 0.0 && ctx->contact.y_mm <= strip_h);
         ctx->in_right_scroll = edge_scroll_enabled &&
@@ -1331,7 +1364,7 @@ static bool find_break_touch_point(tpp_scroll_state_t state,
             int32_t st = contacts[i].state;
             if ((st == TPP_CONTACT_TOUCHING || st == TPP_CONTACT_BREAK_TOUCH) &&
                 contact_coords_valid(&contacts[i]) &&
-                sanitize_size(contacts[i].size) >= break_min_size) {
+                sanitize_contact_size(&contacts[i]) >= break_min_size) {
                 if (contacts[i].id == active->contact_ids[0]) break_c0 = &contacts[i];
                 else if (contacts[i].id == active->contact_ids[1]) break_c1 = &contacts[i];
             }
@@ -1351,7 +1384,7 @@ static bool find_break_touch_point(tpp_scroll_state_t state,
             if (contacts[i].id == active->contact_ids[0] &&
                 contacts[i].state == TPP_CONTACT_BREAK_TOUCH &&
                 contact_coords_valid(&contacts[i]) &&
-                sanitize_size(contacts[i].size) >= break_min_size) {
+                sanitize_contact_size(&contacts[i]) >= break_min_size) {
                 point_out->x = 0.0;
                 point_out->y = contacts[i].y_mm;
                 return true;

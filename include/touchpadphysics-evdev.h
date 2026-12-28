@@ -25,6 +25,8 @@ extern "C" {
 
 #define TPP_ABS_MT_SLOT             0x2fU
 #define TPP_ABS_MT_TOUCH_MAJOR      0x30U
+#define TPP_ABS_MT_TOUCH_MINOR      0x31U
+#define TPP_ABS_MT_ORIENTATION      0x34U
 #define TPP_ABS_MT_POSITION_X       0x35U
 #define TPP_ABS_MT_POSITION_Y       0x36U
 #define TPP_ABS_MT_TOOL_TYPE        0x37U
@@ -48,11 +50,30 @@ typedef struct {
     int32_t major_min;
     int32_t major_max;
     int32_t major_res;
+    int32_t minor_min;
+    int32_t minor_max;
+    int32_t minor_res;
+    int32_t orientation_min;
+    int32_t orientation_max;
     bool is_buttonpad;
     bool has_touch_major;
+    bool has_touch_minor;
+    bool has_orientation;
     bool has_distance;
     bool has_tool_type;
+    uint8_t reserved[2];         /* always 0 */
 } tpp_evdev_caps_t;
+
+typedef struct {
+    int32_t tracking_id;         /* < 0 marks the slot inactive */
+    int32_t raw_x;
+    int32_t raw_y;
+    int32_t touch_major;
+    int32_t touch_minor;
+    int32_t orientation;
+    int32_t distance;
+    int32_t tool_type;
+} tpp_evdev_slot_sync_t;
 
 typedef struct {
     uint64_t t_ns;
@@ -74,11 +95,12 @@ typedef struct {
 } tpp_evdev_frame_t;
 
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(tpp_evdev_caps_t) == 44, "tpp_evdev_caps_t size mismatch");
+_Static_assert(sizeof(tpp_evdev_caps_t) == 68, "tpp_evdev_caps_t size mismatch");
+_Static_assert(sizeof(tpp_evdev_slot_sync_t) == 32, "tpp_evdev_slot_sync_t size mismatch");
 _Static_assert(sizeof(tpp_evdev_button_t) == 16, "tpp_evdev_button_t size mismatch");
 _Static_assert(offsetof(tpp_evdev_frame_t, contacts) == 24, "tpp_evdev_frame_t.contacts offset mismatch");
-_Static_assert(offsetof(tpp_evdev_frame_t, buttons) == 344, "tpp_evdev_frame_t.buttons offset mismatch");
-_Static_assert(sizeof(tpp_evdev_frame_t) == 472, "tpp_evdev_frame_t size mismatch");
+_Static_assert(offsetof(tpp_evdev_frame_t, buttons) == 744, "tpp_evdev_frame_t.buttons offset mismatch");
+_Static_assert(sizeof(tpp_evdev_frame_t) == 872, "tpp_evdev_frame_t size mismatch");
 #endif
 
 /* Derive tpp_device_info_t physical dimensions, logical spans, and buttonpad flag from evdev capabilities. */
@@ -98,16 +120,11 @@ TPP_API void tpp_evdev_decoder_destroy(tpp_evdev_decoder_t *dec);
 TPP_API void tpp_evdev_decoder_reset(tpp_evdev_decoder_t *dec);
 
 /* Synchronize one MT slot's state after device open or SYN_DROPPED recovery.
- * Pass tracking_id < 0 to mark the slot inactive.
+ * Pass state->tracking_id < 0 to mark the slot inactive.
  */
 TPP_API void tpp_evdev_decoder_sync_slot(tpp_evdev_decoder_t *dec,
                                          int32_t slot,
-                                         int32_t tracking_id,
-                                         int32_t raw_x,
-                                         int32_t raw_y,
-                                         int32_t major,
-                                         int32_t distance,
-                                         int32_t tool_type);
+                                         const tpp_evdev_slot_sync_t *state);
 
 /* Update the currently selected MT slot (for example after reading EVIOCGABS(ABS_MT_SLOT)).
  * Out-of-range slot indices place the decoder in an untracked-slot state that ignores

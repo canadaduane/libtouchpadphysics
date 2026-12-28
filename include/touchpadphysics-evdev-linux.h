@@ -30,6 +30,8 @@ typedef struct {
     struct input_absinfo st_x;
     struct input_absinfo st_y;
     struct input_absinfo mt_major;
+    struct input_absinfo mt_minor;
+    struct input_absinfo mt_orientation;
 } tpp_evdev_linux_probe_t;
 
 static inline bool tpp_evdev_linux_test_bit(const uint8_t *bits, size_t nbytes, unsigned int bit) {
@@ -111,6 +113,10 @@ static inline int tpp_evdev_caps_from_linux_probe(const tpp_evdev_linux_probe_t 
 
     caps.has_touch_major = tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits),
                                                     ABS_MT_TOUCH_MAJOR);
+    caps.has_touch_minor = tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits),
+                                                    ABS_MT_TOUCH_MINOR);
+    caps.has_orientation = tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits),
+                                                    ABS_MT_ORIENTATION);
     caps.has_distance = tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits),
                                                  ABS_MT_DISTANCE);
     caps.has_tool_type = tpp_evdev_linux_test_bit(probe->abs_bits, sizeof(probe->abs_bits),
@@ -120,6 +126,15 @@ static inline int tpp_evdev_caps_from_linux_probe(const tpp_evdev_linux_probe_t 
         caps.major_min = probe->mt_major.minimum;
         caps.major_max = probe->mt_major.maximum;
         caps.major_res = probe->mt_major.resolution;
+    }
+    if (caps.has_touch_minor) {
+        caps.minor_min = probe->mt_minor.minimum;
+        caps.minor_max = probe->mt_minor.maximum;
+        caps.minor_res = probe->mt_minor.resolution;
+    }
+    if (caps.has_orientation) {
+        caps.orientation_min = probe->mt_orientation.minimum;
+        caps.orientation_max = probe->mt_orientation.maximum;
     }
 
     *caps_out = caps;
@@ -197,6 +212,20 @@ static inline int tpp_evdev_caps_from_fd(int fd,
             probe.mt_major = tmp;
         }
     }
+    if (tpp_evdev_linux_test_bit(probe.abs_bits, sizeof(probe.abs_bits), ABS_MT_TOUCH_MINOR)) {
+        struct input_absinfo tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        if (ioctl(fd, EVIOCGABS(ABS_MT_TOUCH_MINOR), &tmp) == 0) {
+            probe.mt_minor = tmp;
+        }
+    }
+    if (tpp_evdev_linux_test_bit(probe.abs_bits, sizeof(probe.abs_bits), ABS_MT_ORIENTATION)) {
+        struct input_absinfo tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        if (ioctl(fd, EVIOCGABS(ABS_MT_ORIENTATION), &tmp) == 0) {
+            probe.mt_orientation = tmp;
+        }
+    }
 
     return tpp_evdev_caps_from_linux_probe(&probe, caps_out, dev_out);
 }
@@ -216,12 +245,14 @@ static inline int tpp_evdev_sync_from_fd(int fd,
     struct {
         uint32_t code;
         int32_t values[TPP_EVDEV_MAX_SLOTS];
-    } tid, rx, ry, maj, dist, tool;
+    } tid, rx, ry, maj, min_ax, orient, dist, tool;
 
     memset(&tid, 0, sizeof(tid));
     memset(&rx, 0, sizeof(rx));
     memset(&ry, 0, sizeof(ry));
     memset(&maj, 0, sizeof(maj));
+    memset(&min_ax, 0, sizeof(min_ax));
+    memset(&orient, 0, sizeof(orient));
     memset(&dist, 0, sizeof(dist));
     memset(&tool, 0, sizeof(tool));
 
@@ -236,6 +267,14 @@ static inline int tpp_evdev_sync_from_fd(int fd,
     if (caps->has_touch_major) {
         maj.code = ABS_MT_TOUCH_MAJOR;
         if (ioctl(fd, EVIOCGMTSLOTS(req_len), &maj) < 0) return -errno;
+    }
+    if (caps->has_touch_minor) {
+        min_ax.code = ABS_MT_TOUCH_MINOR;
+        if (ioctl(fd, EVIOCGMTSLOTS(req_len), &min_ax) < 0) return -errno;
+    }
+    if (caps->has_orientation) {
+        orient.code = ABS_MT_ORIENTATION;
+        if (ioctl(fd, EVIOCGMTSLOTS(req_len), &orient) < 0) return -errno;
     }
     if (caps->has_distance) {
         dist.code = ABS_MT_DISTANCE;
@@ -252,9 +291,17 @@ static inline int tpp_evdev_sync_from_fd(int fd,
 
     tpp_evdev_decoder_set_current_slot(dec, aslot.value);
     for (int32_t s = 0; s < n; s++) {
-        tpp_evdev_decoder_sync_slot(dec, s, tid.values[s], rx.values[s], ry.values[s],
-                                    maj.values[s], dist.values[s],
-                                    caps->has_tool_type ? tool.values[s] : TPP_MT_TOOL_FINGER);
+        tpp_evdev_slot_sync_t sync_state = {
+            .tracking_id = tid.values[s],
+            .raw_x = rx.values[s],
+            .raw_y = ry.values[s],
+            .touch_major = maj.values[s],
+            .touch_minor = min_ax.values[s],
+            .orientation = orient.values[s],
+            .distance = dist.values[s],
+            .tool_type = caps->has_tool_type ? tool.values[s] : TPP_MT_TOOL_FINGER,
+        };
+        tpp_evdev_decoder_sync_slot(dec, s, &sync_state);
     }
     return 0;
 }

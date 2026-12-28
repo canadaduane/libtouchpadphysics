@@ -22,6 +22,8 @@ pub const TPP_SYN_DROPPED: u16 = 0x03;
 
 pub const TPP_ABS_MT_SLOT: u16 = 0x2f;
 pub const TPP_ABS_MT_TOUCH_MAJOR: u16 = 0x30;
+pub const TPP_ABS_MT_TOUCH_MINOR: u16 = 0x31;
+pub const TPP_ABS_MT_ORIENTATION: u16 = 0x34;
 pub const TPP_ABS_MT_POSITION_X: u16 = 0x35;
 pub const TPP_ABS_MT_POSITION_Y: u16 = 0x36;
 pub const TPP_ABS_MT_TOOL_TYPE: u16 = 0x37;
@@ -38,6 +40,12 @@ pub const TPP_CONTACT_HOVER: i32 = 2;
 pub const TPP_CONTACT_MAKE_TOUCH: i32 = 3;
 pub const TPP_CONTACT_TOUCHING: i32 = 4;
 pub const TPP_CONTACT_BREAK_TOUCH: i32 = 5;
+
+pub const TPP_CONTACT_HAS_SIZE: u32 = 1 << 0;
+pub const TPP_CONTACT_HAS_ELLIPSE: u32 = 1 << 1;
+pub const TPP_CONTACT_HAS_ORIENTATION: u32 = 1 << 2;
+pub const TPP_CONTACT_HAS_PRESSURE: u32 = 1 << 3;
+pub const TPP_CONTACT_FW_PALM: u32 = 1 << 4;
 
 pub const TPP_PHASE_NONE: u32 = 0;
 pub const TPP_PHASE_BEGAN: u32 = 1;
@@ -137,9 +145,15 @@ pub struct tpp_config_t {
 pub struct tpp_contact_t {
     pub id: i32,
     pub state: i32,
+    pub flags: u32,
+    pub reserved: u32,
     pub x_mm: f64,
     pub y_mm: f64,
     pub size: f64,
+    pub major_mm: f64,
+    pub minor_mm: f64,
+    pub orientation_rad: f64,
+    pub pressure: f64,
 }
 
 #[repr(C)]
@@ -237,10 +251,31 @@ pub struct tpp_evdev_caps_t {
     pub major_min: i32,
     pub major_max: i32,
     pub major_res: i32,
+    pub minor_min: i32,
+    pub minor_max: i32,
+    pub minor_res: i32,
+    pub orientation_min: i32,
+    pub orientation_max: i32,
     pub is_buttonpad: bool,
     pub has_touch_major: bool,
+    pub has_touch_minor: bool,
+    pub has_orientation: bool,
     pub has_distance: bool,
     pub has_tool_type: bool,
+    pub reserved: [u8; 2],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_evdev_slot_sync_t {
+    pub tracking_id: i32,
+    pub raw_x: i32,
+    pub raw_y: i32,
+    pub touch_major: i32,
+    pub touch_minor: i32,
+    pub orientation: i32,
+    pub distance: i32,
+    pub tool_type: i32,
 }
 
 #[repr(C)]
@@ -331,12 +366,7 @@ extern "C" {
     pub fn tpp_evdev_decoder_sync_slot(
         dec: *mut tpp_evdev_decoder_t,
         slot: i32,
-        tracking_id: i32,
-        raw_x: i32,
-        raw_y: i32,
-        major: i32,
-        distance: i32,
-        tool_type: i32,
+        state: *const tpp_evdev_slot_sync_t,
     );
     pub fn tpp_evdev_decoder_feed(
         dec: *mut tpp_evdev_decoder_t,
@@ -403,12 +433,18 @@ mod tests {
         assert_eq!(offset_of!(tpp_config_t, middle_button_emulation), 78);
         assert_eq!(offset_of!(tpp_config_t, reserved), 79);
 
-        assert_eq!(size_of::<tpp_contact_t>(), 32);
+        assert_eq!(size_of::<tpp_contact_t>(), 72);
         assert_eq!(offset_of!(tpp_contact_t, id), 0);
         assert_eq!(offset_of!(tpp_contact_t, state), 4);
-        assert_eq!(offset_of!(tpp_contact_t, x_mm), 8);
-        assert_eq!(offset_of!(tpp_contact_t, y_mm), 16);
-        assert_eq!(offset_of!(tpp_contact_t, size), 24);
+        assert_eq!(offset_of!(tpp_contact_t, flags), 8);
+        assert_eq!(offset_of!(tpp_contact_t, reserved), 12);
+        assert_eq!(offset_of!(tpp_contact_t, x_mm), 16);
+        assert_eq!(offset_of!(tpp_contact_t, y_mm), 24);
+        assert_eq!(offset_of!(tpp_contact_t, size), 32);
+        assert_eq!(offset_of!(tpp_contact_t, major_mm), 40);
+        assert_eq!(offset_of!(tpp_contact_t, minor_mm), 48);
+        assert_eq!(offset_of!(tpp_contact_t, orientation_rad), 56);
+        assert_eq!(offset_of!(tpp_contact_t, pressure), 64);
 
         assert_eq!(size_of::<tpp_event_pointer_motion_t>(), 16);
         assert_eq!(offset_of!(tpp_event_pointer_motion_t, dx), 0);
@@ -450,7 +486,7 @@ mod tests {
         assert_eq!(offset_of!(tpp_event_batch_t, reserved), 6);
         assert_eq!(offset_of!(tpp_event_batch_t, events), 8);
 
-        assert_eq!(size_of::<tpp_evdev_caps_t>(), 44);
+        assert_eq!(size_of::<tpp_evdev_caps_t>(), 68);
         assert_eq!(offset_of!(tpp_evdev_caps_t, x_min), 0);
         assert_eq!(offset_of!(tpp_evdev_caps_t, x_max), 4);
         assert_eq!(offset_of!(tpp_evdev_caps_t, x_res), 8);
@@ -461,24 +497,34 @@ mod tests {
         assert_eq!(offset_of!(tpp_evdev_caps_t, major_min), 28);
         assert_eq!(offset_of!(tpp_evdev_caps_t, major_max), 32);
         assert_eq!(offset_of!(tpp_evdev_caps_t, major_res), 36);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, is_buttonpad), 40);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, has_touch_major), 41);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, has_distance), 42);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, has_tool_type), 43);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, minor_min), 40);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, minor_max), 44);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, minor_res), 48);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, orientation_min), 52);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, orientation_max), 56);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, is_buttonpad), 60);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, has_touch_major), 61);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, has_touch_minor), 62);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, has_orientation), 63);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, has_distance), 64);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, has_tool_type), 65);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, reserved), 66);
+
+        assert_eq!(size_of::<tpp_evdev_slot_sync_t>(), 32);
 
         assert_eq!(size_of::<tpp_evdev_button_t>(), 16);
         assert_eq!(offset_of!(tpp_evdev_button_t, t_ns), 0);
         assert_eq!(offset_of!(tpp_evdev_button_t, code), 8);
         assert_eq!(offset_of!(tpp_evdev_button_t, pressed), 12);
 
-        assert_eq!(size_of::<tpp_evdev_frame_t>(), 472);
+        assert_eq!(size_of::<tpp_evdev_frame_t>(), 872);
         assert_eq!(offset_of!(tpp_evdev_frame_t, ev_time_ns), 0);
         assert_eq!(offset_of!(tpp_evdev_frame_t, n_contacts), 8);
         assert_eq!(offset_of!(tpp_evdev_frame_t, n_buttons), 12);
         assert_eq!(offset_of!(tpp_evdev_frame_t, syn_dropped), 16);
         assert_eq!(offset_of!(tpp_evdev_frame_t, reserved), 17);
         assert_eq!(offset_of!(tpp_evdev_frame_t, contacts), 24);
-        assert_eq!(offset_of!(tpp_evdev_frame_t, buttons), 344);
+        assert_eq!(offset_of!(tpp_evdev_frame_t, buttons), 744);
     }
 
     #[test]

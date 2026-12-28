@@ -115,12 +115,26 @@ typedef enum {
     TPP_CONTACT_BREAK_TOUCH = 5
 } tpp_contact_state_t;
 
+typedef enum {
+    TPP_CONTACT_HAS_SIZE        = 1U << 0, /* size holds normalized finger area (1.0 = typical fingertip) */
+    TPP_CONTACT_HAS_ELLIPSE     = 1U << 1, /* major_mm and minor_mm hold physical ellipse axes in mm */
+    TPP_CONTACT_HAS_ORIENTATION = 1U << 2, /* orientation_rad holds major-axis angle in rad from +x */
+    TPP_CONTACT_HAS_PRESSURE    = 1U << 3, /* pressure holds calibrated contact intensity (1.0 = fingertip) */
+    TPP_CONTACT_FW_PALM         = 1U << 4  /* firmware explicitly classified this contact as a palm */
+} tpp_contact_flags_t;
+
 typedef struct {
     int32_t id;                  /* unique per finger touch until lift-off */
     int32_t state;               /* tpp_contact_state_t value; emit MAKE_TOUCH on first touch frame, then TOUCHING */
+    uint32_t flags;              /* bitmask of tpp_contact_flags_t */
+    uint32_t reserved;           /* always 0 */
     double x_mm;                 /* distance from left edge (mm) */
     double y_mm;                 /* distance from bottom edge (mm) */
-    double size;                 /* normalized contact area; pass 0.0 when unavailable */
+    double size;                 /* normalized contact area (valid when TPP_CONTACT_HAS_SIZE is set) */
+    double major_mm;             /* contact ellipse major axis in mm (valid when TPP_CONTACT_HAS_ELLIPSE is set) */
+    double minor_mm;             /* contact ellipse minor axis in mm (valid when TPP_CONTACT_HAS_ELLIPSE is set) */
+    double orientation_rad;      /* ellipse major-axis angle in rad in (-pi/2, pi/2] from +x (valid when HAS_ORIENTATION) */
+    double pressure;             /* calibrated contact intensity >= 0.0 (valid when TPP_CONTACT_HAS_PRESSURE is set) */
 } tpp_contact_t;
 
 typedef enum {
@@ -233,10 +247,16 @@ _Static_assert(sizeof(tpp_device_info_t) == 40, "tpp_device_info_t size mismatch
 _Static_assert(sizeof(tpp_config_t) == 80, "tpp_config_t size mismatch");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, x_mm) == 8, "tpp_contact_t.x_mm offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, y_mm) == 16, "tpp_contact_t.y_mm offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, size) == 24, "tpp_contact_t.size offset mismatch");
-_Static_assert(sizeof(tpp_contact_t) == 32, "tpp_contact_t size mismatch");
+_Static_assert(offsetof(tpp_contact_t, flags) == 8, "tpp_contact_t.flags offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, reserved) == 12, "tpp_contact_t.reserved offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, x_mm) == 16, "tpp_contact_t.x_mm offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, y_mm) == 24, "tpp_contact_t.y_mm offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, size) == 32, "tpp_contact_t.size offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, major_mm) == 40, "tpp_contact_t.major_mm offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, minor_mm) == 48, "tpp_contact_t.minor_mm offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, orientation_rad) == 56, "tpp_contact_t.orientation_rad offset mismatch");
+_Static_assert(offsetof(tpp_contact_t, pressure) == 64, "tpp_contact_t.pressure offset mismatch");
+_Static_assert(sizeof(tpp_contact_t) == 72, "tpp_contact_t size mismatch");
 _Static_assert(offsetof(tpp_event_t, data) == 8, "tpp_event_t.data offset mismatch");
 _Static_assert(sizeof(tpp_event_t) == 32, "tpp_event_t size mismatch");
 _Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events offset mismatch");

@@ -26,6 +26,8 @@ typedef struct {
 typedef struct {
     double edge_x_mm;
     double max_size;
+    double max_major_mm;
+    double min_pressure;
     double pair_exempt_mm;
     double scroll_max_span_mm;
 } tpp_palm_params_t;

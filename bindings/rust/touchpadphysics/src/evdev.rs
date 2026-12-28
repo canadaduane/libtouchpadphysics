@@ -14,6 +14,8 @@ pub const SYN_REPORT: u16 = sys::TPP_SYN_REPORT;
 pub const SYN_DROPPED: u16 = sys::TPP_SYN_DROPPED;
 pub const ABS_MT_SLOT: u16 = sys::TPP_ABS_MT_SLOT;
 pub const ABS_MT_TOUCH_MAJOR: u16 = sys::TPP_ABS_MT_TOUCH_MAJOR;
+pub const ABS_MT_TOUCH_MINOR: u16 = sys::TPP_ABS_MT_TOUCH_MINOR;
+pub const ABS_MT_ORIENTATION: u16 = sys::TPP_ABS_MT_ORIENTATION;
 pub const ABS_MT_POSITION_X: u16 = sys::TPP_ABS_MT_POSITION_X;
 pub const ABS_MT_POSITION_Y: u16 = sys::TPP_ABS_MT_POSITION_Y;
 pub const ABS_MT_TOOL_TYPE: u16 = sys::TPP_ABS_MT_TOOL_TYPE;
@@ -36,10 +38,45 @@ pub struct EvdevCaps {
     pub major_min: i32,
     pub major_max: i32,
     pub major_res: i32,
+    pub minor_min: i32,
+    pub minor_max: i32,
+    pub minor_res: i32,
+    pub orientation_min: i32,
+    pub orientation_max: i32,
     pub is_buttonpad: bool,
     pub has_touch_major: bool,
+    pub has_touch_minor: bool,
+    pub has_orientation: bool,
     pub has_distance: bool,
     pub has_tool_type: bool,
+}
+
+/// Snapshot of one MT slot's cached kernel attributes for [`EvdevDecoder::sync_slot`].
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct EvdevSlotSync {
+    pub tracking_id: i32,
+    pub raw_x: i32,
+    pub raw_y: i32,
+    pub touch_major: i32,
+    pub touch_minor: i32,
+    pub orientation: i32,
+    pub distance: i32,
+    pub tool_type: i32,
+}
+
+impl From<EvdevSlotSync> for sys::tpp_evdev_slot_sync_t {
+    fn from(s: EvdevSlotSync) -> Self {
+        Self {
+            tracking_id: s.tracking_id,
+            raw_x: s.raw_x,
+            raw_y: s.raw_y,
+            touch_major: s.touch_major,
+            touch_minor: s.touch_minor,
+            orientation: s.orientation,
+            distance: s.distance,
+            tool_type: s.tool_type,
+        }
+    }
 }
 
 impl EvdevCaps {
@@ -67,10 +104,18 @@ impl From<EvdevCaps> for sys::tpp_evdev_caps_t {
             major_min: c.major_min,
             major_max: c.major_max,
             major_res: c.major_res,
+            minor_min: c.minor_min,
+            minor_max: c.minor_max,
+            minor_res: c.minor_res,
+            orientation_min: c.orientation_min,
+            orientation_max: c.orientation_max,
             is_buttonpad: c.is_buttonpad,
             has_touch_major: c.has_touch_major,
+            has_touch_minor: c.has_touch_minor,
+            has_orientation: c.has_orientation,
             has_distance: c.has_distance,
             has_tool_type: c.has_tool_type,
+            reserved: [0; 2],
         }
     }
 }
@@ -88,8 +133,15 @@ impl From<sys::tpp_evdev_caps_t> for EvdevCaps {
             major_min: c.major_min,
             major_max: c.major_max,
             major_res: c.major_res,
+            minor_min: c.minor_min,
+            minor_max: c.minor_max,
+            minor_res: c.minor_res,
+            orientation_min: c.orientation_min,
+            orientation_max: c.orientation_max,
             is_buttonpad: c.is_buttonpad,
             has_touch_major: c.has_touch_major,
+            has_touch_minor: c.has_touch_minor,
+            has_orientation: c.has_orientation,
             has_distance: c.has_distance,
             has_tool_type: c.has_tool_type,
         }
@@ -184,29 +236,11 @@ impl EvdevDecoder {
 
     /// Synchronizes one MT slot after device open or `SYN_DROPPED` recovery.
     ///
-    /// Pass `tracking_id < 0` to mark the slot inactive.
-    #[allow(clippy::too_many_arguments)]
-    pub fn sync_slot(
-        &mut self,
-        slot: i32,
-        tracking_id: i32,
-        raw_x: i32,
-        raw_y: i32,
-        major: i32,
-        distance: i32,
-        tool_type: i32,
-    ) {
+    /// Pass `state.tracking_id < 0` to mark the slot inactive.
+    pub fn sync_slot(&mut self, slot: i32, state: EvdevSlotSync) {
+        let raw: sys::tpp_evdev_slot_sync_t = state.into();
         unsafe {
-            sys::tpp_evdev_decoder_sync_slot(
-                self.ptr.as_ptr(),
-                slot,
-                tracking_id,
-                raw_x,
-                raw_y,
-                major,
-                distance,
-                tool_type,
-            );
+            sys::tpp_evdev_decoder_sync_slot(self.ptr.as_ptr(), slot, &raw);
         }
     }
 

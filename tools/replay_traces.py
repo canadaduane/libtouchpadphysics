@@ -25,13 +25,22 @@ class ContactState(enum.IntEnum):
     BREAK_TOUCH = 5
 
 
+TPP_CONTACT_HAS_SIZE = 1 << 0
+
+
 class Contact(ctypes.Structure):
     _fields_ = [
         ("id", ctypes.c_int32),
         ("state", ctypes.c_int32),
+        ("flags", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
         ("x_mm", ctypes.c_double),
         ("y_mm", ctypes.c_double),
         ("size", ctypes.c_double),
+        ("major_mm", ctypes.c_double),
+        ("minor_mm", ctypes.c_double),
+        ("orientation_rad", ctypes.c_double),
+        ("pressure", ctypes.c_double),
     ]
 
 
@@ -57,7 +66,7 @@ def load_model_lib(lib_path: str) -> ctypes.CDLL:
     lib.tpp_model_sizeof.restype = ctypes.c_size_t
     lib.tpp_model_output_sizeof.restype = ctypes.c_size_t
 
-    assert ctypes.sizeof(Contact) == 32, f"Contact size mismatch: {ctypes.sizeof(Contact)}"
+    assert ctypes.sizeof(Contact) == 72, f"Contact size mismatch: {ctypes.sizeof(Contact)}"
     c_out_size = lib.tpp_model_output_sizeof()
     py_out_size = ctypes.sizeof(ModelOutput)
     assert py_out_size == c_out_size, (
@@ -78,9 +87,12 @@ def make_contact_array(contacts: list):
     for i, c in enumerate(contacts):
         arr[i].id = c["id"]
         arr[i].state = c["state"]
+        size = c.get("size", 0.0)
+        arr[i].flags = TPP_CONTACT_HAS_SIZE if size > 0.0 else 0
+        arr[i].reserved = 0
         arr[i].x_mm = c["x_mm"]
         arr[i].y_mm = c["y_mm"]
-        arr[i].size = c.get("size", 0.0)
+        arr[i].size = size
     return arr, len(contacts)
 
 

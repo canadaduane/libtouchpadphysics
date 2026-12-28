@@ -38,12 +38,18 @@ _Static_assert(offsetof(tpp_config_t, left_handed) == 77, "tpp_config_t.left_han
 _Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 78, "tpp_config_t.middle_button_emulation");
 _Static_assert(offsetof(tpp_config_t, reserved) == 79, "tpp_config_t.reserved");
 
-_Static_assert(sizeof(tpp_contact_t) == 32, "tpp_contact_t size");
+_Static_assert(sizeof(tpp_contact_t) == 72, "tpp_contact_t size");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id");
 _Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state");
-_Static_assert(offsetof(tpp_contact_t, x_mm) == 8, "tpp_contact_t.x_mm");
-_Static_assert(offsetof(tpp_contact_t, y_mm) == 16, "tpp_contact_t.y_mm");
-_Static_assert(offsetof(tpp_contact_t, size) == 24, "tpp_contact_t.size");
+_Static_assert(offsetof(tpp_contact_t, flags) == 8, "tpp_contact_t.flags");
+_Static_assert(offsetof(tpp_contact_t, reserved) == 12, "tpp_contact_t.reserved");
+_Static_assert(offsetof(tpp_contact_t, x_mm) == 16, "tpp_contact_t.x_mm");
+_Static_assert(offsetof(tpp_contact_t, y_mm) == 24, "tpp_contact_t.y_mm");
+_Static_assert(offsetof(tpp_contact_t, size) == 32, "tpp_contact_t.size");
+_Static_assert(offsetof(tpp_contact_t, major_mm) == 40, "tpp_contact_t.major_mm");
+_Static_assert(offsetof(tpp_contact_t, minor_mm) == 48, "tpp_contact_t.minor_mm");
+_Static_assert(offsetof(tpp_contact_t, orientation_rad) == 56, "tpp_contact_t.orientation_rad");
+_Static_assert(offsetof(tpp_contact_t, pressure) == 64, "tpp_contact_t.pressure");
 
 _Static_assert(sizeof(tpp_event_pointer_motion_t) == 16, "tpp_event_pointer_motion_t size");
 _Static_assert(offsetof(tpp_event_pointer_motion_t, dx) == 0, "tpp_event_pointer_motion_t.dx");
@@ -85,7 +91,7 @@ _Static_assert(offsetof(tpp_event_batch_t, need_vsync_tick) == 5, "tpp_event_bat
 _Static_assert(offsetof(tpp_event_batch_t, reserved) == 6, "tpp_event_batch_t.reserved");
 _Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events");
 
-_Static_assert(sizeof(tpp_evdev_caps_t) == 44, "tpp_evdev_caps_t size");
+_Static_assert(sizeof(tpp_evdev_caps_t) == 68, "tpp_evdev_caps_t size");
 _Static_assert(offsetof(tpp_evdev_caps_t, x_min) == 0, "tpp_evdev_caps_t.x_min");
 _Static_assert(offsetof(tpp_evdev_caps_t, x_max) == 4, "tpp_evdev_caps_t.x_max");
 _Static_assert(offsetof(tpp_evdev_caps_t, x_res) == 8, "tpp_evdev_caps_t.x_res");
@@ -96,24 +102,33 @@ _Static_assert(offsetof(tpp_evdev_caps_t, num_slots) == 24, "tpp_evdev_caps_t.nu
 _Static_assert(offsetof(tpp_evdev_caps_t, major_min) == 28, "tpp_evdev_caps_t.major_min");
 _Static_assert(offsetof(tpp_evdev_caps_t, major_max) == 32, "tpp_evdev_caps_t.major_max");
 _Static_assert(offsetof(tpp_evdev_caps_t, major_res) == 36, "tpp_evdev_caps_t.major_res");
-_Static_assert(offsetof(tpp_evdev_caps_t, is_buttonpad) == 40, "tpp_evdev_caps_t.is_buttonpad");
-_Static_assert(offsetof(tpp_evdev_caps_t, has_touch_major) == 41, "tpp_evdev_caps_t.has_touch_major");
-_Static_assert(offsetof(tpp_evdev_caps_t, has_distance) == 42, "tpp_evdev_caps_t.has_distance");
-_Static_assert(offsetof(tpp_evdev_caps_t, has_tool_type) == 43, "tpp_evdev_caps_t.has_tool_type");
+_Static_assert(offsetof(tpp_evdev_caps_t, minor_min) == 40, "tpp_evdev_caps_t.minor_min");
+_Static_assert(offsetof(tpp_evdev_caps_t, minor_max) == 44, "tpp_evdev_caps_t.minor_max");
+_Static_assert(offsetof(tpp_evdev_caps_t, minor_res) == 48, "tpp_evdev_caps_t.minor_res");
+_Static_assert(offsetof(tpp_evdev_caps_t, orientation_min) == 52, "tpp_evdev_caps_t.orientation_min");
+_Static_assert(offsetof(tpp_evdev_caps_t, orientation_max) == 56, "tpp_evdev_caps_t.orientation_max");
+_Static_assert(offsetof(tpp_evdev_caps_t, is_buttonpad) == 60, "tpp_evdev_caps_t.is_buttonpad");
+_Static_assert(offsetof(tpp_evdev_caps_t, has_touch_major) == 61, "tpp_evdev_caps_t.has_touch_major");
+_Static_assert(offsetof(tpp_evdev_caps_t, has_touch_minor) == 62, "tpp_evdev_caps_t.has_touch_minor");
+_Static_assert(offsetof(tpp_evdev_caps_t, has_orientation) == 63, "tpp_evdev_caps_t.has_orientation");
+_Static_assert(offsetof(tpp_evdev_caps_t, has_distance) == 64, "tpp_evdev_caps_t.has_distance");
+_Static_assert(offsetof(tpp_evdev_caps_t, has_tool_type) == 65, "tpp_evdev_caps_t.has_tool_type");
+_Static_assert(offsetof(tpp_evdev_caps_t, reserved) == 66, "tpp_evdev_caps_t.reserved");
 
+_Static_assert(sizeof(tpp_evdev_slot_sync_t) == 32, "tpp_evdev_slot_sync_t size");
 _Static_assert(sizeof(tpp_evdev_button_t) == 16, "tpp_evdev_button_t size");
 _Static_assert(offsetof(tpp_evdev_button_t, t_ns) == 0, "tpp_evdev_button_t.t_ns");
 _Static_assert(offsetof(tpp_evdev_button_t, code) == 8, "tpp_evdev_button_t.code");
 _Static_assert(offsetof(tpp_evdev_button_t, pressed) == 12, "tpp_evdev_button_t.pressed");
 
-_Static_assert(sizeof(tpp_evdev_frame_t) == 472, "tpp_evdev_frame_t size");
+_Static_assert(sizeof(tpp_evdev_frame_t) == 872, "tpp_evdev_frame_t size");
 _Static_assert(offsetof(tpp_evdev_frame_t, ev_time_ns) == 0, "tpp_evdev_frame_t.ev_time_ns");
 _Static_assert(offsetof(tpp_evdev_frame_t, n_contacts) == 8, "tpp_evdev_frame_t.n_contacts");
 _Static_assert(offsetof(tpp_evdev_frame_t, n_buttons) == 12, "tpp_evdev_frame_t.n_buttons");
 _Static_assert(offsetof(tpp_evdev_frame_t, syn_dropped) == 16, "tpp_evdev_frame_t.syn_dropped");
 _Static_assert(offsetof(tpp_evdev_frame_t, reserved) == 17, "tpp_evdev_frame_t.reserved");
 _Static_assert(offsetof(tpp_evdev_frame_t, contacts) == 24, "tpp_evdev_frame_t.contacts");
-_Static_assert(offsetof(tpp_evdev_frame_t, buttons) == 344, "tpp_evdev_frame_t.buttons");
+_Static_assert(offsetof(tpp_evdev_frame_t, buttons) == 744, "tpp_evdev_frame_t.buttons");
 
 static tpp_evdev_caps_t sample_caps(void) {
     tpp_evdev_caps_t c;
@@ -127,9 +142,16 @@ static tpp_evdev_caps_t sample_caps(void) {
     c.num_slots = 5;
     c.major_min = 0;
     c.major_max = 400;
-    c.major_res = 10;   /* typical_major = 100 => major=100 -> size=1.0 */
+    c.major_res = 10;   /* typical_major = 100 => major=100 -> size=1.0, major_mm=10.0 */
+    c.minor_min = 0;
+    c.minor_max = 400;
+    c.minor_res = 10;
+    c.orientation_min = -90;
+    c.orientation_max = 90;
     c.is_buttonpad = true;
     c.has_touch_major = true;
+    c.has_touch_minor = true;
+    c.has_orientation = true;
     c.has_distance = true;
     c.has_tool_type = true;
     return c;
@@ -338,12 +360,23 @@ static void test_hover_and_palm_and_buttons(void) {
     TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_MAKE_TOUCH);
 
     t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MAJOR, 140, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MINOR, 100, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_ORIENTATION, 45, t, &f);
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TOOL_TYPE, TPP_MT_TOOL_PALM, t, &f);
     tpp_evdev_decoder_feed(dec, TPP_EV_KEY, TPP_BTN_LEFT, 1, t, &f);
     TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
     TPP_CHECK_EQ_I64(f.n_contacts, 1);
     TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_TOUCHING);
-    TPP_CHECK(f.contacts[0].size >= 9.9);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_FW_PALM) != 0U);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_HAS_ELLIPSE) != 0U);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_HAS_ORIENTATION) != 0U);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_HAS_SIZE) != 0U);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_HAS_PRESSURE) == 0U);
+    TPP_CHECK_NEAR(f.contacts[0].major_mm, 14.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].minor_mm, 10.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].size, 1.4, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].orientation_rad, 0.7853981633974483, 1e-6);
     TPP_CHECK_EQ_I64(f.n_buttons, 1);
     TPP_CHECK_EQ_U64(f.buttons[0].code, TPP_BTN_LEFT);
     TPP_CHECK(f.buttons[0].pressed);
@@ -364,8 +397,19 @@ static void test_syn_dropped_and_sync_slot(void) {
     tpp_evdev_decoder_feed(dec, TPP_EV_KEY, TPP_BTN_LEFT, 1, t, &f);
     TPP_CHECK(!tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_DROPPED, 0, t, &f));
 
-    tpp_evdev_decoder_sync_slot(dec, 0, -1, 0, 0, 0, 0, TPP_MT_TOOL_FINGER);
-    tpp_evdev_decoder_sync_slot(dec, 2, 99, 600, 200, 80, 0, TPP_MT_TOOL_FINGER);
+    tpp_evdev_slot_sync_t s0 = { .tracking_id = -1, .tool_type = TPP_MT_TOOL_FINGER };
+    tpp_evdev_slot_sync_t s2 = {
+        .tracking_id = 99,
+        .raw_x = 600,
+        .raw_y = 200,
+        .touch_major = 80,
+        .touch_minor = 60,
+        .orientation = 90,
+        .distance = 0,
+        .tool_type = TPP_MT_TOOL_FINGER,
+    };
+    tpp_evdev_decoder_sync_slot(dec, 0, &s0);
+    tpp_evdev_decoder_sync_slot(dec, 2, &s2);
     tpp_evdev_decoder_set_current_slot(dec, 2);
 
     t += 7000000ULL;
@@ -378,6 +422,9 @@ static void test_syn_dropped_and_sync_slot(void) {
     TPP_CHECK_NEAR(f.contacts[0].x_mm, 60.0, 1e-6);
     TPP_CHECK_NEAR(f.contacts[0].y_mm, 60.0, 1e-6);
     TPP_CHECK_NEAR(f.contacts[0].size, 0.8, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].major_mm, 8.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].minor_mm, 6.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].orientation_rad, 0.0, 1e-6);
 
     /* Subsequent SYN_REPORT clears syn_dropped flag. */
     t += 7000000ULL;
@@ -514,7 +561,8 @@ static void test_hover_bounce_and_type_b_attribute_persistence(void) {
     t += 7000000ULL;
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TOOL_TYPE, TPP_MT_TOOL_PALM, t, &f);
     TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
-    TPP_CHECK(f.contacts[0].size >= 9.9);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_FW_PALM) != 0U);
+    TPP_CHECK_NEAR(f.contacts[0].size, 0.8, 1e-6);
 
     t += 7000000ULL;
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, -1, t, &f);
@@ -527,15 +575,26 @@ static void test_hover_bounce_and_type_b_attribute_persistence(void) {
     TPP_CHECK_EQ_I64(f.n_contacts, 1);
     TPP_CHECK_EQ_I64(f.contacts[0].id, 20);
     TPP_CHECK_EQ_I64(f.contacts[0].state, TPP_CONTACT_MAKE_TOUCH);
-    TPP_CHECK(f.contacts[0].size >= 9.9);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_FW_PALM) != 0U);
 
     t += 7000000ULL;
     tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TOOL_TYPE, TPP_MT_TOOL_FINGER, t, &f);
     TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_FW_PALM) == 0U);
     TPP_CHECK_NEAR(f.contacts[0].size, 0.8, 1e-6);
 
     /* sync_slot() with tracking_id < 0 still updates cached attributes for subsequent landings. */
-    tpp_evdev_decoder_sync_slot(dec, 0, -1, 300, 200, 60, 0, TPP_MT_TOOL_FINGER);
+    tpp_evdev_slot_sync_t cached = {
+        .tracking_id = -1,
+        .raw_x = 300,
+        .raw_y = 200,
+        .touch_major = 60,
+        .touch_minor = 50,
+        .orientation = 0,
+        .distance = 0,
+        .tool_type = TPP_MT_TOOL_FINGER,
+    };
+    tpp_evdev_decoder_sync_slot(dec, 0, &cached);
     tpp_evdev_decoder_set_current_slot(dec, 0);
 
     t += 7000000ULL;
@@ -643,7 +702,7 @@ static void test_decoder_boundary_limits_and_reset(void) {
     }
     tpp_evdev_decoder_destroy(dec12);
 
-    /* major_res == 0 uses 0.25 * (major_max - major_min), including 64-bit spans. */
+    /* major_res == 0 sets only HAS_SIZE (not HAS_ELLIPSE), using 0.25 * (major_max - major_min). */
     tpp_evdev_caps_t major_caps = sample_caps();
     major_caps.major_res = 0;
     major_caps.major_min = -1000000000;
@@ -659,6 +718,8 @@ static void test_decoder_boundary_limits_and_reset(void) {
     tpp_evdev_decoder_feed(dec_major, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MAJOR, 750000000, t, &f);
     TPP_CHECK(tpp_evdev_decoder_feed(dec_major, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
     TPP_CHECK_EQ_I64(f.n_contacts, 1);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_HAS_SIZE) != 0U);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_HAS_ELLIPSE) == 0U);
     TPP_CHECK_NEAR(f.contacts[0].size, 1.0, 1e-6);
     tpp_evdev_decoder_destroy(dec_major);
 
@@ -722,6 +783,8 @@ static tpp_evdev_linux_probe_t sample_linux_probe(void) {
     set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_POSITION_X);
     set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_POSITION_Y);
     set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_TOUCH_MAJOR);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_TOUCH_MINOR);
+    set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_ORIENTATION);
     set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_DISTANCE);
     set_linux_bit(p.abs_bits, sizeof(p.abs_bits), ABS_MT_TOOL_TYPE);
     set_linux_bit(p.prop_bits, sizeof(p.prop_bits), INPUT_PROP_BUTTONPAD);
@@ -740,6 +803,13 @@ static tpp_evdev_linux_probe_t sample_linux_probe(void) {
     p.mt_major.minimum = 0;
     p.mt_major.maximum = 400;
     p.mt_major.resolution = 10;
+
+    p.mt_minor.minimum = 0;
+    p.mt_minor.maximum = 300;
+    p.mt_minor.resolution = 10;
+
+    p.mt_orientation.minimum = -90;
+    p.mt_orientation.maximum = 90;
     return p;
 }
 #endif
@@ -843,8 +913,15 @@ static void test_linux_probe_capability_parsing(void) {
     TPP_CHECK_EQ_I64(out.major_min, 0);
     TPP_CHECK_EQ_I64(out.major_max, 400);
     TPP_CHECK_EQ_I64(out.major_res, 10);
+    TPP_CHECK_EQ_I64(out.minor_min, 0);
+    TPP_CHECK_EQ_I64(out.minor_max, 300);
+    TPP_CHECK_EQ_I64(out.minor_res, 10);
+    TPP_CHECK_EQ_I64(out.orientation_min, -90);
+    TPP_CHECK_EQ_I64(out.orientation_max, 90);
     TPP_CHECK(out.is_buttonpad);
     TPP_CHECK(out.has_touch_major);
+    TPP_CHECK(out.has_touch_minor);
+    TPP_CHECK(out.has_orientation);
     TPP_CHECK(out.has_distance);
     TPP_CHECK(out.has_tool_type);
     TPP_CHECK_NEAR(dev.width_mm, 120.0, 1e-6);

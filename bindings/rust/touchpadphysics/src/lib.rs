@@ -299,6 +299,57 @@ impl ContactState {
     }
 }
 
+/// Bitmask of populated physical geometry and firmware classification fields on [`Contact`].
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct ContactFlags(u32);
+
+impl ContactFlags {
+    pub const NONE: Self = Self(0);
+    pub const HAS_SIZE: Self = Self(sys::TPP_CONTACT_HAS_SIZE);
+    pub const HAS_ELLIPSE: Self = Self(sys::TPP_CONTACT_HAS_ELLIPSE);
+    pub const HAS_ORIENTATION: Self = Self(sys::TPP_CONTACT_HAS_ORIENTATION);
+    pub const HAS_PRESSURE: Self = Self(sys::TPP_CONTACT_HAS_PRESSURE);
+    pub const FW_PALM: Self = Self(sys::TPP_CONTACT_FW_PALM);
+
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
+impl BitOr for ContactFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitOrAssign for ContactFlags {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl BitAnd for ContactFlags {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
 /// Single multitouch contact in touchpad coordinates (`x_mm` from the left edge, `y_mm` from the
 /// bottom edge).
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -311,13 +362,52 @@ impl Contact {
     }
 
     pub fn new(id: i32, state: ContactState, x_mm: f64, y_mm: f64, size: f64) -> Self {
+        let flags = if size.is_finite() && size > 0.0 {
+            sys::TPP_CONTACT_HAS_SIZE
+        } else {
+            0
+        };
         Self(sys::tpp_contact_t {
             id,
             state: state as i32,
+            flags,
+            reserved: 0,
             x_mm,
             y_mm,
             size,
+            major_mm: 0.0,
+            minor_mm: 0.0,
+            orientation_rad: 0.0,
+            pressure: 0.0,
         })
+    }
+
+    pub fn with_ellipse(mut self, major_mm: f64, minor_mm: f64) -> Self {
+        self.0.major_mm = major_mm;
+        self.0.minor_mm = minor_mm;
+        self.0.flags |= sys::TPP_CONTACT_HAS_ELLIPSE;
+        self
+    }
+
+    pub fn with_orientation(mut self, orientation_rad: f64) -> Self {
+        self.0.orientation_rad = orientation_rad;
+        self.0.flags |= sys::TPP_CONTACT_HAS_ORIENTATION;
+        self
+    }
+
+    pub fn with_pressure(mut self, pressure: f64) -> Self {
+        self.0.pressure = pressure;
+        self.0.flags |= sys::TPP_CONTACT_HAS_PRESSURE;
+        self
+    }
+
+    pub fn with_fw_palm(mut self, is_palm: bool) -> Self {
+        if is_palm {
+            self.0.flags |= sys::TPP_CONTACT_FW_PALM;
+        } else {
+            self.0.flags &= !sys::TPP_CONTACT_FW_PALM;
+        }
+        self
     }
 
     pub fn id(&self) -> i32 {
@@ -326,6 +416,10 @@ impl Contact {
 
     pub fn state(&self) -> ContactState {
         ContactState::from_raw(self.0.state)
+    }
+
+    pub fn flags(&self) -> ContactFlags {
+        ContactFlags::from_bits(self.0.flags)
     }
 
     pub fn x_mm(&self) -> f64 {
@@ -338,6 +432,34 @@ impl Contact {
 
     pub fn size(&self) -> f64 {
         self.0.size
+    }
+
+    pub fn major_mm(&self) -> Option<f64> {
+        self.flags()
+            .contains(ContactFlags::HAS_ELLIPSE)
+            .then_some(self.0.major_mm)
+    }
+
+    pub fn minor_mm(&self) -> Option<f64> {
+        self.flags()
+            .contains(ContactFlags::HAS_ELLIPSE)
+            .then_some(self.0.minor_mm)
+    }
+
+    pub fn orientation_rad(&self) -> Option<f64> {
+        self.flags()
+            .contains(ContactFlags::HAS_ORIENTATION)
+            .then_some(self.0.orientation_rad)
+    }
+
+    pub fn pressure(&self) -> Option<f64> {
+        self.flags()
+            .contains(ContactFlags::HAS_PRESSURE)
+            .then_some(self.0.pressure)
+    }
+
+    pub fn is_fw_palm(&self) -> bool {
+        self.flags().contains(ContactFlags::FW_PALM)
     }
 }
 
@@ -791,8 +913,15 @@ mod tests {
             major_min: 0,
             major_max: 400,
             major_res: 10,
+            minor_min: 0,
+            minor_max: 400,
+            minor_res: 10,
+            orientation_min: -90,
+            orientation_max: 90,
             is_buttonpad: true,
             has_touch_major: true,
+            has_touch_minor: true,
+            has_orientation: true,
             has_distance: false,
             has_tool_type: true,
         }
@@ -1242,7 +1371,19 @@ mod tests {
         );
 
         // sync_slot + set_current_slot update state without prior ABS_MT_SLOT events.
-        dec.sync_slot(1, 22, 300, 400, 100, 0, MT_TOOL_FINGER);
+        dec.sync_slot(
+            1,
+            EvdevSlotSync {
+                tracking_id: 22,
+                raw_x: 300,
+                raw_y: 400,
+                touch_major: 100,
+                touch_minor: 80,
+                orientation: 0,
+                distance: 0,
+                tool_type: MT_TOOL_FINGER,
+            },
+        );
         dec.set_current_slot(1);
         assert!(dec.feed(EV_ABS, ABS_MT_POSITION_X, 900, t + 1_000).is_none());
         let synced = dec

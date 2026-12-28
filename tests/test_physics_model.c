@@ -2150,9 +2150,84 @@ static void test_coarse_scroll_smoothing_gating_and_flick_invariance(void) {
     TPP_CHECK(lift_sm.momentum_speed_pt_s == lift_raw.momentum_speed_pt_s);
 }
 
+static void test_physical_ellipse_pressure_and_fw_palm_rejection(void) {
+    tpp_params_t p;
+    TPP_REQUIRE(tpp_params_default(&p, sizeof(p)));
+    TPP_CHECK_NEAR(p.palm.max_major_mm, 22.0, 1e-9);
+    TPP_CHECK_NEAR(p.palm.min_pressure, 0.26, 1e-9);
+
+    tpp_params_t bad = p;
+    bad.palm.max_major_mm = -1.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+    bad = p;
+    bad.palm.min_pressure = NAN;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    /* 1. FW_PALM locks out regardless of normal size or ellipse. */
+    tpp_model_t m;
+    tpp_model_init(&m, 120.0, 80.0, true, &p);
+    tpp_contact_t fw_palm = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.8);
+    fw_palm.flags |= TPP_CONTACT_FW_PALM | TPP_CONTACT_HAS_ELLIPSE;
+    fw_palm.major_mm = 14.0;
+    fw_palm.minor_mm = 12.0;
+    feed(&m, 10000000ULL, 10000000ULL, &fw_palm, 1);
+    TPP_CHECK(!tpp_model_contact_is_not_palm_locked(&m, 1));
+    TPP_CHECK(!tpp_model_contact_is_tap_eligible(&m, 1));
+
+    /* 2. When HAS_ELLIPSE is set, max_major_mm governs and max_size does not override it. */
+    tpp_params_t p_wide = p;
+    p_wide.palm.max_major_mm = 26.0;
+    tpp_model_init(&m, 120.0, 80.0, true, &p_wide);
+    tpp_contact_t c_wide = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 2.4);
+    c_wide.flags |= TPP_CONTACT_HAS_ELLIPSE;
+    c_wide.major_mm = 24.0; /* < 26.0 max_major_mm, even though size 2.4 > 1.85 max_size */
+    c_wide.minor_mm = 15.0;
+    feed(&m, 20000000ULL, 20000000ULL, &c_wide, 1);
+    TPP_CHECK(tpp_model_contact_is_tap_eligible(&m, 2));
+
+    c_wide.state = TPP_CONTACT_TOUCHING;
+    c_wide.major_mm = 26.0;
+    feed(&m, 28000000ULL, 28000000ULL, &c_wide, 1);
+    TPP_CHECK(!tpp_model_contact_is_not_palm_locked(&m, 2));
+
+    /* 3. When only HAS_SIZE is set (no HAS_ELLIPSE), max_size still governs. */
+    tpp_model_init(&m, 120.0, 80.0, true, &p_wide);
+    tpp_contact_t c_size_only = tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 2.0);
+    feed(&m, 30000000ULL, 30000000ULL, &c_size_only, 1);
+    TPP_CHECK(!tpp_model_contact_is_not_palm_locked(&m, 3));
+
+    /* 4. Calibrated pressure < min_pressure rejects only when HAS_PRESSURE is set. */
+    tpp_model_init(&m, 120.0, 80.0, true, &p);
+    tpp_contact_t c_no_press = tpp_make_contact(4, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.0);
+    c_no_press.pressure = 0.0; /* HAS_PRESSURE not set => not rejected */
+    feed(&m, 40000000ULL, 40000000ULL, &c_no_press, 1);
+    TPP_CHECK(tpp_model_contact_is_tap_eligible(&m, 4));
+
+    tpp_contact_t c_faint = tpp_make_contact(5, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.0);
+    c_faint.flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
+    c_faint.major_mm = 15.0;
+    c_faint.minor_mm = 13.0;
+    c_faint.pressure = 0.14; /* < 0.26 */
+    feed(&m, 50000000ULL, 50000000ULL, &c_faint, 1);
+    TPP_CHECK(!tpp_model_contact_is_not_palm_locked(&m, 5));
+
+    /* 5. Bloom suppression ignores size jumps when HAS_SIZE is absent. */
+    tpp_model_init(&m, 120.0, 80.0, true, &p);
+    tpp_contact_t b0 = { .id = 6, .state = TPP_CONTACT_MAKE_TOUCH, .flags = TPP_CONTACT_HAS_ELLIPSE,
+                         .x_mm = 60.0, .y_mm = 40.0, .size = 0.2, .major_mm = 14.0, .minor_mm = 12.0 };
+    feed(&m, 100000000ULL, 100000000ULL, &b0, 1);
+    tpp_contact_t b1 = b0;
+    b1.state = TPP_CONTACT_TOUCHING;
+    b1.x_mm = 61.5;
+    b1.size = 1.5; /* huge bogus size jump without HAS_SIZE */
+    feed(&m, 120000000ULL, 120000000ULL, &b1, 1);
+    TPP_CHECK(tpp_model_pointer_tracking(&m));
+}
+
 int main(void) {
     TPP_RUN_TEST(test_params_validate);
     TPP_RUN_TEST(test_contact_palm_and_inward_escape);
+    TPP_RUN_TEST(test_physical_ellipse_pressure_and_fw_palm_rejection);
     TPP_RUN_TEST(test_scroll_lockout_and_reentry);
     TPP_RUN_TEST(test_pointer_bloom_and_click_lock);
     TPP_RUN_TEST(test_bezel_quarantine_and_momentum_lifecycle);

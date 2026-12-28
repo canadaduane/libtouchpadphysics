@@ -85,10 +85,23 @@ static void test_interpolation_topology_passthrough_and_gaps(void) {
     tpp_resampled_frame_t out[16];
     uint64_t t_sample = 0;
 
-    /* MAKE_TOUCH passes through verbatim and steady TOUCHING motion interpolates linearly. */
+    /* MAKE_TOUCH passes through verbatim and steady TOUCHING motion interpolates linearly,
+     * including ellipse axes, pressure, modulo-pi orientation wrap, and FW_PALM OR-preservation.
+     */
     tpp_contact_t c1 = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 10.0, 20.0, 0.5);
     tpp_contact_t c2 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 20.0, 40.0, 1.0);
+    c2.flags |= TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_ORIENTATION |
+                TPP_CONTACT_HAS_PRESSURE | TPP_CONTACT_FW_PALM;
+    c2.major_mm = 12.0;
+    c2.minor_mm = 8.0;
+    c2.orientation_rad = 1.4;
+    c2.pressure = 0.4;
     tpp_contact_t c3 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 40.0, 80.0, 2.0);
+    c3.flags |= TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_ORIENTATION | TPP_CONTACT_HAS_PRESSURE;
+    c3.major_mm = 20.0;
+    c3.minor_mm = 12.0;
+    c3.orientation_rad = -1.4; /* shortest delta mod pi across pi/2 is +0.34159265 */
+    c3.pressure = 0.8;
     tpp_resampler_push(&resampler, MS(100), MS(1000), &c1, 1);
     tpp_resampler_push(&resampler, MS(110), MS(1010), &c2, 1);
     tpp_resampler_push(&resampler, MS(120), MS(1020), &c3, 1);
@@ -115,6 +128,11 @@ static void test_interpolation_topology_passthrough_and_gaps(void) {
     TPP_CHECK_NEAR(out[1].contacts[0].x_mm, 25.0, 1e-9);
     TPP_CHECK_NEAR(out[1].contacts[0].y_mm, 50.0, 1e-9);
     TPP_CHECK_NEAR(out[1].contacts[0].size, 1.25, 1e-9);
+    TPP_CHECK_NEAR(out[1].contacts[0].major_mm, 14.0, 1e-9);
+    TPP_CHECK_NEAR(out[1].contacts[0].minor_mm, 9.0, 1e-9);
+    TPP_CHECK_NEAR(out[1].contacts[0].pressure, 0.5, 1e-9);
+    TPP_CHECK_NEAR(out[1].contacts[0].orientation_rad, 1.4853981633974483, 1e-9);
+    TPP_CHECK((out[1].contacts[0].flags & TPP_CONTACT_FW_PALM) != 0U);
 
     /* Steady interior raw frames before the interpolation bracket are skipped. */
     tpp_contact_t c4 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 60.0, 100.0, 2.0);
