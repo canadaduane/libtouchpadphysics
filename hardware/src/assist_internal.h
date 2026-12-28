@@ -31,4 +31,8 @@ struct tpp_assist {
     void *impl;
 };
 
+#ifdef __linux__
+extern const tpp_assist_driver_ops_t tpp_assist_driver_pixart_linux;
+#endif
+
 #endif /* TPP_HARDWARE_ASSIST_INTERNAL_H */

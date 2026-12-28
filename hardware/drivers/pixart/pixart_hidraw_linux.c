@@ -1,0 +1,558 @@
+#define _POSIX_C_SOURCE 200809L
+
+#ifdef __linux__
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/hidraw.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "../../src/assist_internal.h"
+#include "pixart_protocol.h"
+
+#define PIXART_IOCTL_RETRIES        3
+#define PIXART_RETRY_SLEEP_NS       5000000L
+#define PIXART_FULFILLED_CAP        32
+#define PIXART_RESULT_QUEUE_CAP     32
+#define PIXART_PATH_MAX             512
+
+typedef struct {
+    char hidraw_path[PIXART_PATH_MAX];
+    int hidraw_fd;
+    int notify_fd;
+    tpp_heatmap_geometry_t geom;
+    tpp_assist_options_t opts;
+
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    pthread_t worker;
+    bool worker_started;
+    bool stopping;
+    bool paused;
+    bool in_flight;
+
+    tpp_assist_timing_t timing;
+    tpp_telemetry_demand_t pending_demand;
+    uint64_t demand_now_ns;
+    bool demand_dirty;
+
+    int32_t fulfilled_ids[PIXART_FULFILLED_CAP];
+    int fulfilled_count;
+    int fulfilled_head;
+
+    tpp_contact_telemetry_t results[PIXART_RESULT_QUEUE_CAP];
+    int result_count;
+} pixart_linux_t;
+
+static uint64_t monotonic_now_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0ULL;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void sleep_retry_ns(void) {
+    struct timespec req = { .tv_sec = 0, .tv_nsec = PIXART_RETRY_SLEEP_NS };
+    (void)nanosleep(&req, NULL);
+}
+
+static bool hid_set_feature(int fd, const uint8_t *buf, size_t len) {
+    uint8_t tmp[TPP_PIXART_BURST_REPORT_LEN];
+    if (len == 0U || len > sizeof(tmp)) return false;
+    for (int attempt = 0; attempt < PIXART_IOCTL_RETRIES; attempt++) {
+        memcpy(tmp, buf, len);
+        if (ioctl(fd, HIDIOCSFEATURE(len), tmp) >= 0) {
+            return true;
+        }
+        if (errno == ENODEV || errno == EBADF || errno == EACCES || errno == EPERM) {
+            return false;
+        }
+        if (attempt + 1 < PIXART_IOCTL_RETRIES) {
+            sleep_retry_ns();
+        }
+    }
+    return false;
+}
+
+static bool hid_get_feature(int fd, uint8_t report_id, uint8_t *buf, size_t len) {
+    if (len == 0U) return false;
+    for (int attempt = 0; attempt < PIXART_IOCTL_RETRIES; attempt++) {
+        memset(buf, 0, len);
+        buf[0] = report_id;
+        if (ioctl(fd, HIDIOCGFEATURE(len), buf) >= 0) {
+            return true;
+        }
+        if (errno == ENODEV || errno == EBADF || errno == EACCES || errno == EPERM) {
+            return false;
+        }
+        if (attempt + 1 < PIXART_IOCTL_RETRIES) {
+            sleep_retry_ns();
+        }
+    }
+    return false;
+}
+
+static bool pixart_write_hw_reg(int fd, uint8_t bank, uint8_t addr, uint8_t value) {
+    uint8_t pkt[TPP_PIXART_REG_REPORT_LEN];
+    tpp_pixart_encode_reg_write(TPP_PIXART_REPORT_HW_REG, bank, addr, value, pkt);
+    return hid_set_feature(fd, pkt, sizeof(pkt));
+}
+
+static bool pixart_read_reg(int fd, uint8_t report_id, uint8_t bank, uint8_t addr, uint8_t *val_out) {
+    uint8_t pkt[TPP_PIXART_REG_REPORT_LEN];
+    tpp_pixart_encode_reg_read_cmd(report_id, bank, addr, pkt);
+    if (!hid_set_feature(fd, pkt, sizeof(pkt))) return false;
+    if (!hid_get_feature(fd, report_id, pkt, sizeof(pkt))) return false;
+    *val_out = pkt[3];
+    return true;
+}
+
+static bool pixart_probe_device_registers(int fd, uint32_t *rows_out, uint32_t *cols_out) {
+    uint8_t part_lo = 0U, part_hi = 0U, rows = 0U, cols = 0U;
+    if (!pixart_read_reg(fd, TPP_PIXART_REPORT_HW_REG,
+                         TPP_PIXART_HW_BANK_SYS, TPP_PIXART_HW_REG_PART_LO, &part_lo)) {
+        return false;
+    }
+    if (!pixart_read_reg(fd, TPP_PIXART_REPORT_HW_REG,
+                         TPP_PIXART_HW_BANK_SYS, TPP_PIXART_HW_REG_PART_HI, &part_hi)) {
+        return false;
+    }
+    if (!pixart_read_reg(fd, TPP_PIXART_REPORT_USER_REG,
+                         TPP_PIXART_USER_BANK_SYS, TPP_PIXART_USER_REG_ROWS, &rows)) {
+        return false;
+    }
+    if (!pixart_read_reg(fd, TPP_PIXART_REPORT_USER_REG,
+                         TPP_PIXART_USER_BANK_SYS, TPP_PIXART_USER_REG_COLS, &cols)) {
+        return false;
+    }
+    uint16_t part_id = tpp_pixart_decode_u16_le(part_lo, part_hi);
+    if (!tpp_pixart_is_supported_part(part_id, (uint32_t)rows, (uint32_t)cols)) {
+        return false;
+    }
+    /* Configure SRAM dimensions once at open/resume so steady reads skip 0x0E/0x0F. */
+    if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
+                             TPP_PIXART_HW_REG_SRAM_COLS, (uint8_t)(cols - 1U))) {
+        return false;
+    }
+    if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
+                             TPP_PIXART_HW_REG_SRAM_ROWS, (uint8_t)(rows - 1U))) {
+        return false;
+    }
+    *rows_out = (uint32_t)rows;
+    *cols_out = (uint32_t)cols;
+    return true;
+}
+
+static bool pixart_read_sram_chunks(int fd,
+                                    uint32_t n_chunks,
+                                    uint32_t total_bytes,
+                                    uint8_t *raw_out) {
+    if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
+                             TPP_PIXART_HW_REG_SRAM_SEL, TPP_PIXART_SRAM_FRAME0)) {
+        return false;
+    }
+    if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
+                             TPP_PIXART_HW_REG_SRAM_NCS, 0x00U)) {
+        return false;
+    }
+
+    bool ok = true;
+    uint32_t offset = 0U;
+    uint8_t pkt[TPP_PIXART_BURST_REPORT_LEN];
+    for (uint32_t c = 0U; c < n_chunks && offset < total_bytes; c++) {
+        if (!hid_get_feature(fd, TPP_PIXART_REPORT_BURST, pkt, sizeof(pkt))) {
+            ok = false;
+            break;
+        }
+        uint32_t remaining = total_bytes - offset;
+        uint32_t take = (remaining < TPP_PIXART_BURST_PAYLOAD) ? remaining : TPP_PIXART_BURST_PAYLOAD;
+        memcpy(&raw_out[offset], &pkt[1], take);
+        offset += take;
+    }
+
+    /* Always deassert NCS to leave PixArt SRAM state clean even after a burst error. */
+    (void)pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
+                              TPP_PIXART_HW_REG_SRAM_NCS, 0x01U);
+    return ok && (offset == total_bytes);
+}
+
+static bool find_pixart_hidraw_for_evdev(const char *evdev_sysname,
+                                         char *hidraw_path_out,
+                                         size_t path_cap) {
+    /* Resolve /sys/class/input/<evdev_sysname>/device/device (parent HID device). */
+    char uevent_path[PIXART_PATH_MAX];
+    int n = snprintf(uevent_path, sizeof(uevent_path),
+                     "/sys/class/input/%s/device/device/uevent", evdev_sysname);
+    if (n <= 0 || (size_t)n >= sizeof(uevent_path)) return false;
+
+    int ufd = open(uevent_path, O_RDONLY | O_CLOEXEC);
+    if (ufd < 0) return false;
+    char ubuf[2048];
+    ssize_t r = read(ufd, ubuf, sizeof(ubuf) - 1U);
+    close(ufd);
+    if (r <= 0) return false;
+    ubuf[r] = '\0';
+
+    uint32_t bus = 0U, vid = 0U, pid = 0U;
+    if (!tpp_pixart_parse_hid_uevent(ubuf, &bus, &vid, &pid)) return false;
+    if (vid != TPP_PIXART_VID || pid != TPP_PIXART_PID_PJP274) return false;
+
+    char hidraw_dir[PIXART_PATH_MAX];
+    n = snprintf(hidraw_dir, sizeof(hidraw_dir),
+                 "/sys/class/input/%s/device/device/hidraw", evdev_sysname);
+    if (n <= 0 || (size_t)n >= sizeof(hidraw_dir)) return false;
+
+    DIR *dir = opendir(hidraw_dir);
+    if (!dir) return false;
+    bool found = false;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strncmp(ent->d_name, "hidraw", 6) == 0) {
+            int wn = snprintf(hidraw_path_out, path_cap, "/dev/%s", ent->d_name);
+            if (wn > 0 && (size_t)wn < path_cap) {
+                found = true;
+            }
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+static void record_fulfilled_locked(pixart_linux_t *px, int32_t contact_id) {
+    for (int i = 0; i < px->fulfilled_count; i++) {
+        if (px->fulfilled_ids[i] == contact_id) return;
+    }
+    px->fulfilled_ids[px->fulfilled_head] = contact_id;
+    px->fulfilled_head = (px->fulfilled_head + 1) % PIXART_FULFILLED_CAP;
+    if (px->fulfilled_count < PIXART_FULFILLED_CAP) {
+        px->fulfilled_count++;
+    }
+}
+
+static void signal_notify_fd(int notify_fd) {
+    if (notify_fd < 0) return;
+    uint64_t one = 1ULL;
+    ssize_t unused = write(notify_fd, &one, sizeof(one));
+    (void)unused;
+}
+
+static void *pixart_worker_main(void *arg) {
+    pixart_linux_t *px = (pixart_linux_t *)arg;
+    uint8_t raw_buf[TPP_PIXART_MAX_CHUNKS * TPP_PIXART_BURST_PAYLOAD];
+    int16_t cells[TPP_HEATMAP_MAX_CELLS];
+    tpp_heatmap_blob_t blobs[TPP_HEATMAP_MAX_BLOBS];
+    tpp_contact_telemetry_t items[TPP_MAX_CONTACTS];
+
+    pthread_mutex_lock(&px->mu);
+    for (;;) {
+        while (!px->stopping && (px->paused || !px->demand_dirty || px->hidraw_fd < 0)) {
+            pthread_cond_wait(&px->cv, &px->mu);
+        }
+        if (px->stopping) break;
+
+        tpp_pixart_read_plan_t plan;
+        uint64_t now_ns = monotonic_now_ns();
+        tpp_pixart_plan_read(&px->pending_demand,
+                             px->fulfilled_ids, px->fulfilled_count,
+                             &px->timing, now_ns,
+                             &px->geom, &px->opts, &plan);
+        px->demand_dirty = false;
+        if (!plan.should_read) {
+            continue;
+        }
+
+        int fd = px->hidraw_fd;
+        px->in_flight = true;
+        pthread_mutex_unlock(&px->mu);
+
+        uint64_t t_start = monotonic_now_ns();
+        bool ok = pixart_read_sram_chunks(fd, plan.n_chunks, plan.total_bytes, raw_buf);
+        uint64_t t_end = monotonic_now_ns();
+        uint64_t dur_ns = (t_end >= t_start) ? (t_end - t_start) : 0ULL;
+
+        int n_items = 0;
+        if (ok) {
+            uint32_t n_cells = tpp_pixart_unpack_sram(raw_buf, plan.total_bytes,
+                                                      px->geom.rows, px->geom.cols, cells);
+            if (n_cells > 0U) {
+                int n_blobs = tpp_heatmap_segment(cells, &px->geom, &px->opts.heatmap,
+                                                  blobs, TPP_HEATMAP_MAX_BLOBS);
+                n_items = tpp_heatmap_match_targets(cells, &px->geom, &px->opts.heatmap,
+                                                    blobs, n_blobs,
+                                                    plan.targets, plan.n_targets,
+                                                    t_end, items, TPP_MAX_CONTACTS);
+            }
+        }
+
+        pthread_mutex_lock(&px->mu);
+        px->in_flight = false;
+        if (ok) {
+            tpp_assist_timing_observe_ok(&px->timing, t_end, dur_ns);
+            for (int i = 0; i < n_items; i++) {
+                record_fulfilled_locked(px, items[i].contact_id);
+                if (px->result_count < PIXART_RESULT_QUEUE_CAP) {
+                    px->results[px->result_count++] = items[i];
+                }
+            }
+            if (n_items > 0) {
+                signal_notify_fd(px->notify_fd);
+            }
+        } else {
+            tpp_assist_timing_observe_err(&px->timing, t_end);
+        }
+        /* Wake pause()/destroy() if they are waiting for in_flight to clear. */
+        pthread_cond_broadcast(&px->cv);
+    }
+    pthread_mutex_unlock(&px->mu);
+    return NULL;
+}
+
+static void *pixart_probe_evdev(const char *evdev_sysname,
+                                const tpp_device_info_t *dev,
+                                const tpp_assist_options_t *opts,
+                                tpp_assist_probe_status_t *status_out) {
+    char hidraw_path[PIXART_PATH_MAX];
+    if (!find_pixart_hidraw_for_evdev(evdev_sysname, hidraw_path, sizeof(hidraw_path))) {
+        if (status_out) *status_out = TPP_ASSIST_PROBE_UNSUPPORTED;
+        return NULL;
+    }
+
+    int fd = open(hidraw_path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        if (status_out) {
+            *status_out = (errno == EACCES || errno == EPERM)
+                ? TPP_ASSIST_PROBE_NO_PERMISSION
+                : TPP_ASSIST_PROBE_IO_ERROR;
+        }
+        return NULL;
+    }
+
+    uint32_t rows = 0U, cols = 0U;
+    if (!pixart_probe_device_registers(fd, &rows, &cols)) {
+        close(fd);
+        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
+        return NULL;
+    }
+
+    int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (efd < 0) {
+        close(fd);
+        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
+        return NULL;
+    }
+
+    pixart_linux_t *px = (pixart_linux_t *)calloc(1, sizeof(*px));
+    if (!px) {
+        close(efd);
+        close(fd);
+        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
+        return NULL;
+    }
+
+    memcpy(px->hidraw_path, hidraw_path, sizeof(px->hidraw_path));
+    px->hidraw_path[sizeof(px->hidraw_path) - 1U] = '\0';
+    px->hidraw_fd = fd;
+    px->notify_fd = efd;
+    px->geom.rows = rows;
+    px->geom.cols = cols;
+    px->geom.width_mm = dev->width_mm;
+    px->geom.height_mm = dev->height_mm;
+    px->geom.origin_top_left = true;
+    px->opts = *opts;
+    tpp_assist_timing_init(&px->timing, &opts->timing, TPP_PIXART_DEFAULT_EST_NS);
+
+    if (pthread_mutex_init(&px->mu, NULL) != 0) {
+        close(efd);
+        close(fd);
+        free(px);
+        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
+        return NULL;
+    }
+    if (pthread_cond_init(&px->cv, NULL) != 0) {
+        pthread_mutex_destroy(&px->mu);
+        close(efd);
+        close(fd);
+        free(px);
+        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
+        return NULL;
+    }
+
+    if (pthread_create(&px->worker, NULL, pixart_worker_main, px) != 0) {
+        pthread_cond_destroy(&px->cv);
+        pthread_mutex_destroy(&px->mu);
+        close(efd);
+        close(fd);
+        free(px);
+        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
+        return NULL;
+    }
+    px->worker_started = true;
+    if (status_out) *status_out = TPP_ASSIST_PROBE_OK;
+    return px;
+}
+
+static void pixart_destroy(void *impl) {
+    pixart_linux_t *px = (pixart_linux_t *)impl;
+    if (!px) return;
+
+    if (px->worker_started) {
+        pthread_mutex_lock(&px->mu);
+        px->stopping = true;
+        pthread_cond_broadcast(&px->cv);
+        pthread_mutex_unlock(&px->mu);
+        pthread_join(px->worker, NULL);
+    }
+
+    pthread_cond_destroy(&px->cv);
+    pthread_mutex_destroy(&px->mu);
+    if (px->hidraw_fd >= 0) close(px->hidraw_fd);
+    if (px->notify_fd >= 0) close(px->notify_fd);
+    free(px);
+}
+
+static int pixart_get_notify_fd(const void *impl) {
+    const pixart_linux_t *px = (const pixart_linux_t *)impl;
+    return px ? px->notify_fd : -1;
+}
+
+static void pixart_get_latency(const void *impl,
+                               uint64_t *observed_tail_ns_out,
+                               uint64_t *margin_ns_out) {
+    pixart_linux_t *px = (pixart_linux_t *)impl;
+    if (!px) return;
+    pthread_mutex_lock(&px->mu);
+    uint64_t tail = (px->paused || px->hidraw_fd < 0)
+        ? 0ULL
+        : tpp_assist_timing_observed_tail_ns(&px->timing);
+    uint64_t margin = px->timing.params.budget_margin_ns;
+    pthread_mutex_unlock(&px->mu);
+    if (observed_tail_ns_out) *observed_tail_ns_out = tail;
+    if (margin_ns_out) *margin_ns_out = margin;
+}
+
+static void pixart_update_demand(void *impl,
+                                 uint64_t now_ns,
+                                 const tpp_telemetry_demand_t *demand) {
+    pixart_linux_t *px = (pixart_linux_t *)impl;
+    if (!px || !demand) return;
+
+    pthread_mutex_lock(&px->mu);
+    px->pending_demand = *demand;
+    px->demand_now_ns = now_ns;
+    if (demand->count > 0U && !px->paused && px->hidraw_fd >= 0) {
+        px->demand_dirty = true;
+        pthread_cond_signal(&px->cv);
+    } else {
+        px->demand_dirty = false;
+    }
+    pthread_mutex_unlock(&px->mu);
+}
+
+static int pixart_poll(void *impl, tpp_contact_telemetry_t *out_items, int max_items) {
+    pixart_linux_t *px = (pixart_linux_t *)impl;
+    if (!px || !out_items || max_items <= 0) return 0;
+
+    if (px->notify_fd >= 0) {
+        uint64_t val = 0ULL;
+        ssize_t unused = read(px->notify_fd, &val, sizeof(val));
+        (void)unused;
+    }
+
+    pthread_mutex_lock(&px->mu);
+    int take = (px->result_count < max_items) ? px->result_count : max_items;
+    for (int i = 0; i < take; i++) {
+        out_items[i] = px->results[i];
+    }
+    if (take < px->result_count) {
+        memmove(&px->results[0], &px->results[take],
+                (size_t)(px->result_count - take) * sizeof(tpp_contact_telemetry_t));
+        px->result_count -= take;
+        signal_notify_fd(px->notify_fd);
+    } else {
+        px->result_count = 0;
+    }
+    pthread_mutex_unlock(&px->mu);
+    return take;
+}
+
+static void pixart_pause(void *impl) {
+    pixart_linux_t *px = (pixart_linux_t *)impl;
+    if (!px) return;
+    pthread_mutex_lock(&px->mu);
+    px->paused = true;
+    px->demand_dirty = false;
+    while (px->in_flight) {
+        pthread_cond_wait(&px->cv, &px->mu);
+    }
+    if (px->hidraw_fd >= 0) {
+        close(px->hidraw_fd);
+        px->hidraw_fd = -1;
+    }
+    px->result_count = 0;
+    px->fulfilled_count = 0;
+    px->fulfilled_head = 0;
+    pthread_mutex_unlock(&px->mu);
+}
+
+static void pixart_resume(void *impl) {
+    pixart_linux_t *px = (pixart_linux_t *)impl;
+    if (!px) return;
+    pthread_mutex_lock(&px->mu);
+    if (px->hidraw_fd < 0 && px->hidraw_path[0] != '\0') {
+        int fd = open(px->hidraw_path, O_RDWR | O_CLOEXEC);
+        if (fd >= 0) {
+            uint32_t rows = 0U, cols = 0U;
+            if (pixart_probe_device_registers(fd, &rows, &cols)) {
+                px->hidraw_fd = fd;
+                px->geom.rows = rows;
+                px->geom.cols = cols;
+            } else {
+                close(fd);
+            }
+        }
+    }
+    tpp_assist_timing_reset(&px->timing);
+    px->fulfilled_count = 0;
+    px->fulfilled_head = 0;
+    px->result_count = 0;
+    px->paused = false;
+    pthread_mutex_unlock(&px->mu);
+}
+
+static void pixart_reset(void *impl) {
+    pixart_linux_t *px = (pixart_linux_t *)impl;
+    if (!px) return;
+    pthread_mutex_lock(&px->mu);
+    tpp_assist_timing_reset(&px->timing);
+    px->fulfilled_count = 0;
+    px->fulfilled_head = 0;
+    px->result_count = 0;
+    px->demand_dirty = false;
+    memset(&px->pending_demand, 0, sizeof(px->pending_demand));
+    pthread_mutex_unlock(&px->mu);
+}
+
+const tpp_assist_driver_ops_t tpp_assist_driver_pixart_linux = {
+    .name = "pixart",
+    .probe_evdev = pixart_probe_evdev,
+    .destroy = pixart_destroy,
+    .get_notify_fd = pixart_get_notify_fd,
+    .get_latency = pixart_get_latency,
+    .update_demand = pixart_update_demand,
+    .poll = pixart_poll,
+    .pause = pixart_pause,
+    .resume = pixart_resume,
+    .reset = pixart_reset,
+};
+
+#endif /* __linux__ */

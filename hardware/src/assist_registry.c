@@ -7,6 +7,9 @@
 #define TPP_ASSIST_DEFAULT_PARTIAL_ROW_MARGIN 3U
 
 static const tpp_assist_driver_ops_t *const k_registered_drivers[] = {
+#ifdef __linux__
+    &tpp_assist_driver_pixart_linux,
+#endif
     NULL
 };
 

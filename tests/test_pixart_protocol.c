@@ -1,0 +1,122 @@
+#include <string.h>
+
+#include "pixart_protocol.h"
+#include "tpp_test.h"
+
+#define MS(x) ((uint64_t)(x) * 1000000ULL)
+
+static void test_pixart_frame_codec_and_hid_uevent_parsing(void) {
+    /* 1. Report 0x42/0x43 register encoding and Part ID validation. */
+    uint8_t pkt[TPP_PIXART_REG_REPORT_LEN];
+    tpp_pixart_encode_reg_write(TPP_PIXART_REPORT_HW_REG, 0x06, 0x09, 0x05, pkt);
+    TPP_CHECK_EQ_U64(pkt[0], 0x42U);
+    TPP_CHECK_EQ_U64(pkt[1], 0x09U);
+    TPP_CHECK_EQ_U64(pkt[2], 0x06U);
+    TPP_CHECK_EQ_U64(pkt[3], 0x05U);
+
+    tpp_pixart_encode_reg_read_cmd(TPP_PIXART_REPORT_USER_REG, 0x00, 0x6E, pkt);
+    TPP_CHECK_EQ_U64(pkt[0], 0x43U);
+    TPP_CHECK_EQ_U64(pkt[1], 0x6EU);
+    TPP_CHECK_EQ_U64(pkt[2], 0x10U);
+    TPP_CHECK_EQ_U64(pkt[3], 0x00U);
+
+    TPP_CHECK_EQ_U64(tpp_pixart_decode_u16_le(0x74U, 0x02U), 0x0274U);
+    TPP_CHECK(tpp_pixart_is_supported_part(0x0274U, 19U, 29U));
+    TPP_CHECK(!tpp_pixart_is_supported_part(0x0275U, 19U, 29U));
+    TPP_CHECK(!tpp_pixart_is_supported_part(0x0274U, 0U, 29U));
+    TPP_CHECK(!tpp_pixart_is_supported_part(0x0274U, 100U, 100U));
+
+    /* 2. Little-endian signed int16_t SRAM unpack + zero-fill of unread trailing rows. */
+    uint8_t raw[6] = { 0xE8U, 0x03U, 0xD8U, 0xFFU, 0x00U, 0x08U }; /* 1000, -40, 2048 */
+    int16_t cells[8];
+    for (int i = 0; i < 8; i++) cells[i] = 12345;
+    TPP_CHECK_EQ_U64(tpp_pixart_unpack_sram(raw, sizeof(raw), 2U, 4U, cells), 8U);
+    TPP_CHECK_EQ_I64(cells[0], 1000);
+    TPP_CHECK_EQ_I64(cells[1], -40);
+    TPP_CHECK_EQ_I64(cells[2], 2048);
+    for (int i = 3; i < 8; i++) {
+        TPP_CHECK_EQ_I64(cells[i], 0);
+    }
+
+    /* 3. HID_ID uevent parsing (matches Framework 13 PIXA3854 and rejects malformed/other). */
+    const char *fw13_uevent =
+        "DRIVER=hid-multitouch\n"
+        "HID_ID=0018:0000093A:00000274\n"
+        "HID_NAME=PIXA3854:00 093A:0274\n";
+    uint32_t bus = 0U, vid = 0U, pid = 0U;
+    TPP_CHECK(tpp_pixart_parse_hid_uevent(fw13_uevent, &bus, &vid, &pid));
+    TPP_CHECK_EQ_U64(bus, 0x0018U);
+    TPP_CHECK_EQ_U64(vid, TPP_PIXART_VID);
+    TPP_CHECK_EQ_U64(pid, TPP_PIXART_PID_PJP274);
+
+    TPP_CHECK(!tpp_pixart_parse_hid_uevent("DRIVER=hid-generic\nHID_NAME=foo\n", &bus, &vid, &pid));
+    TPP_CHECK(!tpp_pixart_parse_hid_uevent("HID_ID=0018:ZZZZ:0274\n", &bus, &vid, &pid));
+}
+
+static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
+    tpp_heatmap_geometry_t geom = {
+        .rows = 19,
+        .cols = 29,
+        .width_mm = 111.42,
+        .height_mm = 73.0,
+        .origin_top_left = true,
+    };
+    tpp_assist_options_t opts;
+    TPP_REQUIRE(tpp_assist_options_default(&opts, sizeof(opts)));
+
+    tpp_assist_timing_t timing;
+    tpp_assist_timing_init(&timing, &opts.timing, TPP_PIXART_DEFAULT_EST_NS);
+    for (int i = 0; i < 5; i++) {
+        tpp_assist_timing_observe_ok(&timing, MS(100 + i * 100), MS(50));
+    }
+
+    /* 1. Upper-pad contact (y = 66 mm -> row 1 + margin 3 = 5 rows = 290B -> 2 chunks). */
+    tpp_telemetry_demand_t demand;
+    memset(&demand, 0, sizeof(demand));
+    demand.count = 2;
+    demand.targets[0].contact_id = 10;
+    demand.targets[0].x_mm = 50.0;
+    demand.targets[0].y_mm = 66.0;
+    demand.targets[0].deadline_ns = MS(1000);
+    demand.targets[1].contact_id = 11;
+    demand.targets[1].x_mm = 60.0;
+    demand.targets[1].y_mm = 10.0; /* Bottom edge, but already fulfilled */
+    demand.targets[1].deadline_ns = MS(1000);
+
+    int32_t fulfilled[1] = { 11 };
+    tpp_pixart_read_plan_t plan;
+    tpp_pixart_plan_read(&demand, fulfilled, 1, &timing, MS(600), &geom, &opts, &plan);
+    TPP_CHECK(plan.should_read);
+    TPP_CHECK_EQ_I64(plan.n_targets, 1);
+    TPP_CHECK_EQ_I64(plan.targets[0].contact_id, 10);
+    TPP_CHECK_EQ_U64(plan.n_chunks, 2U);
+    TPP_CHECK_EQ_U64(plan.total_bytes, 512U);
+
+    /* 2. Bottom-edge palm reads all 5 chunks (1102 bytes). */
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
+    TPP_CHECK(plan.should_read);
+    TPP_CHECK_EQ_I64(plan.n_targets, 2);
+    TPP_CHECK_EQ_U64(plan.n_chunks, 5U);
+    TPP_CHECK_EQ_U64(plan.total_bytes, 1102U);
+
+    /* 3. Disabling allow_partial_reads forces all 5 chunks even for upper-pad targets. */
+    tpp_assist_options_t full_opts = opts;
+    full_opts.allow_partial_reads = false;
+    tpp_pixart_plan_read(&demand, fulfilled, 1, &timing, MS(600), &geom, &full_opts, &plan);
+    TPP_CHECK(plan.should_read);
+    TPP_CHECK_EQ_U64(plan.n_chunks, 5U);
+    TPP_CHECK_EQ_U64(plan.total_bytes, 1102U);
+
+    /* 4. Tight deadline (< observed_min_ns = 50 ms) skips launching right after recent read. */
+    demand.count = 1;
+    demand.targets[0].deadline_ns = MS(540);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(510), &geom, &opts, &plan);
+    TPP_CHECK(!plan.should_read);
+    TPP_CHECK_EQ_I64(plan.n_targets, 0);
+}
+
+int main(void) {
+    TPP_RUN_TEST(test_pixart_frame_codec_and_hid_uevent_parsing);
+    TPP_RUN_TEST(test_pixart_read_planner_dedup_deadlines_and_partial_rows);
+    return tpp_test_finish();
+}
