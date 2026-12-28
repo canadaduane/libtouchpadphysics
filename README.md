@@ -22,7 +22,7 @@ meson test -C build
 sudo meson install -C build
 ```
 
-This builds `libtouchpadphysics.so` and `libtouchpadphysics.a` (`-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`), installs `<touchpadphysics.h>`, `<touchpadphysics-tuning.h>`, `<touchpadphysics-evdev.h>`, and `<touchpadphysics-evdev-linux.h>`, and generates `touchpadphysics.pc` for `pkg-config`.
+This builds `libtouchpadphysics.so` and `libtouchpadphysics.a` (`-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`), installs `<touchpadphysics.h>`, `<touchpadphysics-tuning.h>`, `<touchpadphysics-evdev.h>`, and `<touchpadphysics-evdev-linux.h>`, and generates `touchpadphysics.pc` for `pkg-config`. With `-Dhardware_assist=true` (default), it also builds the optional companion library `libtouchpadphysics-hardware` (`<touchpadphysics-heatmap.h>`, `<touchpadphysics-assist.h>`, `touchpadphysics-hardware.pc`) while keeping core `libtouchpadphysics.so` strictly zero-syscall.
 
 For environments without Meson, a fallback `Makefile` builds the shared and static libraries directly:
 
@@ -120,11 +120,13 @@ if (tpp_need_vsync_tick(eng)) {
 
 ## Rust crate usage
 
-`bindings/rust/touchpadphysics` compiles the bundled C11 core via the `cc` crate with no external system library or Smithay dependencies:
+`bindings/rust/touchpadphysics` compiles the bundled C11 core via the `cc` crate with no external system library or Smithay dependencies, and `bindings/rust/touchpadphysics-hardware` provides optional sensor assist bindings (such as PixArt PJP274/PIXA3854 raw capacitance palm rejection over Linux `hidraw`):
 
 ```toml
 [dependencies]
 touchpadphysics = { git = "https://github.com/canadaduane/libtouchpadphysics" }
+# Optional companion crate for hardware sensor assist:
+touchpadphysics-hardware = { git = "https://github.com/canadaduane/libtouchpadphysics" }
 ```
 
 ```rust
