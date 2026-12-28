@@ -43,7 +43,7 @@ pub struct EvdevCaps {
 }
 
 impl EvdevCaps {
-    /// Derives physical dimensions and the buttonpad flag from evdev capabilities.
+    /// Derives physical dimensions, logical spans, and the buttonpad flag from evdev capabilities.
     pub fn to_device_info(&self) -> DeviceInfo {
         let raw: sys::tpp_evdev_caps_t = (*self).into();
         let mut out = MaybeUninit::<sys::tpp_device_info_t>::uninit();

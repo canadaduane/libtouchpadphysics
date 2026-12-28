@@ -1,8 +1,9 @@
 #include "touchpadphysics-evdev.h"
 
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "tpp_internal.h"
 
 #define TPP_EVDEV_PALM_SENTINEL_SIZE  10.0
 #define TPP_EVDEV_FALLBACK_WIDTH_MM   100.0
@@ -93,6 +94,10 @@ void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info
                                         TPP_EVDEV_FALLBACK_HEIGHT_MM);
     dev_out->lookback_ns = 0;
     dev_out->is_buttonpad = caps->is_buttonpad;
+    int64_t x_span = (int64_t)caps->x_max - (int64_t)caps->x_min;
+    int64_t y_span = (int64_t)caps->y_max - (int64_t)caps->y_min;
+    dev_out->x_counts = (x_span > 0) ? (uint32_t)x_span : 0U;
+    dev_out->y_counts = (y_span > 0) ? (uint32_t)y_span : 0U;
 }
 
 tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps,
@@ -104,8 +109,7 @@ tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps,
 
     tpp_device_info_t dev_info;
     if (dev) {
-        if (!isfinite(dev->width_mm) || !isfinite(dev->height_mm) ||
-            dev->width_mm <= 0.0 || dev->height_mm <= 0.0) {
+        if (!tpp_device_info_is_valid(dev)) {
             return NULL;
         }
         dev_info = *dev;

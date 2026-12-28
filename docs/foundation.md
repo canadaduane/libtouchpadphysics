@@ -80,7 +80,8 @@ Display VSync tick (60 to 240 Hz / VRR, target_present_ns)
   │          re-anchor, ±0.1875 mm wobble cushion, adaptive 3-segment curve or flat linear gain)
   ├─> FSM 4: Scroll & inertial momentum (mutually exclusive hold, active, and momentum states;
   │          two-finger 2D or single-finger right-edge vertical; 1.62 mm start threshold,
-  │          edge-start wait window, ±0.1875 mm wobble cushion, slow-scroll floor, launch-speed
+  │          edge-start wait window, resolution-gated adaptive quantization smoothing on coarse
+  │          sensors (> 0.025 mm/count), ±0.1875 mm wobble cushion, slow-scroll floor, launch-speed
   │          smoothing filter; 50 ms launch transition, tau = 0.204 s exponential coast,
   │          deceleration cap, <= 2 ms sub-stepped integration, touch/modifier/focus cancel)
   ├─> FSM 5: Multi-finger drag (3-finger or 4-finger drag; 20 ms / 1.8 mm arming holdoff,
@@ -132,7 +133,7 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 
 | Type | Role and key invariants |
 | --- | --- |
-| `tpp_device_info_t` | Pad dimensions (`width_mm`, `height_mm > 0`), optional `lookback_ns` (`0` uses `8.5 ms`), and `is_buttonpad`. Zero-initialize (`= {0}`) before setting required fields. |
+| `tpp_device_info_t` | Pad dimensions (`width_mm`, `height_mm > 0`), optional `lookback_ns` (`0` uses `8.5 ms`), `is_buttonpad`, and logical axis spans (`x_counts`, `y_counts`; `0` disables quantization smoothing on that axis; `40` bytes). Zero-initialize (`= {0}`) before setting required fields. |
 | `tpp_config_t` | Runtime user settings (`80` bytes; validated by `tpp_config_validate()`). Grouped below by domain. |
 | `tpp_contact_t` / `tpp_contact_state_t` | One multitouch contact (`id`, `state`, `x_mm`, `y_mm`, `size`; `32` bytes). Emit `TPP_CONTACT_MAKE_TOUCH` on first touch frame, then `TPP_CONTACT_TOUCHING`. |
 | `tpp_modifier_t` | Held modifier bitmask (`TPP_MOD_CTRL`, `ALT`, `SUPER`, `SHIFT`). `CTRL`, `ALT`, and `SUPER` cancel momentum; `SHIFT` does not. |
@@ -175,12 +176,12 @@ Callers that tune low-level physics parameters or run conformance checks can inc
 * `bool tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out, size_t out_size)`
 * `bool tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params, size_t params_size)`
 
-Device geometry (`width_mm`, `height_mm`) and `natural_scroll` stay owned by `tpp_device_info_t` and `tpp_config_t`, so applying tuned or default `tpp_params_t` never overwrites them.
+Device geometry (`width_mm`, `height_mm`, `x_counts`, `y_counts`) and `natural_scroll` stay owned by `tpp_device_info_t` and `tpp_config_t`, so applying tuned or default `tpp_params_t` never overwrites them.
 
 ### Pure `evdev` decoder ([include/touchpadphysics-evdev.h](../include/touchpadphysics-evdev.h) + [include/touchpadphysics-evdev-linux.h](../include/touchpadphysics-evdev-linux.h))
 
 Compositors that do not already decode raw `ABS_MT_*` streams can use the companion decoder without pulling in `libevdev`:
-* [include/touchpadphysics-evdev.h](../include/touchpadphysics-evdev.h) (`src/evdev_decoder.c`): pure, OS-independent state machine (`tpp_evdev_decoder_create`, `tpp_evdev_decoder_feed`, `tpp_evdev_decoder_sync_slot`, `tpp_evdev_decoder_set_current_slot`, `tpp_evdev_caps_to_device_info`) that handles MT slot tracking, Y-axis inversion, hover-to-touch transitions, and `MT_TOOL_PALM` detection with zero syscalls. `tpp_evdev_frame_t` reports `ev_time_ns` on `CLOCK_MONOTONIC` (without decoding `EV_MSC` / `MSC_TIMESTAMP`), which callers pass for both `t_ns` and `hw_t_ns` in `tpp_push_contacts()`. Passing the resolved `tpp_device_info_t` to `tpp_evdev_decoder_create(&caps, &dev)` keeps decoder coordinate scaling synchronized with `tpp_engine_create(&dev, &cfg)` when applying `libinput_device_get_size()` overrides; passing `dev == NULL` derives dimensions from `caps`.
+* [include/touchpadphysics-evdev.h](../include/touchpadphysics-evdev.h) (`src/evdev_decoder.c`): pure, OS-independent state machine (`tpp_evdev_decoder_create`, `tpp_evdev_decoder_feed`, `tpp_evdev_decoder_sync_slot`, `tpp_evdev_decoder_set_current_slot`, `tpp_evdev_caps_to_device_info`) that handles MT slot tracking, Y-axis inversion, hover-to-touch transitions, and `MT_TOOL_PALM` detection with zero syscalls. `tpp_evdev_frame_t` reports `ev_time_ns` on `CLOCK_MONOTONIC` (without decoding `EV_MSC` / `MSC_TIMESTAMP`), which callers pass for both `t_ns` and `hw_t_ns` in `tpp_push_contacts()`. `tpp_evdev_caps_to_device_info()` populates `x_counts` and `y_counts` from the logical `max - min` spans, so those fields remain valid without rescaling when a compositor overrides `width_mm` and `height_mm` from `libinput_device_get_size()`. Passing the resolved `tpp_device_info_t` to `tpp_evdev_decoder_create(&caps, &dev)` keeps decoder coordinate scaling synchronized with `tpp_engine_create(&dev, &cfg)`; passing `dev == NULL` derives dimensions from `caps`.
 * [include/touchpadphysics-evdev-linux.h](../include/touchpadphysics-evdev-linux.h): header-only `static inline` helpers (`tpp_evdev_caps_from_fd`, `tpp_evdev_caps_from_linux_probe`, `tpp_evdev_sync_from_fd`, `tpp_evdev_set_monotonic_clock`) that read `EVIOCGABS` / `EVIOCGBIT` / `EVIOCGPROP` / `EVIOCGMTSLOTS` and set `CLOCK_MONOTONIC` on an fd the compositor opened via `logind`/`seatd`, keeping `libtouchpadphysics.so` strictly syscall-free.
 
 ---

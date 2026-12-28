@@ -16,6 +16,8 @@ extern "C" {
 typedef struct {
     double width_mm;
     double height_mm;
+    double x_step_mm;
+    double y_step_mm;
 } tpp_pad_geometry_t;
 
 typedef struct {
@@ -158,6 +160,7 @@ typedef struct {
     uint64_t prev_hw_ns;
     tpp_vec2_t anchor_mm;
     tpp_vec2_t prev_centroid_mm;
+    tpp_vec2_t smooth_centroid_mm;
     double speed_ema_mm_s;
     tpp_vec2_t launch_vel_stage1;
     tpp_vec2_t launch_vel_stage2;
@@ -252,6 +255,7 @@ void tpp_model_init(tpp_model_t *model,
                     bool natural_scroll,
                     const tpp_params_t *params);
 void tpp_model_init_macos_default(tpp_model_t *model);
+void tpp_model_set_step_mm(tpp_model_t *model, double x_step_mm, double y_step_mm);
 void tpp_model_set_natural_scroll(tpp_model_t *model, bool natural_scroll);
 void tpp_model_set_accel_profile(tpp_model_t *model, tpp_accel_profile_t profile);
 void tpp_model_set_scroll_method(tpp_model_t *model, tpp_scroll_method_t method);

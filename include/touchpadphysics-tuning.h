@@ -64,6 +64,9 @@ typedef struct {
     double speed_ema_s;
     double low_rate_pt_s;
     double low_knee_mm_s;
+    double smooth_min_step_mm;
+    double smooth_min_cutoff_hz;
+    double smooth_cutoff_slope;
     bool quantize_integers;
     tpp_curve_t curve;
 } tpp_scroll_params_t;

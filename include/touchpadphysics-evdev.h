@@ -81,7 +81,7 @@ _Static_assert(offsetof(tpp_evdev_frame_t, buttons) == 344, "tpp_evdev_frame_t.b
 _Static_assert(sizeof(tpp_evdev_frame_t) == 472, "tpp_evdev_frame_t size mismatch");
 #endif
 
-/* Derive tpp_device_info_t physical dimensions and buttonpad flag from evdev capabilities. */
+/* Derive tpp_device_info_t physical dimensions, logical spans, and buttonpad flag from evdev capabilities. */
 TPP_API void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info_t *dev_out);
 
 /* Create a pure, zero-syscall evdev Type B multitouch decoder.

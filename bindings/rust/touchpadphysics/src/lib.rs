@@ -21,13 +21,16 @@ pub const DEFAULT_LOOKBACK_NS: u64 = sys::TPP_DEFAULT_LOOKBACK_NS;
 /// [`EvdevDecoder::new`].
 ///
 /// Both `width_mm` and `height_mm` must be finite and greater than zero. Setting `lookback_ns`
-/// to `0` applies [`DEFAULT_LOOKBACK_NS`].
+/// to `0` applies [`DEFAULT_LOOKBACK_NS`]. `x_counts` and `y_counts` hold the logical axis spans
+/// (`max - min`) for coarse-sensor scroll smoothing; `0` disables smoothing on that axis.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct DeviceInfo {
     pub width_mm: f64,
     pub height_mm: f64,
     pub lookback_ns: u64,
     pub is_buttonpad: bool,
+    pub x_counts: u32,
+    pub y_counts: u32,
 }
 
 impl From<DeviceInfo> for sys::tpp_device_info_t {
@@ -37,6 +40,9 @@ impl From<DeviceInfo> for sys::tpp_device_info_t {
             height_mm: d.height_mm,
             lookback_ns: d.lookback_ns,
             is_buttonpad: d.is_buttonpad,
+            reserved: [0; 7],
+            x_counts: d.x_counts,
+            y_counts: d.y_counts,
         }
     }
 }
@@ -48,6 +54,8 @@ impl From<sys::tpp_device_info_t> for DeviceInfo {
             height_mm: d.height_mm,
             lookback_ns: d.lookback_ns,
             is_buttonpad: d.is_buttonpad,
+            x_counts: d.x_counts,
+            y_counts: d.y_counts,
         }
     }
 }
@@ -766,6 +774,8 @@ mod tests {
             height_mm: 80.0,
             lookback_ns: 0,
             is_buttonpad: true,
+            x_counts: 0,
+            y_counts: 0,
         }
     }
 
@@ -1189,6 +1199,21 @@ mod tests {
         let dev = caps.to_device_info();
         assert!((dev.width_mm - 120.0).abs() < 1e-6);
         assert!((dev.height_mm - 80.0).abs() < 1e-6);
+        assert_eq!(dev.x_counts, 1200);
+        assert_eq!(dev.y_counts, 800);
+
+        let offset_caps = EvdevCaps {
+            x_min: -50,
+            x_max: 1287,
+            x_res: 0,
+            y_min: 100,
+            y_max: 976,
+            y_res: 0,
+            ..caps
+        };
+        let offset_dev = offset_caps.to_device_info();
+        assert_eq!(offset_dev.x_counts, 1337);
+        assert_eq!(offset_dev.y_counts, 876);
 
         let mut dec = EvdevDecoder::new(caps, None).expect("valid decoder");
         let t = 1_000_000_000u64;
@@ -1241,6 +1266,8 @@ mod tests {
             height_mm: 75.0,
             lookback_ns: 0,
             is_buttonpad: true,
+            x_counts: dev.x_counts,
+            y_counts: dev.y_counts,
         };
         let mut override_dec =
             EvdevDecoder::new(caps, Some(override_dev)).expect("valid override decoder");

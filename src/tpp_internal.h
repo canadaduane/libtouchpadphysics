@@ -1,6 +1,7 @@
 #ifndef TPP_INTERNAL_H
 #define TPP_INTERNAL_H
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -12,6 +13,12 @@ extern "C" {
 
 #define TPP_BOTTOM_STRIP_MAX_HEIGHT_MM 10.0
 #define TPP_BOTTOM_STRIP_HEIGHT_RATIO  0.15
+
+static inline bool tpp_device_info_is_valid(const tpp_device_info_t *dev) {
+    return dev != NULL &&
+           isfinite(dev->width_mm) && isfinite(dev->height_mm) &&
+           dev->width_mm > 0.0 && dev->height_mm > 0.0;
+}
 
 static inline bool tpp_contact_is_touching(int32_t state) {
     return state == TPP_CONTACT_MAKE_TOUCH || state == TPP_CONTACT_TOUCHING;

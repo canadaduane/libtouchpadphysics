@@ -57,7 +57,7 @@ Using a stack-allocated, fixed-capacity ordered `tpp_event_batch_t` holding tagg
 Whenever two structs hold the same fact, callers eventually update one and forget the other.
 
 - **One owner per category of data:**
-  - `tpp_device_info_t` owns touchpad geometry (`width_mm`, `height_mm`) for both `EvdevDecoder` and `Engine`.
+  - `tpp_device_info_t` owns touchpad geometry (`width_mm`, `height_mm`, `x_counts`, `y_counts`) for both `EvdevDecoder` and `Engine`. Keeping logical counts separate from physical dimensions means overriding `width_mm` and `height_mm` from `libinput_device_get_size()` leaves `x_counts` and `y_counts` exact without rescaling.
   - `tpp_config_t` owns runtime user settings (`natural_scroll`, scales, timeouts, feature toggles).
   - `tpp_params_t` in [touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h) owns only hardware-independent physics tuning knobs. Removing `pad_width_mm`, `pad_height_mm`, and `scroll_natural_sign` from `tpp_params_t` prevented `tpp_params_default()` + `tpp_engine_set_params()` from silently overwriting a touchpad's real dimensions or reversing `natural_scroll`.
 - **Narrow FSM parameter arguments and decouple sibling FSMs.**

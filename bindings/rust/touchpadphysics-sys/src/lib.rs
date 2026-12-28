@@ -102,6 +102,9 @@ pub struct tpp_device_info_t {
     pub height_mm: f64,
     pub lookback_ns: u64,
     pub is_buttonpad: bool,
+    pub reserved: [u8; 7],
+    pub x_counts: u32,
+    pub y_counts: u32,
 }
 
 #[repr(C)]
@@ -369,11 +372,14 @@ mod tests {
 
     #[test]
     fn ffi_layout_matches_c11_abi() {
-        assert_eq!(size_of::<tpp_device_info_t>(), 32);
+        assert_eq!(size_of::<tpp_device_info_t>(), 40);
         assert_eq!(offset_of!(tpp_device_info_t, width_mm), 0);
         assert_eq!(offset_of!(tpp_device_info_t, height_mm), 8);
         assert_eq!(offset_of!(tpp_device_info_t, lookback_ns), 16);
         assert_eq!(offset_of!(tpp_device_info_t, is_buttonpad), 24);
+        assert_eq!(offset_of!(tpp_device_info_t, reserved), 25);
+        assert_eq!(offset_of!(tpp_device_info_t, x_counts), 32);
+        assert_eq!(offset_of!(tpp_device_info_t, y_counts), 36);
 
         assert_eq!(size_of::<tpp_config_t>(), 80);
         assert_eq!(offset_of!(tpp_config_t, pointer_scale), 0);

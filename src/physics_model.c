@@ -8,6 +8,8 @@
 #define TPP_MACOS_PAD_HEIGHT_MM              96.0
 #define TPP_MODEL_MIN_DT_S                   0.001
 #define TPP_MODEL_MAX_DT_S                   0.1
+#define TPP_MODEL_TWO_PI                     6.28318530717958647692
+#define TPP_MODEL_SCROLL_SMOOTH_SNAP_MM      5e-4
 #define TPP_MODEL_MIN_ENTRY_VY_DT_S          0.002
 #define TPP_MODEL_MOMENTUM_MAX_SUBSTEP_S     0.002
 #define TPP_MODEL_STATIONARY_PAUSE_S         0.080
@@ -292,6 +294,9 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->scroll.speed_ema_s = 0.00837; /* matches 0.615 per-frame weight at 125 Hz */
     params->scroll.low_rate_pt_s = 210.0;
     params->scroll.low_knee_mm_s = 9.0;
+    params->scroll.smooth_min_step_mm = 0.025;
+    params->scroll.smooth_min_cutoff_hz = 4.0;
+    params->scroll.smooth_cutoff_slope = 0.4;
     /* Continuous fractional Wayland logical pixels by default. */
     params->scroll.quantize_integers = false;
     params->scroll.curve.x_scale = 0.0245;
@@ -380,6 +385,9 @@ bool tpp_params_validate(const tpp_params_t *params) {
         !is_nonneg(scroll->speed_ema_s) ||
         !is_nonneg(scroll->low_rate_pt_s) ||
         !is_nonneg(scroll->low_knee_mm_s) ||
+        !is_nonneg(scroll->smooth_min_step_mm) ||
+        !is_nonneg(scroll->smooth_min_cutoff_hz) ||
+        !is_nonneg(scroll->smooth_cutoff_slope) ||
         !validate_curve(&scroll->curve)) {
         return false;
     }
@@ -446,6 +454,12 @@ void tpp_model_init_macos_default(tpp_model_t *model) {
     tpp_params_default(&params, sizeof(params));
     params.scroll.quantize_integers = true;
     tpp_model_init(model, TPP_MACOS_PAD_WIDTH_MM, TPP_MACOS_PAD_HEIGHT_MM, true, &params);
+}
+
+void tpp_model_set_step_mm(tpp_model_t *model, double x_step_mm, double y_step_mm) {
+    if (!model) return;
+    model->geometry.x_step_mm = (isfinite(x_step_mm) && x_step_mm > 0.0) ? x_step_mm : 0.0;
+    model->geometry.y_step_mm = (isfinite(y_step_mm) && y_step_mm > 0.0) ? y_step_mm : 0.0;
 }
 
 void tpp_model_set_natural_scroll(tpp_model_t *model, bool natural_scroll) {
@@ -1247,6 +1261,55 @@ static void scroll_active_reset_velocity(tpp_scroll_active_t *active) {
     active->launch_vel_slow.y = 0.0;
 }
 
+static void scroll_active_reset_smooth(tpp_scroll_active_t *active, tpp_vec2_t centroid) {
+    active->smooth_centroid_mm = centroid;
+}
+
+static double smooth_scroll_axis(double cur,
+                                 double raw,
+                                 double step_mm,
+                                 double dt_s,
+                                 double tau_s) {
+    double next = zoh_1pole(cur, raw, dt_s, tau_s);
+    next = clamp_d(next, raw - step_mm, raw + step_mm);
+    /* Snap to raw so halted fingers settle to exact 0.0 pt instead of decaying asymptotically. */
+    if (fabs(raw - next) <= TPP_MODEL_SCROLL_SMOOTH_SNAP_MM) {
+        return raw;
+    }
+    return next;
+}
+
+/* Share the 2D speed_ema_mm_s cutoff across X and Y so diagonal scrolls stay phase-locked. */
+static tpp_vec2_t smooth_scroll_centroid(const tpp_pad_geometry_t *geom,
+                                         const tpp_scroll_params_t *scroll_params,
+                                         tpp_scroll_active_t *active,
+                                         tpp_vec2_t raw_centroid,
+                                         double dt_s) {
+    bool smooth_x = (scroll_params->smooth_min_cutoff_hz > 0.0 &&
+                     geom->x_step_mm > scroll_params->smooth_min_step_mm);
+    bool smooth_y = (scroll_params->smooth_min_cutoff_hz > 0.0 &&
+                     geom->y_step_mm > scroll_params->smooth_min_step_mm);
+    if (!smooth_x && !smooth_y) {
+        active->smooth_centroid_mm = raw_centroid;
+        return raw_centroid;
+    }
+
+    double cutoff_hz = scroll_params->smooth_min_cutoff_hz +
+                       scroll_params->smooth_cutoff_slope * active->speed_ema_mm_s;
+    double tau_s = 1.0 / (TPP_MODEL_TWO_PI * cutoff_hz);
+
+    tpp_vec2_t out = {
+        smooth_x ? smooth_scroll_axis(active->smooth_centroid_mm.x, raw_centroid.x,
+                                      geom->x_step_mm, dt_s, tau_s)
+                 : raw_centroid.x,
+        smooth_y ? smooth_scroll_axis(active->smooth_centroid_mm.y, raw_centroid.y,
+                                      geom->y_step_mm, dt_s, tau_s)
+                 : raw_centroid.y
+    };
+    active->smooth_centroid_mm = out;
+    return out;
+}
+
 static void scroll_fsm_reset_to_idle(tpp_scroll_fsm_t *scroll) {
     scroll->state = TPP_SCROLL_IDLE;
     memset(&scroll->active, 0, sizeof(scroll->active));
@@ -1436,6 +1499,7 @@ static void scroll_fsm_unlock(const tpp_scroll_params_t *scroll_params,
     }
     scroll->state = active_state;
     active->anchor_mm = centroid;
+    scroll_active_reset_smooth(active, centroid);
     /* Offset anchor behind the unlock direction so the first forward move passes 1:1. */
     double deadband_mm = (scroll_params->breakout_mm > 0.0) ? scroll_params->breakout_mm : 0.0;
     if (unlock_dx_mm > 1e-6) active->anchor_mm.x -= deadband_mm;
@@ -1464,7 +1528,8 @@ static void scroll_try_unlock(const tpp_scroll_params_t *scroll_params,
     }
 }
 
-static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
+static void scroll_fsm_step_point(const tpp_pad_geometry_t *geom,
+                                  const tpp_scroll_params_t *scroll_params,
                                   const tpp_momentum_params_t *mom_params,
                                   double natural_sign,
                                   tpp_scroll_fsm_t *scroll,
@@ -1496,6 +1561,7 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
         scroll->active.anchor_mm = centroid;
         scroll->active.prev_hw_ns = hw_t_ns;
         scroll->active.prev_centroid_mm = centroid;
+        scroll_active_reset_smooth(&scroll->active, centroid);
         if (!needs_hold) {
             scroll->state = active_state;
             out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
@@ -1521,6 +1587,7 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
         active->contact_ids[0] = id0;
         active->contact_ids[1] = id1;
         active->anchor_mm = centroid;
+        scroll_active_reset_smooth(active, centroid);
         out->scroll_phase = is_active ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
     } else {
         double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
@@ -1536,6 +1603,7 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
                                   hw_t_ns, centroid, cancel_dir, out);
             } else {
                 active->anchor_mm = centroid;
+                scroll_active_reset_smooth(active, centroid);
                 out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
             }
         } else {
@@ -1560,8 +1628,11 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
                 scroll_try_unlock(scroll_params, natural_sign, scroll, active_state,
                                   hw_t_ns, centroid, cancel_dir, out);
             } else {
+                tpp_vec2_t smooth_point =
+                    smooth_scroll_centroid(geom, scroll_params, active, centroid, dt_s);
                 tpp_vec2_t step =
-                    apply_axis_deadband(centroid, &active->anchor_mm, scroll_params->breakout_mm);
+                    apply_axis_deadband(smooth_point, &active->anchor_mm,
+                                        scroll_params->breakout_mm);
                 double signed_dx_mm = step.x * natural_sign;
                 double signed_dy_mm = -step.y * natural_sign;
 
@@ -1626,13 +1697,14 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
     tpp_scroll_state_t hold_state =
         in_bezel ? TPP_SCROLL_HOLD_TWO_FINGER_BEZEL : TPP_SCROLL_HOLD_TWO_FINGER_NORMAL;
     double hold_s = in_bezel ? scroll_params->bezel_holdoff_s : scroll_params->holdoff_s;
-    scroll_fsm_step_point(scroll_params, mom_params, natural_sign, scroll,
+    scroll_fsm_step_point(geom, scroll_params, mom_params, natural_sign, scroll,
                           hold_state, TPP_SCROLL_ACTIVE_TWO_FINGER, hw_t_ns,
                           c0->contact.id, c1->contact.id, centroid, min_size,
                           hold_s, in_bezel, cancel_dir, out);
 }
 
-static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
+static void edge_scroll_fsm_step(const tpp_pad_geometry_t *geom,
+                                 const tpp_scroll_params_t *scroll_params,
                                  const tpp_momentum_params_t *mom_params,
                                  double natural_sign,
                                  tpp_scroll_fsm_t *scroll,
@@ -1641,7 +1713,7 @@ static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
                                  const tpp_vec2_t *cancel_dir,
                                  tpp_model_output_t *out) {
     tpp_vec2_t point = { 0.0, c0->contact.y_mm };
-    scroll_fsm_step_point(scroll_params, mom_params, natural_sign, scroll,
+    scroll_fsm_step_point(geom, scroll_params, mom_params, natural_sign, scroll,
                           TPP_SCROLL_HOLD_EDGE, TPP_SCROLL_ACTIVE_EDGE, hw_t_ns,
                           c0->contact.id, c0->contact.id, point, c0->contact.size,
                           scroll_params->holdoff_s, false, cancel_dir, out);
@@ -2140,7 +2212,7 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                             &eligible[0], &eligible[1], cancel_dir, out);
             break;
         case TPP_MODE_EDGE_SCROLL:
-            edge_scroll_fsm_step(&model->params.scroll, &model->params.momentum,
+            edge_scroll_fsm_step(&model->geometry, &model->params.scroll, &model->params.momentum,
                                  model->scroll_natural_sign, &model->scroll, hw_t_ns,
                                  &eligible[0], cancel_dir, out);
             break;

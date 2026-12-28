@@ -7,11 +7,14 @@
 #include "touchpadphysics-evdev-linux.h"
 
 /* ABI layout assertions shared with Rust bindings and trace replay tooling. */
-_Static_assert(sizeof(tpp_device_info_t) == 32, "tpp_device_info_t size");
+_Static_assert(sizeof(tpp_device_info_t) == 40, "tpp_device_info_t size");
 _Static_assert(offsetof(tpp_device_info_t, width_mm) == 0, "tpp_device_info_t.width_mm");
 _Static_assert(offsetof(tpp_device_info_t, height_mm) == 8, "tpp_device_info_t.height_mm");
 _Static_assert(offsetof(tpp_device_info_t, lookback_ns) == 16, "tpp_device_info_t.lookback_ns");
 _Static_assert(offsetof(tpp_device_info_t, is_buttonpad) == 24, "tpp_device_info_t.is_buttonpad");
+_Static_assert(offsetof(tpp_device_info_t, reserved) == 25, "tpp_device_info_t.reserved");
+_Static_assert(offsetof(tpp_device_info_t, x_counts) == 32, "tpp_device_info_t.x_counts");
+_Static_assert(offsetof(tpp_device_info_t, y_counts) == 36, "tpp_device_info_t.y_counts");
 
 _Static_assert(sizeof(tpp_config_t) == 80, "tpp_config_t size");
 _Static_assert(offsetof(tpp_config_t, pointer_scale) == 0, "tpp_config_t.pointer_scale");
@@ -146,10 +149,28 @@ static void test_invalid_caps_and_device_info(void) {
     TPP_CHECK_NEAR(info.height_mm, 80.0, 1e-6);
     TPP_CHECK_EQ_U64(info.lookback_ns, 0);
     TPP_CHECK(info.is_buttonpad);
+    TPP_CHECK_EQ_U64(info.x_counts, 1200);
+    TPP_CHECK_EQ_U64(info.y_counts, 800);
 }
 
 static void test_device_info_override_and_validation(void) {
     tpp_evdev_caps_t caps = sample_caps();
+
+    /* Non-zero axis minimums and zero kernel resolution still derive exact logical counts. */
+    tpp_evdev_caps_t offset_caps = caps;
+    offset_caps.x_min = -100;
+    offset_caps.x_max = 1237;
+    offset_caps.x_res = 0;
+    offset_caps.y_min = 50;
+    offset_caps.y_max = 926;
+    offset_caps.y_res = 0;
+    tpp_device_info_t offset_info;
+    tpp_evdev_caps_to_device_info(&offset_caps, &offset_info);
+    TPP_CHECK_NEAR(offset_info.width_mm, 100.0, 1e-6);
+    TPP_CHECK_NEAR(offset_info.height_mm, 70.0, 1e-6);
+    TPP_CHECK_EQ_U64(offset_info.x_counts, 1337);
+    TPP_CHECK_EQ_U64(offset_info.y_counts, 876);
+
     tpp_device_info_t bad_dev = { .width_mm = 0.0, .height_mm = 75.0, .lookback_ns = 0, .is_buttonpad = true };
     TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
 

@@ -472,6 +472,14 @@ static void feed_contact_frame(tpp_engine_t *engine,
     }
 }
 
+static void sync_model_step_mm(tpp_engine_t *engine) {
+    double x_step_mm = (engine->dev.x_counts > 0U)
+        ? (engine->dev.width_mm / (double)engine->dev.x_counts) : 0.0;
+    double y_step_mm = (engine->dev.y_counts > 0U)
+        ? (engine->dev.height_mm / (double)engine->dev.y_counts) : 0.0;
+    tpp_model_set_step_mm(&engine->model, x_step_mm, y_step_mm);
+}
+
 static tpp_multifinger_drag_event_t sync_model_config(tpp_engine_t *engine) {
     tpp_model_set_natural_scroll(&engine->model, engine->cfg.natural_scroll);
     tpp_model_set_accel_profile(&engine->model, (tpp_accel_profile_t)engine->cfg.accel_profile);
@@ -526,11 +534,7 @@ bool tpp_config_validate(const tpp_config_t *cfg) {
 }
 
 tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg) {
-    if (!dev) return NULL;
-    if (!isfinite(dev->width_mm) || !isfinite(dev->height_mm) ||
-        dev->width_mm <= 0.0 || dev->height_mm <= 0.0) {
-        return NULL;
-    }
+    if (!tpp_device_info_is_valid(dev)) return NULL;
     if (cfg && !tpp_config_validate(cfg)) {
         return NULL;
     }
@@ -550,6 +554,7 @@ tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t
                    dev->height_mm,
                    engine->cfg.natural_scroll,
                    NULL);
+    sync_model_step_mm(engine);
     sync_model_config(engine);
     tpp_resampler_init(&engine->resampler, dev->lookback_ns);
     tpp_tap_click_init(&engine->tap_click);
@@ -635,6 +640,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
                    engine->dev.height_mm,
                    engine->cfg.natural_scroll,
                    &saved_params);
+    sync_model_step_mm(engine);
     sync_model_config(engine);
     tpp_resampler_init(&engine->resampler, engine->dev.lookback_ns);
     tpp_tap_click_init(&engine->tap_click);
