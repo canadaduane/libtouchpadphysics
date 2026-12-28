@@ -83,16 +83,21 @@ static void refresh_verify_budget(tpp_engine_t *engine) {
         engine->telemetry_observed_tail_ns, engine->telemetry_margin_ns, ceiling_ns);
 }
 
-static bool contact_id_is_live_in_latest(const tpp_engine_t *engine, int32_t contact_id) {
+static bool contact_is_valid_touch(const tpp_contact_t *c) {
+    return tpp_contact_is_touching(c->state) && isfinite(c->x_mm) && isfinite(c->y_mm);
+}
+
+static const tpp_contact_t *find_live_contact_in_latest(const tpp_engine_t *engine,
+                                                        int32_t contact_id) {
     const tpp_resampler_slot_t *latest = tpp_resampler_latest(&engine->resampler);
-    if (!latest) return false;
+    if (!latest) return NULL;
     for (int i = 0; i < latest->n_contacts; i++) {
         if (latest->contacts[i].id == contact_id &&
-            tpp_contact_is_touching(latest->contacts[i].state)) {
-            return true;
+            contact_is_valid_touch(&latest->contacts[i])) {
+            return &latest->contacts[i];
         }
     }
-    return false;
+    return NULL;
 }
 
 static tpp_telemetry_cache_entry_t *telemetry_cache_find(tpp_engine_t *engine, int32_t contact_id) {
@@ -136,7 +141,7 @@ static tpp_telemetry_cache_entry_t *telemetry_cache_get_or_alloc(tpp_engine_t *e
         int32_t cid = engine->telemetry_cache[i].contact_id;
         bool protected_id = tpp_tap_click_has_anchor(&engine->tap_click, cid) ||
                             tpp_model_contact_touchdown_pos(&engine->model, cid, NULL, NULL) ||
-                            contact_id_is_live_in_latest(engine, cid);
+                            find_live_contact_in_latest(engine, cid) != NULL;
         if (!protected_id &&
             (evict_unprotected < 0 ||
              engine->telemetry_cache[i].last_seen_seq <
@@ -432,10 +437,6 @@ static void update_gesture_actions(tpp_engine_t *engine,
         batch_emit_gesture_swipe_end(out, engine->active_gesture_fingers, false);
         engine->active_gesture_fingers = 0;
     }
-}
-
-static bool contact_is_valid_touch(const tpp_contact_t *c) {
-    return tpp_contact_is_touching(c->state) && isfinite(c->x_mm) && isfinite(c->y_mm);
 }
 
 static int collect_tap_contacts(const tpp_engine_t *engine,
@@ -1038,19 +1039,6 @@ static bool demand_contains_id(const tpp_telemetry_demand_t *demand, int32_t con
     return false;
 }
 
-static const tpp_contact_t *find_live_contact_in_latest(const tpp_engine_t *engine,
-                                                        int32_t contact_id) {
-    const tpp_resampler_slot_t *latest = tpp_resampler_latest(&engine->resampler);
-    if (!latest) return NULL;
-    for (int i = 0; i < latest->n_contacts; i++) {
-        if (latest->contacts[i].id == contact_id &&
-            contact_is_valid_touch(&latest->contacts[i])) {
-            return &latest->contacts[i];
-        }
-    }
-    return NULL;
-}
-
 void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
                                  tpp_telemetry_demand_t *out) {
     if (!out) return;
@@ -1063,6 +1051,8 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
         (engine->cfg.tap_to_click && engine->cfg.tap_drag && engine->cfg.tap_drag_timeout_s > 0.0)
             ? seconds_to_ns_clamped(engine->cfg.tap_drag_timeout_s)
             : 0ULL;
+    uint64_t tap_verify_extra_ns =
+        (tap_drag_ns > 0ULL) ? tap_drag_ns : engine->active_verify_budget_ns;
     uint64_t tap_max_dur_ns = seconds_to_ns_clamped(TPP_TAP_MAX_DURATION_S);
     uint64_t palm_deadline_ns = seconds_to_ns_clamped(tp->palm_verify_deadline_s);
 
@@ -1077,8 +1067,8 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
         } else if (tap->state == TPP_TAP_VERIFY_WAIT) {
             deadline_ns = tap->verify_deadline_ns;
         } else {
-            uint64_t extra = (tap_drag_ns > 0ULL) ? tap_drag_ns : engine->active_verify_budget_ns;
-            deadline_ns = add_ns_sat(add_ns_sat(tap->touch_down_ns, tap_max_dur_ns), extra);
+            deadline_ns = add_ns_sat(add_ns_sat(tap->touch_down_ns, tap_max_dur_ns),
+                                     tap_verify_extra_ns);
         }
 
         for (int i = 0; i < tap->n_anchors && out->count < TPP_MAX_CONTACTS; i++) {
@@ -1135,8 +1125,8 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
         dst->y_mm = c->y_mm;
         dst->touchdown_ns = td_ns;
         if (likely_new_tap) {
-            uint64_t extra = (tap_drag_ns > 0ULL) ? tap_drag_ns : engine->active_verify_budget_ns;
-            dst->deadline_ns = add_ns_sat(add_ns_sat(td_ns, tap_max_dur_ns), extra);
+            dst->deadline_ns = add_ns_sat(add_ns_sat(td_ns, tap_max_dur_ns),
+                                          tap_verify_extra_ns);
         } else {
             dst->deadline_ns = add_ns_sat(td_ns, palm_deadline_ns);
         }

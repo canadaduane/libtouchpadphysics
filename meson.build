@@ -186,15 +186,10 @@ if get_option('hardware_assist')
 
   test_pixart_protocol = executable(
     'test_pixart_protocol',
-    files(
-      'tests/test_pixart_protocol.c',
-      'hardware/drivers/pixart/pixart_protocol.c',
-      'hardware/src/assist_timing.c',
-      'hardware/src/assist_registry.c',
-      'hardware/src/heatmap.c',
-    ) + (host_machine.system() == 'linux' ? files('hardware/drivers/pixart/pixart_hidraw_linux.c') : []),
+    files('tests/test_pixart_protocol.c'),
     include_directories : [inc_dir, hw_inc_dir, pixart_inc_dir],
     c_args : warn_args,
+    link_with : libtouchpadphysics_hardware.get_static_lib(),
     dependencies : [m_dep, threads_dep],
   )
   test('hardware_pixart_protocol', test_pixart_protocol)

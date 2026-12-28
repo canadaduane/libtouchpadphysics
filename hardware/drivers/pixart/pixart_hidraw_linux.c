@@ -43,7 +43,6 @@ typedef struct {
 
     tpp_assist_timing_t timing;
     tpp_telemetry_demand_t pending_demand;
-    uint64_t demand_now_ns;
     bool demand_dirty;
 
     int32_t fulfilled_ids[PIXART_FULFILLED_CAP];
@@ -246,6 +245,20 @@ static void signal_notify_fd(int notify_fd) {
     (void)unused;
 }
 
+static void drain_notify_fd(int notify_fd) {
+    if (notify_fd < 0) return;
+    uint64_t val = 0ULL;
+    ssize_t unused = read(notify_fd, &val, sizeof(val));
+    (void)unused;
+}
+
+static void clear_session_state_locked(pixart_linux_t *px) {
+    px->fulfilled_count = 0;
+    px->fulfilled_head = 0;
+    px->result_count = 0;
+    drain_notify_fd(px->notify_fd);
+}
+
 static void *pixart_worker_main(void *arg) {
     pixart_linux_t *px = (pixart_linux_t *)arg;
     uint8_t raw_buf[TPP_PIXART_MAX_CHUNKS * TPP_PIXART_BURST_PAYLOAD];
@@ -327,36 +340,34 @@ static void *pixart_probe_evdev(const char *evdev_sysname,
         return NULL;
     }
 
-    int fd = open(hidraw_path, O_RDWR | O_CLOEXEC);
+    int fd = -1;
+    int efd = -1;
+    pixart_linux_t *px = NULL;
+    bool mu_init = false;
+    bool cv_init = false;
+    tpp_assist_probe_status_t err_status = TPP_ASSIST_PROBE_IO_ERROR;
+
+    fd = open(hidraw_path, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
-        if (status_out) {
-            *status_out = (errno == EACCES || errno == EPERM)
-                ? TPP_ASSIST_PROBE_NO_PERMISSION
-                : TPP_ASSIST_PROBE_IO_ERROR;
-        }
-        return NULL;
+        err_status = (errno == EACCES || errno == EPERM)
+            ? TPP_ASSIST_PROBE_NO_PERMISSION
+            : TPP_ASSIST_PROBE_IO_ERROR;
+        goto fail;
     }
 
     uint32_t rows = 0U, cols = 0U;
     if (!pixart_probe_device_registers(fd, &rows, &cols)) {
-        close(fd);
-        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
-        return NULL;
+        goto fail;
     }
 
-    int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (efd < 0) {
-        close(fd);
-        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
-        return NULL;
+        goto fail;
     }
 
-    pixart_linux_t *px = (pixart_linux_t *)calloc(1, sizeof(*px));
+    px = (pixart_linux_t *)calloc(1, sizeof(*px));
     if (!px) {
-        close(efd);
-        close(fd);
-        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
-        return NULL;
+        goto fail;
     }
 
     memcpy(px->hidraw_path, hidraw_path, sizeof(px->hidraw_path));
@@ -372,33 +383,30 @@ static void *pixart_probe_evdev(const char *evdev_sysname,
     tpp_assist_timing_init(&px->timing, &opts->timing, TPP_PIXART_DEFAULT_EST_NS);
 
     if (pthread_mutex_init(&px->mu, NULL) != 0) {
-        close(efd);
-        close(fd);
-        free(px);
-        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
-        return NULL;
+        goto fail;
     }
+    mu_init = true;
+
     if (pthread_cond_init(&px->cv, NULL) != 0) {
-        pthread_mutex_destroy(&px->mu);
-        close(efd);
-        close(fd);
-        free(px);
-        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
-        return NULL;
+        goto fail;
     }
+    cv_init = true;
 
     if (pthread_create(&px->worker, NULL, pixart_worker_main, px) != 0) {
-        pthread_cond_destroy(&px->cv);
-        pthread_mutex_destroy(&px->mu);
-        close(efd);
-        close(fd);
-        free(px);
-        if (status_out) *status_out = TPP_ASSIST_PROBE_IO_ERROR;
-        return NULL;
+        goto fail;
     }
     px->worker_started = true;
     if (status_out) *status_out = TPP_ASSIST_PROBE_OK;
     return px;
+
+fail:
+    if (cv_init) pthread_cond_destroy(&px->cv);
+    if (mu_init) pthread_mutex_destroy(&px->mu);
+    free(px);
+    if (efd >= 0) close(efd);
+    if (fd >= 0) close(fd);
+    if (status_out) *status_out = err_status;
+    return NULL;
 }
 
 static void pixart_destroy(void *impl) {
@@ -444,11 +452,11 @@ static void pixart_update_demand(void *impl,
                                  uint64_t now_ns,
                                  const tpp_telemetry_demand_t *demand) {
     pixart_linux_t *px = (pixart_linux_t *)impl;
+    (void)now_ns;
     if (!px || !demand) return;
 
     pthread_mutex_lock(&px->mu);
     px->pending_demand = *demand;
-    px->demand_now_ns = now_ns;
     if (demand->count > 0U && !px->paused && px->hidraw_fd >= 0) {
         px->demand_dirty = true;
         pthread_cond_signal(&px->cv);
@@ -462,13 +470,8 @@ static int pixart_poll(void *impl, tpp_contact_telemetry_t *out_items, int max_i
     pixart_linux_t *px = (pixart_linux_t *)impl;
     if (!px || !out_items || max_items <= 0) return 0;
 
-    if (px->notify_fd >= 0) {
-        uint64_t val = 0ULL;
-        ssize_t unused = read(px->notify_fd, &val, sizeof(val));
-        (void)unused;
-    }
-
     pthread_mutex_lock(&px->mu);
+    drain_notify_fd(px->notify_fd);
     int take = (px->result_count < max_items) ? px->result_count : max_items;
     for (int i = 0; i < take; i++) {
         out_items[i] = px->results[i];
@@ -498,9 +501,7 @@ static void pixart_pause(void *impl) {
         close(px->hidraw_fd);
         px->hidraw_fd = -1;
     }
-    px->result_count = 0;
-    px->fulfilled_count = 0;
-    px->fulfilled_head = 0;
+    clear_session_state_locked(px);
     pthread_mutex_unlock(&px->mu);
 }
 
@@ -522,9 +523,7 @@ static void pixart_resume(void *impl) {
         }
     }
     tpp_assist_timing_reset(&px->timing);
-    px->fulfilled_count = 0;
-    px->fulfilled_head = 0;
-    px->result_count = 0;
+    clear_session_state_locked(px);
     px->paused = false;
     pthread_mutex_unlock(&px->mu);
 }
@@ -534,9 +533,7 @@ static void pixart_reset(void *impl) {
     if (!px) return;
     pthread_mutex_lock(&px->mu);
     tpp_assist_timing_reset(&px->timing);
-    px->fulfilled_count = 0;
-    px->fulfilled_head = 0;
-    px->result_count = 0;
+    clear_session_state_locked(px);
     px->demand_dirty = false;
     memset(&px->pending_demand, 0, sizeof(px->pending_demand));
     pthread_mutex_unlock(&px->mu);

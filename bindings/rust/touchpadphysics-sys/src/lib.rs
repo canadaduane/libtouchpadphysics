@@ -604,6 +604,30 @@ mod tests {
         assert_eq!(offset_of!(tpp_evdev_frame_t, reserved), 17);
         assert_eq!(offset_of!(tpp_evdev_frame_t, contacts), 24);
         assert_eq!(offset_of!(tpp_evdev_frame_t, buttons), 744);
+
+        assert_eq!(size_of::<tpp_telemetry_target_t>(), 48);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, contact_id), 0);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, reason), 4);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, wanted_flags), 8);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, reserved), 12);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, x_mm), 16);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, y_mm), 24);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, touchdown_ns), 32);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, deadline_ns), 40);
+
+        assert_eq!(size_of::<tpp_telemetry_demand_t>(), 488);
+        assert_eq!(offset_of!(tpp_telemetry_demand_t, count), 0);
+        assert_eq!(offset_of!(tpp_telemetry_demand_t, reserved), 4);
+        assert_eq!(offset_of!(tpp_telemetry_demand_t, targets), 8);
+
+        assert_eq!(size_of::<tpp_contact_telemetry_t>(), 48);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, contact_id), 0);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, flags), 4);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, sample_time_ns), 8);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, major_mm), 16);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, minor_mm), 24);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, orientation_rad), 32);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, pressure), 40);
     }
 
     #[test]

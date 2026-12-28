@@ -244,6 +244,39 @@ static bool has_palm_locked_anchor(const tpp_tap_click_t *tap, const tpp_tap_fra
     return false;
 }
 
+static int cancel_anchored_tap_state(tpp_tap_click_t *tap,
+                                     bool has_live_non_palm,
+                                     tpp_event_button_t *out_btns,
+                                     int max_btns,
+                                     bool *handled) {
+    if (handled) *handled = false;
+    switch (tap->state) {
+    case TPP_TAP_TOUCHING:
+    case TPP_TAP_TAPPED:
+    case TPP_TAP_VERIFY_WAIT:
+        reset_tap_tracking(tap);
+        if (has_live_non_palm) {
+            tap->state = TPP_TAP_DEAD;
+        }
+        if (handled) *handled = true;
+        return 0;
+
+    case TPP_TAP_DRAGGING_OR_DOUBLETAP:
+    case TPP_TAP_DRAGGING:
+    case TPP_TAP_DRAGGING_OR_RELEASE:
+        if (handled) *handled = true;
+        return abort_held_drag(tap, has_live_non_palm, out_btns, max_btns, 0);
+
+    case TPP_TAP_IDLE:
+    case TPP_TAP_DEAD:
+    case TPP_TAP_DRAGGING_WAIT:
+    case TPP_TAP_MULTIFINGER_DRAG:
+        return 0;
+    }
+
+    return 0;
+}
+
 static int cancel_if_anchored_palm_locked(tpp_tap_click_t *tap,
                                           int n_non_palm,
                                           const tpp_tap_frame_ctx_t *ctx,
@@ -254,39 +287,7 @@ static int cancel_if_anchored_palm_locked(tpp_tap_click_t *tap,
     if (!has_palm_locked_anchor(tap, ctx)) {
         return 0;
     }
-
-    switch (tap->state) {
-    case TPP_TAP_TOUCHING:
-        reset_tap_tracking(tap);
-        if (n_non_palm > 0) {
-            tap->state = TPP_TAP_DEAD;
-        }
-        *handled = true;
-        return 0;
-
-    case TPP_TAP_DRAGGING_OR_DOUBLETAP:
-    case TPP_TAP_DRAGGING:
-    case TPP_TAP_DRAGGING_OR_RELEASE:
-        *handled = true;
-        return abort_held_drag(tap, n_non_palm > 0, out_btns, max_btns, 0);
-
-    case TPP_TAP_TAPPED:
-    case TPP_TAP_VERIFY_WAIT:
-        reset_tap_tracking(tap);
-        if (n_non_palm > 0) {
-            tap->state = TPP_TAP_DEAD;
-        }
-        *handled = true;
-        return 0;
-
-    case TPP_TAP_IDLE:
-    case TPP_TAP_DEAD:
-    case TPP_TAP_DRAGGING_WAIT:
-    case TPP_TAP_MULTIFINGER_DRAG:
-        return 0;
-    }
-
-    return 0;
+    return cancel_anchored_tap_state(tap, n_non_palm > 0, out_btns, max_btns, handled);
 }
 
 static uint32_t resolve_tap_button(int max_fingers, uint32_t tap_button_map) {
@@ -992,28 +993,7 @@ int tpp_tap_click_on_telemetry(tpp_tap_click_t *tap,
     if (anchor_idx < 0) return 0;
 
     if (is_palm) {
-        switch (tap->state) {
-        case TPP_TAP_TOUCHING:
-        case TPP_TAP_TAPPED:
-        case TPP_TAP_VERIFY_WAIT:
-            reset_tap_tracking(tap);
-            if (has_live_non_palm) {
-                tap->state = TPP_TAP_DEAD;
-            }
-            return 0;
-
-        case TPP_TAP_DRAGGING_OR_DOUBLETAP:
-        case TPP_TAP_DRAGGING:
-        case TPP_TAP_DRAGGING_OR_RELEASE:
-            return abort_held_drag(tap, has_live_non_palm, out_btns, max_btns, 0);
-
-        case TPP_TAP_IDLE:
-        case TPP_TAP_DEAD:
-        case TPP_TAP_DRAGGING_WAIT:
-        case TPP_TAP_MULTIFINGER_DRAG:
-            return 0;
-        }
-        return 0;
+        return cancel_anchored_tap_state(tap, has_live_non_palm, out_btns, max_btns, NULL);
     }
 
     tap->anchors[anchor_idx].verified = true;

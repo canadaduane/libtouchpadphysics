@@ -51,6 +51,30 @@ _Static_assert(offsetof(tpp_contact_t, minor_mm) == 48, "tpp_contact_t.minor_mm"
 _Static_assert(offsetof(tpp_contact_t, orientation_rad) == 56, "tpp_contact_t.orientation_rad");
 _Static_assert(offsetof(tpp_contact_t, pressure) == 64, "tpp_contact_t.pressure");
 
+_Static_assert(sizeof(tpp_telemetry_target_t) == 48, "tpp_telemetry_target_t size");
+_Static_assert(offsetof(tpp_telemetry_target_t, contact_id) == 0, "tpp_telemetry_target_t.contact_id");
+_Static_assert(offsetof(tpp_telemetry_target_t, reason) == 4, "tpp_telemetry_target_t.reason");
+_Static_assert(offsetof(tpp_telemetry_target_t, wanted_flags) == 8, "tpp_telemetry_target_t.wanted_flags");
+_Static_assert(offsetof(tpp_telemetry_target_t, reserved) == 12, "tpp_telemetry_target_t.reserved");
+_Static_assert(offsetof(tpp_telemetry_target_t, x_mm) == 16, "tpp_telemetry_target_t.x_mm");
+_Static_assert(offsetof(tpp_telemetry_target_t, y_mm) == 24, "tpp_telemetry_target_t.y_mm");
+_Static_assert(offsetof(tpp_telemetry_target_t, touchdown_ns) == 32, "tpp_telemetry_target_t.touchdown_ns");
+_Static_assert(offsetof(tpp_telemetry_target_t, deadline_ns) == 40, "tpp_telemetry_target_t.deadline_ns");
+
+_Static_assert(sizeof(tpp_telemetry_demand_t) == 488, "tpp_telemetry_demand_t size");
+_Static_assert(offsetof(tpp_telemetry_demand_t, count) == 0, "tpp_telemetry_demand_t.count");
+_Static_assert(offsetof(tpp_telemetry_demand_t, reserved) == 4, "tpp_telemetry_demand_t.reserved");
+_Static_assert(offsetof(tpp_telemetry_demand_t, targets) == 8, "tpp_telemetry_demand_t.targets");
+
+_Static_assert(sizeof(tpp_contact_telemetry_t) == 48, "tpp_contact_telemetry_t size");
+_Static_assert(offsetof(tpp_contact_telemetry_t, contact_id) == 0, "tpp_contact_telemetry_t.contact_id");
+_Static_assert(offsetof(tpp_contact_telemetry_t, flags) == 4, "tpp_contact_telemetry_t.flags");
+_Static_assert(offsetof(tpp_contact_telemetry_t, sample_time_ns) == 8, "tpp_contact_telemetry_t.sample_time_ns");
+_Static_assert(offsetof(tpp_contact_telemetry_t, major_mm) == 16, "tpp_contact_telemetry_t.major_mm");
+_Static_assert(offsetof(tpp_contact_telemetry_t, minor_mm) == 24, "tpp_contact_telemetry_t.minor_mm");
+_Static_assert(offsetof(tpp_contact_telemetry_t, orientation_rad) == 32, "tpp_contact_telemetry_t.orientation_rad");
+_Static_assert(offsetof(tpp_contact_telemetry_t, pressure) == 40, "tpp_contact_telemetry_t.pressure");
+
 _Static_assert(sizeof(tpp_event_pointer_motion_t) == 16, "tpp_event_pointer_motion_t size");
 _Static_assert(offsetof(tpp_event_pointer_motion_t, dx) == 0, "tpp_event_pointer_motion_t.dx");
 _Static_assert(offsetof(tpp_event_pointer_motion_t, dy) == 8, "tpp_event_pointer_motion_t.dy");

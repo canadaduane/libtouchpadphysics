@@ -30,13 +30,11 @@ static int16_t uf_find(int16_t *parent, int16_t x) {
     return r;
 }
 
-static double cell_x_mm(const tpp_heatmap_geometry_t *geom, uint32_t col) {
-    double pitch_x = geom->width_mm / (double)geom->cols;
+static double cell_x_mm(double pitch_x, uint32_t col) {
     return ((double)col + 0.5) * pitch_x;
 }
 
-static double cell_y_mm(const tpp_heatmap_geometry_t *geom, uint32_t row) {
-    double pitch_y = geom->height_mm / (double)geom->rows;
+static double cell_y_mm(const tpp_heatmap_geometry_t *geom, double pitch_y, uint32_t row) {
     double from_top = ((double)row + 0.5) * pitch_y;
     return geom->origin_top_left ? (geom->height_mm - from_top) : from_top;
 }
@@ -166,7 +164,6 @@ int tpp_heatmap_segment(const int16_t *cells,
     }
 
     /* 3. Compress roots and gather distinct basins (up to TPP_HEATMAP_MAX_BLOBS). */
-    int16_t blob_roots[TPP_HEATMAP_MAX_BLOBS];
     double sum_w[TPP_HEATMAP_MAX_BLOBS];
     double sum_wx[TPP_HEATMAP_MAX_BLOBS];
     double sum_wy[TPP_HEATMAP_MAX_BLOBS];
@@ -180,6 +177,7 @@ int tpp_heatmap_segment(const int16_t *cells,
     }
 
     for (int r = 0; r < rows; r++) {
+        double y_mm = cell_y_mm(geom, pitch_y, (uint32_t)r);
         for (int c = 0; c < cols; c++) {
             int i = r * cols + c;
             if (label[i] < 0) continue;
@@ -190,7 +188,6 @@ int tpp_heatmap_segment(const int16_t *cells,
                 if (n_found >= TPP_HEATMAP_MAX_BLOBS) continue;
                 bidx = n_found++;
                 root_to_blob[root] = (int16_t)bidx;
-                blob_roots[bidx] = root;
                 sum_w[bidx] = 0.0;
                 sum_wx[bidx] = 0.0;
                 sum_wy[bidx] = 0.0;
@@ -199,8 +196,8 @@ int tpp_heatmap_segment(const int16_t *cells,
             }
             double w = (double)cells[i];
             sum_w[bidx] += w;
-            sum_wx[bidx] += w * cell_x_mm(geom, (uint32_t)c);
-            sum_wy[bidx] += w * cell_y_mm(geom, (uint32_t)r);
+            sum_wx[bidx] += w * cell_x_mm(pitch_x, (uint32_t)c);
+            sum_wy[bidx] += w * y_mm;
             if (w > peak_val[bidx]) peak_val[bidx] = w;
             cell_cnt[bidx]++;
         }
@@ -220,14 +217,15 @@ int tpp_heatmap_segment(const int16_t *cells,
     }
 
     for (int r = 0; r < rows; r++) {
+        double y_mm = cell_y_mm(geom, pitch_y, (uint32_t)r);
         for (int c = 0; c < cols; c++) {
             int i = r * cols + c;
             if (label[i] < 0) continue;
             int bidx = root_to_blob[label[i]];
             if (bidx < 0) continue;
             double w = (double)cells[i];
-            double dx = cell_x_mm(geom, (uint32_t)c) - cx[bidx];
-            double dy = cell_y_mm(geom, (uint32_t)r) - cy[bidx];
+            double dx = cell_x_mm(pitch_x, (uint32_t)c) - cx[bidx];
+            double dy = y_mm - cy[bidx];
             cov_xx[bidx] += w * dx * dx;
             cov_yy[bidx] += w * dy * dy;
             cov_xy[bidx] += w * dx * dy;
@@ -236,7 +234,6 @@ int tpp_heatmap_segment(const int16_t *cells,
 
     tpp_heatmap_blob_t all_blobs[TPP_HEATMAP_MAX_BLOBS];
     for (int b = 0; b < n_found; b++) {
-        (void)blob_roots[b];
         /* Include uniform sensor-pad Sheppard variance (pitch^2 / 12). */
         double xx = (cov_xx[b] / sum_w[b]) + (pitch_x * pitch_x) / 12.0;
         double yy = (cov_yy[b] / sum_w[b]) + (pitch_y * pitch_y) / 12.0;
