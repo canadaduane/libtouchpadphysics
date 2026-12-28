@@ -22,6 +22,7 @@ typedef enum {
     TPP_TAP_TOUCHING,
     TPP_TAP_DEAD,
     TPP_TAP_TAPPED,
+    TPP_TAP_VERIFY_WAIT,
     TPP_TAP_DRAGGING_OR_DOUBLETAP,
     TPP_TAP_DRAGGING,
     TPP_TAP_DRAGGING_WAIT,
@@ -51,6 +52,7 @@ typedef struct {
     bool momentum_cancelled;
     const int32_t *palm_locked_ids;
     int n_palm_locked;
+    uint64_t verify_budget_ns;
 } tpp_tap_frame_ctx_t;
 
 typedef struct {
@@ -66,12 +68,15 @@ typedef struct {
     int32_t id;
     double start_x_mm;
     double start_y_mm;
+    bool verified;
 } tpp_tap_anchor_t;
 
 typedef struct {
     tpp_tap_state_t state;
     uint64_t touch_down_ns;
     uint64_t lift_ns;
+    uint64_t verify_deadline_ns;
+    uint32_t verify_button_code;
     int max_fingers;
     int n_anchors;
     tpp_tap_anchor_t anchors[TPP_MAX_CONTACTS];
@@ -114,6 +119,16 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
                                    bool has_contacts,
                                    tpp_event_button_t *out_btns,
                                    int max_btns);
+
+int tpp_tap_click_on_telemetry(tpp_tap_click_t *tap,
+                               const tpp_config_t *cfg,
+                               int32_t contact_id,
+                               bool is_palm,
+                               bool has_live_non_palm,
+                               tpp_event_button_t *out_btns,
+                               int max_btns);
+
+bool tpp_tap_click_has_anchor(const tpp_tap_click_t *tap, int32_t contact_id);
 
 int tpp_tap_click_cancel_all(tpp_tap_click_t *tap,
                              tpp_event_button_t *out_btns,

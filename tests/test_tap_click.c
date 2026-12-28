@@ -1184,6 +1184,89 @@ static void test_late_palm_lock_cancels_anchored_tap_and_drag(void) {
     }
 }
 
+static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
+    tpp_tap_click_t tap;
+    tpp_event_button_t btns[4];
+    tpp_config_t cfg = make_cfg(false); /* tap_drag disabled */
+
+    /* 1. verify_budget_ns == 0 emits immediately on lift (never enters VERIFY_WAIT). */
+    tpp_tap_click_init(&tap);
+    tpp_contact_t c1 = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_tap_frame_ctx_t ctx1 = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx0 = make_ctx(0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), &c1, 1, &ctx1, btns, 4), 0);
+    int n = tpp_tap_click_step_contacts(&tap, &cfg, MS(122), NULL, 0, &ctx0, btns, 4);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(btns[0].pressed && !btns[1].pressed);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+
+    /* 2. With verify_budget_ns = 65 ms, a 22 ms lift enters VERIFY_WAIT and early-releases on clean telemetry. */
+    tpp_tap_click_init(&tap);
+    ctx1.verify_budget_ns = MS(65);
+    ctx0.verify_budget_ns = MS(65);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(200), &c1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(222), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);
+    TPP_CHECK(tpp_tap_click_needs_tick(&tap, &cfg));
+    n = tpp_tap_click_on_telemetry(&tap, &cfg, 1, false, false, btns, 4);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(btns[0].pressed && !btns[1].pressed);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+
+    /* 3. Palm telemetry during VERIFY_WAIT cancels silently with zero button events. */
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(300), &c1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(322), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, &cfg, 1, true, false, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(500), btns, 4, NULL), 0);
+
+    /* 4. Deadline expiry fails open and emits the pending click. */
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(400), &c1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(422), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(464), btns, 4, NULL), 0);
+    n = tpp_tap_click_tick(&tap, &cfg, MS(465), btns, 4, NULL);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    TPP_CHECK(btns[0].pressed && !btns[1].pressed);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+
+    /* 5. Second landing, physical click, or multifinger drag flushes; disable/reset drops silently. */
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(500), &c1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(522), NULL, 0, &ctx0, btns, 4), 0);
+    tpp_contact_t c2 = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    n = tpp_tap_click_step_contacts(&tap, &cfg, MS(535), &c2, 1, &ctx1, btns, 4);
+    TPP_REQUIRE(n == 2);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_TOUCHING);
+
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(555), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);
+    tpp_config_t cfg_off = cfg;
+    cfg_off.tap_to_click = false;
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_off, false, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(700), &c1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(722), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_cancel_all(&tap, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+
+    /* 6. Multifinger drag begin flushes pending VERIFY_WAIT click ahead of drag BTN_LEFT press. */
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(800), &c1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(822), NULL, 0, &ctx0, btns, 4), 0);
+    n = tpp_tap_click_begin_multifinger_drag(&tap, btns, 4);
+    TPP_REQUIRE(n == 3);
+    TPP_CHECK(btns[0].pressed && !btns[1].pressed && btns[2].pressed);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_MULTIFINGER_DRAG);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_tap_thresholds_mapping_and_disqualification);
     TPP_RUN_TEST(test_deferred_tap_drag_multitap_and_config_guards);
@@ -1194,6 +1277,7 @@ int main(void) {
     TPP_RUN_TEST(test_enable_tap_to_click_mid_physical_click_no_double_click);
     TPP_RUN_TEST(test_multifinger_drag_arbitration_and_handoff);
     TPP_RUN_TEST(test_late_palm_lock_cancels_anchored_tap_and_drag);
+    TPP_RUN_TEST(test_tap_verify_wait_early_release_cancel_and_fail_open);
 
     int rc = tpp_test_finish();
     if (rc == 0) {

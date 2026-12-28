@@ -138,6 +138,39 @@ typedef struct {
 } tpp_contact_t;
 
 typedef enum {
+    TPP_TELEMETRY_REASON_NONE        = 0,
+    TPP_TELEMETRY_REASON_TAP_VERIFY  = 1, /* unverified contact in an active or pending tap */
+    TPP_TELEMETRY_REASON_PALM_VERIFY = 2  /* stationary live contact lacking physical ellipse/pressure */
+} tpp_telemetry_reason_t;
+
+typedef struct {
+    int32_t contact_id;          /* matches tpp_contact_t.id */
+    uint32_t reason;             /* tpp_telemetry_reason_t */
+    uint32_t wanted_flags;       /* bitmask of tpp_contact_flags_t needed */
+    uint32_t reserved;           /* always 0 */
+    double x_mm;                 /* latest known X (current if live, else anchor) */
+    double y_mm;                 /* latest known Y (current if live, else anchor) */
+    uint64_t touchdown_ns;       /* host CLOCK_MONOTONIC landing timestamp */
+    uint64_t deadline_ns;        /* host CLOCK_MONOTONIC ceiling after which reading is stale */
+} tpp_telemetry_target_t;
+
+typedef struct {
+    uint32_t count;              /* populated entries in targets[0..count-1] */
+    uint32_t reserved;           /* always 0 */
+    tpp_telemetry_target_t targets[TPP_MAX_CONTACTS];
+} tpp_telemetry_demand_t;
+
+typedef struct {
+    int32_t contact_id;          /* matches tpp_contact_t.id */
+    uint32_t flags;              /* bitmask of tpp_contact_flags_t */
+    uint64_t sample_time_ns;     /* host CLOCK_MONOTONIC sensor capture timestamp */
+    double major_mm;             /* contact ellipse major axis in mm (valid if HAS_ELLIPSE) */
+    double minor_mm;             /* contact ellipse minor axis in mm (valid if HAS_ELLIPSE) */
+    double orientation_rad;      /* ellipse major-axis angle in rad (valid if HAS_ORIENTATION) */
+    double pressure;             /* calibrated contact intensity >= 0.0 (valid if HAS_PRESSURE) */
+} tpp_contact_telemetry_t;
+
+typedef enum {
     TPP_PHASE_NONE = 0,
     TPP_PHASE_BEGAN = 1,
     TPP_PHASE_CHANGED = 2,
@@ -261,6 +294,25 @@ _Static_assert(offsetof(tpp_event_t, data) == 8, "tpp_event_t.data offset mismat
 _Static_assert(sizeof(tpp_event_t) == 32, "tpp_event_t size mismatch");
 _Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events offset mismatch");
 _Static_assert(sizeof(tpp_event_batch_t) == 520, "tpp_event_batch_t size mismatch");
+_Static_assert(offsetof(tpp_telemetry_target_t, contact_id) == 0, "tpp_telemetry_target_t.contact_id offset mismatch");
+_Static_assert(offsetof(tpp_telemetry_target_t, reason) == 4, "tpp_telemetry_target_t.reason offset mismatch");
+_Static_assert(offsetof(tpp_telemetry_target_t, wanted_flags) == 8, "tpp_telemetry_target_t.wanted_flags offset mismatch");
+_Static_assert(offsetof(tpp_telemetry_target_t, reserved) == 12, "tpp_telemetry_target_t.reserved offset mismatch");
+_Static_assert(offsetof(tpp_telemetry_target_t, x_mm) == 16, "tpp_telemetry_target_t.x_mm offset mismatch");
+_Static_assert(offsetof(tpp_telemetry_target_t, y_mm) == 24, "tpp_telemetry_target_t.y_mm offset mismatch");
+_Static_assert(offsetof(tpp_telemetry_target_t, touchdown_ns) == 32, "tpp_telemetry_target_t.touchdown_ns offset mismatch");
+_Static_assert(offsetof(tpp_telemetry_target_t, deadline_ns) == 40, "tpp_telemetry_target_t.deadline_ns offset mismatch");
+_Static_assert(sizeof(tpp_telemetry_target_t) == 48, "tpp_telemetry_target_t size mismatch");
+_Static_assert(offsetof(tpp_telemetry_demand_t, targets) == 8, "tpp_telemetry_demand_t.targets offset mismatch");
+_Static_assert(sizeof(tpp_telemetry_demand_t) == 488, "tpp_telemetry_demand_t size mismatch");
+_Static_assert(offsetof(tpp_contact_telemetry_t, contact_id) == 0, "tpp_contact_telemetry_t.contact_id offset mismatch");
+_Static_assert(offsetof(tpp_contact_telemetry_t, flags) == 4, "tpp_contact_telemetry_t.flags offset mismatch");
+_Static_assert(offsetof(tpp_contact_telemetry_t, sample_time_ns) == 8, "tpp_contact_telemetry_t.sample_time_ns offset mismatch");
+_Static_assert(offsetof(tpp_contact_telemetry_t, major_mm) == 16, "tpp_contact_telemetry_t.major_mm offset mismatch");
+_Static_assert(offsetof(tpp_contact_telemetry_t, minor_mm) == 24, "tpp_contact_telemetry_t.minor_mm offset mismatch");
+_Static_assert(offsetof(tpp_contact_telemetry_t, orientation_rad) == 32, "tpp_contact_telemetry_t.orientation_rad offset mismatch");
+_Static_assert(offsetof(tpp_contact_telemetry_t, pressure) == 40, "tpp_contact_telemetry_t.pressure offset mismatch");
+_Static_assert(sizeof(tpp_contact_telemetry_t) == 48, "tpp_contact_telemetry_t size mismatch");
 #endif
 
 /* Clock-domain contract:
@@ -364,6 +416,31 @@ TPP_API bool tpp_tick_vsync(tpp_engine_t *eng,
 
 /* Return true while contacts are active/buffered, momentum coasts, or a tap, button, or drag timer is pending. */
 TPP_API bool tpp_need_vsync_tick(const tpp_engine_t *eng);
+
+/* Query which active or pending-tap contacts still need async hardware telemetry (size/pressure).
+ * All returned timestamps use the host monotonic clock domain passed to tpp_push_contacts().
+ */
+TPP_API void tpp_engine_telemetry_demand(const tpp_engine_t *eng,
+                                         tpp_telemetry_demand_t *out);
+
+/* Report the attached hardware assist driver's observed p95 read latency and margin.
+ * Engine derives its bounded tap-verify grace wait against params.telemetry.tap_verify_ceiling_s:
+ * 0 when observed_tail_ns == 0 or observed_tail_ns > ceiling, else min(tail + margin, ceiling).
+ * Pass (0, 0) when no hardware assist is attached or when the driver is in error backoff.
+ */
+TPP_API void tpp_engine_set_telemetry_latency(tpp_engine_t *eng,
+                                              uint64_t observed_tail_ns,
+                                              uint64_t margin_ns);
+
+/* Deliver async contact geometry/pressure measurements from an optional hardware assist driver.
+ * Promotes palm-classified live contacts to palm-locked, silently cancels pending taps in
+ * TPP_TAP_TAPPED or verify wait, and early-releases verified taps waiting on telemetry.
+ * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
+ */
+TPP_API bool tpp_push_contact_telemetry(tpp_engine_t *eng,
+                                        const tpp_contact_telemetry_t *items,
+                                        int32_t n_items,
+                                        tpp_event_batch_t *out);
 
 #ifdef __cplusplus
 }

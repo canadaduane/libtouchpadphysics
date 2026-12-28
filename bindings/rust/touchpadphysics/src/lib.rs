@@ -463,6 +463,159 @@ impl Contact {
     }
 }
 
+/// Why the engine is requesting async hardware telemetry for a contact.
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+pub enum TelemetryReason {
+    #[default]
+    None = sys::TPP_TELEMETRY_REASON_NONE,
+    TapVerify = sys::TPP_TELEMETRY_REASON_TAP_VERIFY,
+    PalmVerify = sys::TPP_TELEMETRY_REASON_PALM_VERIFY,
+}
+
+impl TelemetryReason {
+    fn from_raw(v: u32) -> Self {
+        match v {
+            sys::TPP_TELEMETRY_REASON_TAP_VERIFY => Self::TapVerify,
+            sys::TPP_TELEMETRY_REASON_PALM_VERIFY => Self::PalmVerify,
+            _ => Self::None,
+        }
+    }
+}
+
+/// One unverified contact that an optional hardware assist driver may measure.
+#[derive(Debug, Copy, Clone, PartialEq)]
+#[repr(transparent)]
+pub struct TelemetryTarget(sys::tpp_telemetry_target_t);
+
+impl TelemetryTarget {
+    pub fn contact_id(&self) -> i32 {
+        self.0.contact_id
+    }
+
+    pub fn reason(&self) -> TelemetryReason {
+        TelemetryReason::from_raw(self.0.reason)
+    }
+
+    pub fn wanted_flags(&self) -> ContactFlags {
+        ContactFlags::from_bits(self.0.wanted_flags)
+    }
+
+    pub fn x_mm(&self) -> f64 {
+        self.0.x_mm
+    }
+
+    pub fn y_mm(&self) -> f64 {
+        self.0.y_mm
+    }
+
+    pub fn touchdown_ns(&self) -> u64 {
+        self.0.touchdown_ns
+    }
+
+    pub fn deadline_ns(&self) -> u64 {
+        self.0.deadline_ns
+    }
+
+    pub fn as_raw(&self) -> &sys::tpp_telemetry_target_t {
+        &self.0
+    }
+}
+
+/// Fixed-capacity set of contacts needing async hardware telemetry, returned by
+/// [`Engine::telemetry_demand`].
+#[derive(Debug, Copy, Clone, PartialEq)]
+#[repr(transparent)]
+pub struct TelemetryDemand(sys::tpp_telemetry_demand_t);
+
+impl TelemetryDemand {
+    pub fn as_raw(&self) -> &sys::tpp_telemetry_demand_t {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        (self.0.count as usize).min(sys::TPP_MAX_CONTACTS)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn targets(&self) -> &[TelemetryTarget] {
+        let count = self.len();
+        // SAFETY: `TelemetryTarget` is `#[repr(transparent)]` over `tpp_telemetry_target_t`.
+        unsafe {
+            core::slice::from_raw_parts(
+                self.0.targets.as_ptr() as *const TelemetryTarget,
+                count,
+            )
+        }
+    }
+}
+
+/// Async physical contact telemetry delivered to [`Engine::push_contact_telemetry`].
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+#[repr(transparent)]
+pub struct ContactTelemetry(sys::tpp_contact_telemetry_t);
+
+impl ContactTelemetry {
+    pub fn from_raw(raw: sys::tpp_contact_telemetry_t) -> Self {
+        Self(raw)
+    }
+
+    pub fn as_raw(&self) -> &sys::tpp_contact_telemetry_t {
+        &self.0
+    }
+
+    pub fn new(
+        contact_id: i32,
+        flags: ContactFlags,
+        sample_time_ns: u64,
+        major_mm: f64,
+        minor_mm: f64,
+        orientation_rad: f64,
+        pressure: f64,
+    ) -> Self {
+        Self(sys::tpp_contact_telemetry_t {
+            contact_id,
+            flags: flags.bits(),
+            sample_time_ns,
+            major_mm,
+            minor_mm,
+            orientation_rad,
+            pressure,
+        })
+    }
+
+    pub fn contact_id(&self) -> i32 {
+        self.0.contact_id
+    }
+
+    pub fn flags(&self) -> ContactFlags {
+        ContactFlags::from_bits(self.0.flags)
+    }
+
+    pub fn sample_time_ns(&self) -> u64 {
+        self.0.sample_time_ns
+    }
+
+    pub fn major_mm(&self) -> f64 {
+        self.0.major_mm
+    }
+
+    pub fn minor_mm(&self) -> f64 {
+        self.0.minor_mm
+    }
+
+    pub fn orientation_rad(&self) -> f64 {
+        self.0.orientation_rad
+    }
+
+    pub fn pressure(&self) -> f64 {
+        self.0.pressure
+    }
+}
+
 /// Active scroll or inertial momentum phase reported by [`Event::Scroll`].
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
@@ -875,6 +1028,37 @@ impl Engine {
     /// or momentum is coasting.
     pub fn need_vsync_tick(&self) -> bool {
         unsafe { sys::tpp_need_vsync_tick(self.ptr.as_ptr()) }
+    }
+
+    /// Queries which active or pending-tap contacts still need async hardware telemetry.
+    pub fn telemetry_demand(&self) -> TelemetryDemand {
+        let mut raw = MaybeUninit::<sys::tpp_telemetry_demand_t>::uninit();
+        unsafe {
+            sys::tpp_engine_telemetry_demand(self.ptr.as_ptr(), raw.as_mut_ptr());
+            TelemetryDemand(raw.assume_init())
+        }
+    }
+
+    /// Reports the attached hardware assist driver's observed p95 latency and margin.
+    pub fn set_telemetry_latency(&mut self, observed_tail_ns: u64, margin_ns: u64) {
+        unsafe {
+            sys::tpp_engine_set_telemetry_latency(self.ptr.as_ptr(), observed_tail_ns, margin_ns);
+        }
+    }
+
+    /// Delivers async contact geometry and pressure telemetry from a hardware assist driver.
+    pub fn push_contact_telemetry(&mut self, items: &[ContactTelemetry]) -> EventBatch {
+        let count = items.len().min(i32::MAX as usize) as i32;
+        let ptr = if count == 0 {
+            core::ptr::null()
+        } else {
+            items.as_ptr() as *const sys::tpp_contact_telemetry_t
+        };
+        unsafe {
+            Self::collect_batch(|out| {
+                sys::tpp_push_contact_telemetry(self.ptr.as_ptr(), ptr, count, out);
+            })
+        }
     }
 }
 
@@ -1320,6 +1504,35 @@ mod tests {
         assert!(saw_swipe_begin);
         assert!(saw_swipe_update);
         assert!(saw_swipe_end);
+    }
+
+    #[test]
+    fn telemetry_demand_latency_and_push_ffi_roundtrip() {
+        let mut eng = Engine::new(sample_device(), None).expect("valid engine");
+        eng.set_telemetry_latency(52_000_000, 12_000_000);
+        let t0 = 1_000_000_000u64;
+        eng.push_contacts(t0, t0, &[Contact::new(42, ContactState::MakeTouch, 60.0, 30.0, 0.0)]);
+        let demand = eng.telemetry_demand();
+        assert_eq!(demand.len(), 1);
+        assert_eq!(demand.targets()[0].contact_id(), 42);
+        assert_eq!(demand.targets()[0].reason(), TelemetryReason::TapVerify);
+
+        eng.push_contacts(t0 + 22_000_000, t0 + 22_000_000, &[]);
+        let _ = eng.tick_vsync(t0 + 36_000_000, t0 + 36_000_000);
+        assert!(eng.need_vsync_tick());
+
+        let palm = ContactTelemetry::new(
+            42,
+            ContactFlags::HAS_ELLIPSE | ContactFlags::HAS_PRESSURE,
+            t0 + 51_000_000,
+            26.0,
+            15.0,
+            0.0,
+            0.14,
+        );
+        let batch = eng.push_contact_telemetry(&[palm]);
+        assert!(batch.is_empty());
+        assert!(!eng.need_vsync_tick());
     }
 
     #[test]

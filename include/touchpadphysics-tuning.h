@@ -99,6 +99,13 @@ typedef struct {
     tpp_curve_t curve;
 } tpp_momentum_params_t;
 
+/* Async hardware telemetry demand and tap-verification timing ceilings. */
+typedef struct {
+    double tap_verify_ceiling_s;      /* max grace wait from touchdown when tap_drag == false (default 0.080; 0 disables) */
+    double palm_verify_max_travel_mm; /* travel past which core stops requesting palm verify (default 4.0; 0 disables) */
+    double palm_verify_deadline_s;    /* deadline from touchdown for resting-contact palm verify (default 0.500) */
+} tpp_telemetry_params_t;
+
 /* Low-level physics parameters exposed for tuning and conformance tests.
  * Physical pad dimensions and scroll direction live on tpp_device_info_t and tpp_config_t.
  */
@@ -107,6 +114,7 @@ typedef struct {
     tpp_pointer_params_t ptr;
     tpp_scroll_params_t scroll;
     tpp_momentum_params_t momentum;
+    tpp_telemetry_params_t telemetry;
 } tpp_params_t;
 
 /* Populate default low-level physics parameters (continuous Wayland pixel mode).

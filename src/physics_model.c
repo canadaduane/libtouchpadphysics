@@ -339,6 +339,10 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->momentum.curve.tlin = 1.45;
     params->momentum.curve.troot = 2.12;
     params->momentum.curve.max_gain = 60.0;
+
+    params->telemetry.tap_verify_ceiling_s = 0.080;
+    params->telemetry.palm_verify_max_travel_mm = 4.0;
+    params->telemetry.palm_verify_deadline_s = 0.500;
     return true;
 }
 
@@ -421,6 +425,13 @@ bool tpp_params_validate(const tpp_params_t *params) {
         !is_nonneg(momentum->decel_max) ||
         !is_nonneg(momentum->stop_pt_s) ||
         !validate_curve(&momentum->curve)) {
+        return false;
+    }
+
+    const tpp_telemetry_params_t *telemetry = &params->telemetry;
+    if (!is_nonneg(telemetry->tap_verify_ceiling_s) ||
+        !is_nonneg(telemetry->palm_verify_max_travel_mm) ||
+        !is_nonneg(telemetry->palm_verify_deadline_s)) {
         return false;
     }
 
@@ -2504,6 +2515,25 @@ bool tpp_model_multifinger_drag_needs_tick(const tpp_model_t *model) {
 
 bool tpp_model_pointer_tracking(const tpp_model_t *model) {
     return (model != NULL && model->ptr.state == TPP_PTR_TRACKING);
+}
+
+void tpp_model_mark_contact_palm_locked(tpp_model_t *model, int32_t contact_id) {
+    if (!model) return;
+    int idx = find_slot(&model->contacts, contact_id);
+    if (idx < 0) return;
+    model->contacts.slots[idx].role = TPP_ROLE_PALM_LOCKED;
+}
+
+bool tpp_model_contact_touchdown_pos(const tpp_model_t *model,
+                                     int32_t contact_id,
+                                     double *touch_x_mm_out,
+                                     double *touch_y_mm_out) {
+    if (!model) return false;
+    int idx = find_slot(&model->contacts, contact_id);
+    if (idx < 0) return false;
+    if (touch_x_mm_out) *touch_x_mm_out = model->contacts.slots[idx].touch_x_mm;
+    if (touch_y_mm_out) *touch_y_mm_out = model->contacts.slots[idx].touch_y_mm;
+    return true;
 }
 
 bool tpp_model_contact_is_tap_eligible(const tpp_model_t *model, int32_t contact_id) {

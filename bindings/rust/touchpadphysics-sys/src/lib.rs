@@ -47,6 +47,10 @@ pub const TPP_CONTACT_HAS_ORIENTATION: u32 = 1 << 2;
 pub const TPP_CONTACT_HAS_PRESSURE: u32 = 1 << 3;
 pub const TPP_CONTACT_FW_PALM: u32 = 1 << 4;
 
+pub const TPP_TELEMETRY_REASON_NONE: u32 = 0;
+pub const TPP_TELEMETRY_REASON_TAP_VERIFY: u32 = 1;
+pub const TPP_TELEMETRY_REASON_PALM_VERIFY: u32 = 2;
+
 pub const TPP_PHASE_NONE: u32 = 0;
 pub const TPP_PHASE_BEGAN: u32 = 1;
 pub const TPP_PHASE_CHANGED: u32 = 2;
@@ -150,6 +154,39 @@ pub struct tpp_contact_t {
     pub x_mm: f64,
     pub y_mm: f64,
     pub size: f64,
+    pub major_mm: f64,
+    pub minor_mm: f64,
+    pub orientation_rad: f64,
+    pub pressure: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_telemetry_target_t {
+    pub contact_id: i32,
+    pub reason: u32,
+    pub wanted_flags: u32,
+    pub reserved: u32,
+    pub x_mm: f64,
+    pub y_mm: f64,
+    pub touchdown_ns: u64,
+    pub deadline_ns: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct tpp_telemetry_demand_t {
+    pub count: u32,
+    pub reserved: u32,
+    pub targets: [tpp_telemetry_target_t; TPP_MAX_CONTACTS],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_contact_telemetry_t {
+    pub contact_id: i32,
+    pub flags: u32,
+    pub sample_time_ns: u64,
     pub major_mm: f64,
     pub minor_mm: f64,
     pub orientation_rad: f64,
@@ -352,6 +389,24 @@ extern "C" {
 
     pub fn tpp_need_vsync_tick(eng: *const tpp_engine_t) -> bool;
 
+    pub fn tpp_engine_telemetry_demand(
+        eng: *const tpp_engine_t,
+        out: *mut tpp_telemetry_demand_t,
+    );
+
+    pub fn tpp_engine_set_telemetry_latency(
+        eng: *mut tpp_engine_t,
+        observed_tail_ns: u64,
+        margin_ns: u64,
+    );
+
+    pub fn tpp_push_contact_telemetry(
+        eng: *mut tpp_engine_t,
+        items: *const tpp_contact_telemetry_t,
+        n_items: i32,
+        out: *mut tpp_event_batch_t,
+    ) -> bool;
+
     pub fn tpp_evdev_caps_to_device_info(
         caps: *const tpp_evdev_caps_t,
         dev_out: *mut tpp_device_info_t,
@@ -485,6 +540,30 @@ mod tests {
         assert_eq!(offset_of!(tpp_event_batch_t, need_vsync_tick), 5);
         assert_eq!(offset_of!(tpp_event_batch_t, reserved), 6);
         assert_eq!(offset_of!(tpp_event_batch_t, events), 8);
+
+        assert_eq!(size_of::<tpp_telemetry_target_t>(), 48);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, contact_id), 0);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, reason), 4);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, wanted_flags), 8);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, reserved), 12);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, x_mm), 16);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, y_mm), 24);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, touchdown_ns), 32);
+        assert_eq!(offset_of!(tpp_telemetry_target_t, deadline_ns), 40);
+
+        assert_eq!(size_of::<tpp_telemetry_demand_t>(), 488);
+        assert_eq!(offset_of!(tpp_telemetry_demand_t, count), 0);
+        assert_eq!(offset_of!(tpp_telemetry_demand_t, reserved), 4);
+        assert_eq!(offset_of!(tpp_telemetry_demand_t, targets), 8);
+
+        assert_eq!(size_of::<tpp_contact_telemetry_t>(), 48);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, contact_id), 0);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, flags), 4);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, sample_time_ns), 8);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, major_mm), 16);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, minor_mm), 24);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, orientation_rad), 32);
+        assert_eq!(offset_of!(tpp_contact_telemetry_t, pressure), 40);
 
         assert_eq!(size_of::<tpp_evdev_caps_t>(), 68);
         assert_eq!(offset_of!(tpp_evdev_caps_t, x_min), 0);

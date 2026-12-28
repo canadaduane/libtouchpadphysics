@@ -2859,6 +2859,164 @@ static void test_coarse_sensor_scroll_vsync_continuity_and_reset(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_async_palm_telemetry_cancels_short_tap_and_manages_demand(void) {
+    tpp_device_info_t dev;
+    memset(&dev, 0, sizeof(dev));
+    dev.width_mm = 111.42;
+    dev.height_mm = 73.0;
+    dev.is_buttonpad = true;
+
+    /* 1. RED-to-GREEN: 22 ms lifted palm click in TPP_TAP_TAPPED cancelled retroactively at 51 ms. */
+    tpp_engine_t *eng = tpp_engine_create(&dev, NULL);
+    TPP_REQUIRE(eng != NULL);
+
+    uint64_t t0 = 1000000000ULL;
+    tpp_contact_t graze = tpp_make_contact(5049, TPP_CONTACT_MAKE_TOUCH, 80.0, 20.0, 0.0);
+    /* Use a distinct hw_t_ns domain to prove demand timestamps stay in host monotonic t_ns. */
+    tpp_push_contacts(eng, t0, 500000000ULL, &graze, 1);
+
+    tpp_telemetry_demand_t demand;
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_REQUIRE(demand.count == 1);
+    TPP_CHECK_EQ_I64(demand.targets[0].contact_id, 5049);
+    TPP_CHECK_EQ_U64(demand.targets[0].reason, TPP_TELEMETRY_REASON_TAP_VERIFY);
+    TPP_CHECK_EQ_U64(demand.targets[0].touchdown_ns, t0);
+    TPP_CHECK(demand.targets[0].deadline_ns > t0);
+
+    tpp_push_contacts(eng, t0 + 22000000ULL, 522000000ULL, NULL, 0);
+    tpp_event_batch_t b = tick_vsync_at(eng, t0 + 36000000ULL);
+    TPP_CHECK_EQ_U64(b.count, 0);
+    TPP_CHECK(tpp_need_vsync_tick(eng)); /* Waiting in TPP_TAP_TAPPED */
+
+    /* Lifted contact still appears in demand during TPP_TAP_TAPPED. */
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_REQUIRE(demand.count == 1);
+    TPP_CHECK_EQ_I64(demand.targets[0].contact_id, 5049);
+    TPP_CHECK_EQ_U64(demand.targets[0].reason, TPP_TELEMETRY_REASON_TAP_VERIFY);
+
+    /* Palm telemetry arrives at t + 51 ms and silently cancels the pending tap. */
+    tpp_contact_telemetry_t palm_tel = {
+        .contact_id = 5049,
+        .flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE,
+        .sample_time_ns = t0 + 51000000ULL,
+        .major_mm = 26.1,
+        .minor_mm = 15.0,
+        .orientation_rad = 0.0,
+        .pressure = 0.14,
+    };
+    tpp_event_batch_t tel_batch;
+    tpp_push_contact_telemetry(eng, &palm_tel, 1, &tel_batch);
+    TPP_CHECK_EQ_U64(tel_batch.count, 0);
+    TPP_CHECK(!tpp_need_vsync_tick(eng));
+
+    /* Ticking past the 180 ms tap_drag_timeout_s emits zero buttons. */
+    b = tick_vsync_at(eng, t0 + 300000000ULL);
+    TPP_CHECK_EQ_U64(b.count, 0);
+
+    /* 2. Latency-to-budget three-case boundary (52 ms, 72 ms, 110 ms vs 80 ms ceiling + set_params). */
+    tpp_config_t cfg_nodrag;
+    tpp_config_default(&cfg_nodrag);
+    cfg_nodrag.tap_drag = false;
+    tpp_engine_set_config(eng, &cfg_nodrag, NULL);
+
+    /* Case A: tail 110 ms > 80 ms ceiling -> active budget 0 (emits immediately on lift). */
+    tpp_engine_set_telemetry_latency(eng, 110000000ULL, 12000000ULL);
+    uint64_t t1 = 2000000000ULL;
+    tpp_contact_t tap_slow = tpp_make_contact(6001, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t1, t1, &tap_slow, 1);
+    tpp_push_contacts(eng, t1 + 22000000ULL, t1 + 22000000ULL, NULL, 0);
+    b = tick_vsync_at(eng, t1 + 40000000ULL);
+    TPP_CHECK_EQ_U64(b.count, 2); /* Immediate press+release; no wasted 80 ms wait */
+
+    /* Case B: tail 52 ms + 12 ms margin = 64 ms <= 80 ms ceiling -> holds & early-releases at 51 ms. */
+    tpp_engine_set_telemetry_latency(eng, 52000000ULL, 12000000ULL);
+    uint64_t t2 = 3000000000ULL;
+    tpp_contact_t tap_fast = tpp_make_contact(6002, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t2, t2, &tap_fast, 1);
+    tpp_push_contacts(eng, t2 + 22000000ULL, t2 + 22000000ULL, NULL, 0);
+    b = tick_vsync_at(eng, t2 + 40000000ULL);
+    TPP_CHECK_EQ_U64(b.count, 0); /* Held in VERIFY_WAIT */
+    TPP_CHECK(tpp_need_vsync_tick(eng));
+    tpp_contact_telemetry_t clean_tel = {
+        .contact_id = 6002,
+        .flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE,
+        .sample_time_ns = t2 + 51000000ULL,
+        .major_mm = 14.5,
+        .minor_mm = 13.0,
+        .pressure = 1.0,
+    };
+    tpp_push_contact_telemetry(eng, &clean_tel, 1, &tel_batch);
+    TPP_REQUIRE(tel_batch.count == 2);
+    TPP_CHECK_EQ_U64(tel_batch.events[0].type, TPP_EVENT_BUTTON);
+    TPP_CHECK(tel_batch.events[0].data.button.pressed && !tel_batch.events[1].data.button.pressed);
+
+    /* Case C: tail 72 ms <= 80 ms ceiling < 84 ms clamps to 80 ms; lowering ceiling to 60 ms disables wait. */
+    tpp_engine_set_telemetry_latency(eng, 72000000ULL, 12000000ULL);
+    tpp_params_t params;
+    TPP_REQUIRE(tpp_engine_get_params(eng, &params, sizeof(params)));
+    params.telemetry.tap_verify_ceiling_s = 0.060;
+    TPP_REQUIRE(tpp_engine_set_params(eng, &params, sizeof(params)));
+    uint64_t t3 = 4000000000ULL;
+    tpp_contact_t tap_reclamp = tpp_make_contact(6003, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t3, t3, &tap_reclamp, 1);
+    tpp_push_contacts(eng, t3 + 22000000ULL, t3 + 22000000ULL, NULL, 0);
+    b = tick_vsync_at(eng, t3 + 40000000ULL);
+    TPP_CHECK_EQ_U64(b.count, 2); /* 72 ms > new 60 ms ceiling => 0 wait */
+
+    /* 3. Demand omits native-ellipse, moving (>= 4 mm), and verified contacts; cache protects resting finger. */
+    tpp_engine_reset(eng, NULL);
+    uint64_t t4 = 5000000000ULL;
+    tpp_contact_t rest = tpp_make_contact(7000, TPP_CONTACT_MAKE_TOUCH, 40.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t4, t4, &rest, 1);
+    tick_vsync_at(eng, t4 + 16000000ULL);
+    tpp_contact_telemetry_t rest_tel = {
+        .contact_id = 7000,
+        .flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE,
+        .sample_time_ns = t4 + 20000000ULL,
+        .major_mm = 15.0,
+        .minor_mm = 13.0,
+        .pressure = 0.95,
+    };
+    tpp_push_contact_telemetry(eng, &rest_tel, 1, NULL);
+
+    /* Push 25 sequential second-finger touches; resting contact 7000 must remain verified. */
+    for (int i = 0; i < 25; i++) {
+        uint64_t ts = t4 + 50000000ULL + (uint64_t)i * 20000000ULL;
+        tpp_contact_t pair[2] = {
+            tpp_make_contact(7000, TPP_CONTACT_TOUCHING, 40.0, 40.0, 0.0),
+            tpp_make_contact(7100 + i, TPP_CONTACT_MAKE_TOUCH, 70.0, 40.0, 0.0),
+        };
+        tpp_push_contacts(eng, ts, ts, pair, 2);
+        tick_vsync_at(eng, ts + 16000000ULL);
+    }
+    tpp_contact_t rest_only = tpp_make_contact(7000, TPP_CONTACT_TOUCHING, 40.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t4 + 700000000ULL, t4 + 700000000ULL, &rest_only, 1);
+    tick_vsync_at(eng, t4 + 720000000ULL);
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 0);
+
+    /* Moving >= 4 mm omits contact from demand; native HAS_ELLIPSE omits immediately. */
+    tpp_contact_t native_el = tpp_make_contact(8001, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 1.0);
+    native_el.flags |= TPP_CONTACT_HAS_ELLIPSE;
+    native_el.major_mm = 14.0;
+    native_el.minor_mm = 12.0;
+    tpp_push_contacts(eng, t4 + 800000000ULL, t4 + 800000000ULL, &native_el, 1);
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 0);
+
+    tpp_contact_t mover = tpp_make_contact(8002, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t4 + 900000000ULL, t4 + 900000000ULL, &mover, 1);
+    tick_vsync_at(eng, t4 + 916000000ULL);
+    mover.state = TPP_CONTACT_TOUCHING;
+    mover.x_mm = 55.0; /* 5 mm >= 4 mm */
+    tpp_push_contacts(eng, t4 + 924000000ULL, t4 + 924000000ULL, &mover, 1);
+    tick_vsync_at(eng, t4 + 940000000ULL);
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 0);
+
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
@@ -2884,5 +3042,6 @@ int main(void) {
     TPP_RUN_TEST(test_tuning_params_validation_and_isolation);
     TPP_RUN_TEST(test_late_palm_lock_suppresses_tap_clicks);
     TPP_RUN_TEST(test_coarse_sensor_scroll_vsync_continuity_and_reset);
+    TPP_RUN_TEST(test_async_palm_telemetry_cancels_short_tap_and_manages_demand);
     return tpp_test_finish();
 }
