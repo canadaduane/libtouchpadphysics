@@ -127,6 +127,59 @@ if get_option('b_sanitize') == 'none'
   )
 endif
 
+if get_option('hardware_assist')
+  hw_inc_dir = include_directories('hardware/include')
+  hw_sources = files(
+    'hardware/src/heatmap.c',
+    'hardware/src/assist_timing.c',
+    'hardware/src/assist_registry.c',
+  )
+  threads_dep = dependency('threads')
+
+  libtouchpadphysics_hardware = both_libraries(
+    'touchpadphysics-hardware',
+    hw_sources,
+    include_directories : [inc_dir, hw_inc_dir],
+    c_args : lib_c_args,
+    dependencies : [m_dep, threads_dep],
+    version : meson.project_version(),
+    soversion : '0',
+    install : true,
+  )
+
+  install_headers(
+    'hardware/include/touchpadphysics-heatmap.h',
+    'hardware/include/touchpadphysics-assist.h',
+  )
+
+  pkg.generate(
+    libtouchpadphysics_hardware,
+    name : 'touchpadphysics-hardware',
+    filebase : 'touchpadphysics-hardware',
+    description : 'Optional hardware sensor assist and 2D heatmap segmentation for libtouchpadphysics',
+    url : 'https://linuxtouchpad.org',
+  )
+
+  test_heatmap = executable(
+    'test_heatmap',
+    files('tests/test_heatmap.c', 'hardware/src/heatmap.c'),
+    include_directories : [inc_dir, hw_inc_dir],
+    c_args : warn_args,
+    dependencies : [m_dep],
+  )
+  test('hardware_heatmap_segmentation', test_heatmap)
+
+  test_assist_timing = executable(
+    'test_assist_timing',
+    files('tests/test_assist_timing.c'),
+    include_directories : [inc_dir, hw_inc_dir],
+    c_args : warn_args,
+    link_with : libtouchpadphysics_hardware.get_shared_lib(),
+    dependencies : [m_dep],
+  )
+  test('hardware_assist_timing_and_registry', test_assist_timing)
+endif
+
 if get_option('trace_replay')
   shared_library(
     'tpp_model_test',

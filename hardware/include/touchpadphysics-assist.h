@@ -1,0 +1,139 @@
+#ifndef TOUCHPADPHYSICS_ASSIST_H
+#define TOUCHPADPHYSICS_ASSIST_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "touchpadphysics.h"
+#include "touchpadphysics-heatmap.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define TPP_ASSIST_TIMING_WINDOW 20
+
+typedef struct {
+    uint64_t initial_estimate_ns;    /* 0 = let driver supply its default cold-start estimate */
+    uint64_t budget_margin_ns;       /* headroom added above observed p95 tail (default 12 ms) */
+    uint64_t backoff_base_ns;        /* initial error backoff duration (default 500 ms) */
+    uint64_t backoff_max_ns;         /* max exponential error backoff duration (default 5000 ms) */
+    uint64_t reprobe_interval_ns;    /* periodic re-probe escape after stall suppression (default 5000 ms) */
+    uint32_t error_backoff_threshold; /* consecutive errors before entering backoff (default 3) */
+    uint32_t reserved;               /* always 0 */
+} tpp_assist_timing_params_t;
+
+/* Pure zero-syscall runtime latency tracker (20-sample p95 window + error backoff). */
+typedef struct {
+    tpp_assist_timing_params_t params;
+    uint64_t samples_ns[TPP_ASSIST_TIMING_WINDOW];
+    uint32_t sample_count;
+    uint32_t sample_head;
+    uint32_t consecutive_errors;
+    uint32_t reserved;
+    uint64_t backoff_until_ns;
+    uint64_t last_attempt_ns;
+    bool has_attempt;
+    uint8_t pad[7];
+} tpp_assist_timing_t;
+
+typedef struct {
+    tpp_heatmap_params_t heatmap;
+    tpp_assist_timing_params_t timing;
+    uint32_t partial_row_margin;     /* extra rows read below lowest demanded target (default 3) */
+    bool allow_partial_reads;        /* true enables row-capped SRAM bursts when supported (default true) */
+    uint8_t reserved[3];             /* always 0 */
+} tpp_assist_options_t;
+
+typedef enum {
+    TPP_ASSIST_PROBE_OK = 0,
+    TPP_ASSIST_PROBE_UNSUPPORTED = 1,
+    TPP_ASSIST_PROBE_NO_PERMISSION = 2,
+    TPP_ASSIST_PROBE_IO_ERROR = 3
+} tpp_assist_probe_status_t;
+
+typedef struct tpp_assist tpp_assist_t;
+
+/* Populate default timing tracker parameters. */
+TPP_API void tpp_assist_timing_params_default(tpp_assist_timing_params_t *params);
+
+/* Return true when timing parameters are internally consistent. */
+TPP_API bool tpp_assist_timing_params_validate(const tpp_assist_timing_params_t *params);
+
+/* Initialize a runtime latency tracker with params (or defaults if NULL) and a driver cold-start estimate. */
+TPP_API void tpp_assist_timing_init(tpp_assist_timing_t *timing,
+                                    const tpp_assist_timing_params_t *params,
+                                    uint64_t driver_default_estimate_ns);
+
+/* Record a completed read duration at monotonic timestamp now_ns. Clears error backoff. */
+TPP_API void tpp_assist_timing_observe_ok(tpp_assist_timing_t *timing,
+                                          uint64_t now_ns,
+                                          uint64_t duration_ns);
+
+/* Record a failed read at monotonic timestamp now_ns, advancing exponential error backoff. */
+TPP_API void tpp_assist_timing_observe_err(tpp_assist_timing_t *timing, uint64_t now_ns);
+
+/* Return observed 95th-percentile read latency (or initial estimate when empty, or 0 in error backoff). */
+TPP_API uint64_t tpp_assist_timing_observed_tail_ns(const tpp_assist_timing_t *timing);
+
+/* Return observed minimum read latency once >= 3 samples exist (0 otherwise). */
+TPP_API uint64_t tpp_assist_timing_observed_min_ns(const tpp_assist_timing_t *timing);
+
+/* Return true if launching a read at now_ns can plausibly beat deadline_ns (or periodic re-probe is due). */
+TPP_API bool tpp_assist_timing_should_launch(const tpp_assist_timing_t *timing,
+                                             uint64_t now_ns,
+                                             uint64_t deadline_ns);
+
+/* Clear error backoff (for example on suspend/resume) while preserving learned hardware latency. */
+TPP_API void tpp_assist_timing_reset(tpp_assist_timing_t *timing);
+
+/* Populate default assist options. Pass opts_size == sizeof(tpp_assist_options_t). */
+TPP_API bool tpp_assist_options_default(tpp_assist_options_t *opts, size_t opts_size);
+
+/* Validate assist options. Pass opts_size == sizeof(tpp_assist_options_t). */
+TPP_API bool tpp_assist_options_validate(const tpp_assist_options_t *opts, size_t opts_size);
+
+/* Probe registered hardware assist drivers for a Linux evdev sysname (e.g. "event6").
+ * Pass opts == NULL and opts_size == 0 to apply defaults. Returns NULL when no driver attaches
+ * and writes a diagnostic status into status_out (if non-NULL).
+ */
+TPP_API tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
+                                             const tpp_device_info_t *dev,
+                                             const tpp_assist_options_t *opts,
+                                             size_t opts_size,
+                                             tpp_assist_probe_status_t *status_out);
+
+TPP_API void tpp_assist_destroy(tpp_assist_t *assist);
+
+/* Return the attached driver's short identifier (e.g. "pixart"), or NULL if assist is NULL. */
+TPP_API const char *tpp_assist_driver_name(const tpp_assist_t *assist);
+
+/* Return a readable eventfd (or -1 if unavailable) signaled whenever new telemetry is ready. */
+TPP_API int tpp_assist_get_notify_fd(const tpp_assist_t *assist);
+
+/* Query the driver's current observed p95 latency and budget margin for tpp_engine_set_telemetry_latency(). */
+TPP_API void tpp_assist_get_latency(const tpp_assist_t *assist,
+                                    uint64_t *observed_tail_ns_out,
+                                    uint64_t *margin_ns_out);
+
+/* Publish the engine's latest telemetry demand at monotonic timestamp now_ns. */
+TPP_API void tpp_assist_update_demand(tpp_assist_t *assist,
+                                      uint64_t now_ns,
+                                      const tpp_telemetry_demand_t *demand);
+
+/* Drain ready telemetry items and clear the notify_fd. Returns number of items written. */
+TPP_API int tpp_assist_poll(tpp_assist_t *assist,
+                            tpp_contact_telemetry_t *out_items,
+                            int max_items);
+
+/* Pause, resume, or reset the assist worker cleanly across VT switch, s2idle, or SYN_DROPPED. */
+TPP_API void tpp_assist_pause(tpp_assist_t *assist);
+TPP_API void tpp_assist_resume(tpp_assist_t *assist);
+TPP_API void tpp_assist_reset(tpp_assist_t *assist);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TOUCHPADPHYSICS_ASSIST_H */

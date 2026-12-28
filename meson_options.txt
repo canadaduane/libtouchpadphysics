@@ -4,3 +4,9 @@ option(
   value : false,
   description : 'Build libtpp_model_test.so for tools/replay_traces.py',
 )
+option(
+  'hardware_assist',
+  type : 'boolean',
+  value : true,
+  description : 'Build optional libtouchpadphysics-hardware sensor assist library',
+)
