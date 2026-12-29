@@ -654,13 +654,6 @@ static void set_linux_bit(uint8_t *bits, size_t nbytes, unsigned int bit) {
     }
 }
 
-static void clear_linux_bit(uint8_t *bits, size_t nbytes, unsigned int bit) {
-    size_t idx = bit / 8U;
-    if (idx < nbytes) {
-        bits[idx] &= (uint8_t)~(1U << (bit % 8U));
-    }
-}
-
 static tpp_evdev_linux_probe_t sample_linux_probe(void) {
     tpp_evdev_linux_probe_t p;
     memset(&p, 0, sizeof(p));
@@ -719,6 +712,15 @@ static void test_linux_helper_invalid_fd(void) {
 
     TPP_CHECK_EQ_I64(tpp_evdev_set_monotonic_clock(-1), -EINVAL);
 
+    int32_t mtslot_vals[TPP_EVDEV_MAX_SLOTS] = {0};
+    TPP_CHECK_EQ_I64(tpp_evdev_linux_read_mtslots(-1, ABS_MT_TRACKING_ID, 5, mtslot_vals), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_linux_read_mtslots(0, ABS_MT_TRACKING_ID, 5, NULL), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_linux_read_mtslots(0, ABS_MT_TRACKING_ID, 0, mtslot_vals), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_linux_read_mtslots(0, ABS_MT_TRACKING_ID, -1, mtslot_vals), -EINVAL);
+    TPP_CHECK_EQ_I64(tpp_evdev_linux_read_mtslots(0, ABS_MT_TRACKING_ID,
+                                                  TPP_EVDEV_MAX_SLOTS + 1, mtslot_vals),
+                     -EINVAL);
+
     tpp_evdev_decoder_destroy(dec);
 #endif
 }
@@ -739,7 +741,7 @@ static void test_linux_probe_capability_parsing(void) {
 
     /* Missing EV_ABS rejects with -ENOTSUP and leaves caps_out untouched. */
     tpp_evdev_linux_probe_t p = valid;
-    clear_linux_bit(p.ev_bits, sizeof(p.ev_bits), EV_ABS);
+    tpp_evdev_linux_clear_bit(p.ev_bits, sizeof(p.ev_bits), EV_ABS);
     TPP_CHECK(!tpp_evdev_linux_has_mt_touchpad_bits(&p));
     TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), -ENOTSUP);
     TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
@@ -753,7 +755,7 @@ static void test_linux_probe_capability_parsing(void) {
     };
     for (size_t i = 0; i < 4; i++) {
         p = valid;
-        clear_linux_bit(p.abs_bits, sizeof(p.abs_bits), req_bits[i]);
+        tpp_evdev_linux_clear_bit(p.abs_bits, sizeof(p.abs_bits), req_bits[i]);
         TPP_CHECK(!tpp_evdev_linux_has_mt_touchpad_bits(&p));
         TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&p, &out, &dev), -ENOTSUP);
         TPP_CHECK(memcmp(&out, &sentinel, sizeof(out)) == 0);
