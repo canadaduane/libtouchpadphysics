@@ -158,10 +158,10 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 
 | Type | Role and key invariants |
 | --- | --- |
-| `tpp_device_info_t` | Pad dimensions (`width_mm`, `height_mm > 0`), optional `lookback_ns` (`0` uses `8.5 ms`), `is_clickpad`, logical axis spans (`x_counts`, `y_counts`; `0` disables coarse-sensor quantization smoothing on that axis), and `firmware_deadband_mm` (`0.0` default, valid `[0.0, 2.0]`, sensor MCU hysteresis reported by hardware assist; `48` bytes). Zero-initialize (`= {0}`) before setting required fields. |
+| `tpp_device_info_t` | Pad dimensions (`width_mm`, `height_mm > 0`), optional `lookback_ns` (`0` uses `8.5 ms`, valid `[0, TPP_MAX_LOOKBACK_NS]` where `TPP_MAX_LOOKBACK_NS = 100 ms`), `is_clickpad`, logical axis spans (`x_counts`, `y_counts`; `0` disables coarse-sensor quantization smoothing on that axis), and `firmware_deadband_mm` (`0.0` default, valid `[0.0, 2.0]`, sensor MCU hysteresis reported by hardware assist; `48` bytes; validated by `tpp_device_info_validate()`). Zero-initialize (`= {0}`) before setting required fields. |
 | `tpp_config_t` | Runtime user settings (`104` bytes; validated by `tpp_config_validate()`). Grouped below by domain. |
 | `tpp_contact_t` / `tpp_contact_state_t` / `tpp_contact_flags_t` | One multitouch contact (`id`, `state`, `flags`, `x_mm`, `y_mm`, `size`, `major_mm`, `minor_mm`, `orientation_rad`, `pressure`; `72` bytes). Presence flags (`HAS_SIZE`, `HAS_ELLIPSE`, `HAS_ORIENTATION`, `HAS_PRESSURE`, `FW_PALM`) mark which fields carry real measurements without fake sentinels. Emit `TPP_CONTACT_MAKE_TOUCH` on first touch frame, then `TPP_CONTACT_TOUCHING`. |
-| `tpp_telemetry_demand_t` / `tpp_contact_telemetry_t` | Pure temporal contract between the zero-syscall core and optional async hardware assist drivers (`488` bytes and `48` bytes). Demand targets carry host monotonic `touchdown_ns` and `deadline_ns` ceilings; telemetry items deliver `major_mm`, `minor_mm`, `orientation_rad`, and calibrated `pressure`. |
+| `tpp_telemetry_demand_t` / `tpp_contact_telemetry_t` | Pure temporal contract between the zero-syscall core and optional async hardware assist drivers (`488` bytes and `48` bytes). Demand targets carry host monotonic `touchdown_ns` and `deadline_ns` ceilings (`TPP_TELEMETRY_REASON_TAP_VERIFY` or `TPP_TELEMETRY_REASON_PALM_VERIFY`); telemetry items deliver `major_mm`, `minor_mm`, `orientation_rad`, and calibrated `pressure` gated by `TPP_CONTACT_TELEMETRY_FLAGS_MASK`. |
 | `tpp_modifier_t` | Held modifier bitmask (`TPP_MOD_CTRL`, `ALT`, `SUPER`, `SHIFT`). `CTRL`, `ALT`, and `SUPER` cancel momentum; `SHIFT` does not. |
 | `tpp_event_batch_t` / `tpp_event_t` | Stack-allocated ordered output batch (`776` bytes, up to `16` tagged `48`-byte events, `overflow`, and `need_vsync_tick`). Event types cover `POINTER_MOTION`, `BUTTON`, `SCROLL` (with 4-state `tpp_phase_t`), `SCROLL_STOP` (with `NATURAL`, `TOUCH_CAUGHT`, or `CANCELLED` reason and per-axis flags), `GESTURE_SWIPE_BEGIN/UPDATE/END`, and `GESTURE_PINCH_BEGIN/UPDATE/END`. |
 
@@ -182,13 +182,13 @@ While the library is pre-1.0 (`0.x`), `tpp_config_t` may extend across minor ver
 
 #### Core functions
 
-Every mutating function taking `tpp_event_batch_t *out` accepts `out == NULL` (still mutating engine state) and returns `need_vsync_tick`, except `tpp_engine_reset()`, which returns `void` and sets `out->need_vsync_tick = false`.
+Every mutating function taking `tpp_event_batch_t *out` accepts `out == NULL` (still mutating engine state) and populates `out->need_vsync_tick` when `out != NULL`. All batch-producing functions return `need_vsync_tick` directly except `tpp_engine_reset()` (which returns `void` and sets `out->need_vsync_tick = false`) and `tpp_engine_set_config()` (which returns `true` if applied and `false` if rejected, leaving callers to check `out->need_vsync_tick` or `tpp_need_vsync_tick(eng)` for VBlank scheduling).
 
 | Function | Purpose and contract |
 | --- | --- |
-| `tpp_config_default`, `tpp_config_validate` | Populate default runtime settings and validate finiteness and bounds before creating or updating an engine. |
-| `tpp_engine_create`, `tpp_engine_destroy` | Allocate or free an opaque `tpp_engine_t`. Creation returns `NULL` on invalid geometry or invalid non-`NULL` config (`cfg == NULL` applies defaults). |
-| `tpp_engine_set_config` | Atomically apply a valid config (ignoring `NULL` or invalid configs without mutating state) and emit cleanup events if changing `scroll_method` or `multifinger_drag`, or disabling momentum, tap-and-drag, or pinch, stops an active interaction (switching to `TPP_SCROLL_NONE` also cancels coasting momentum). |
+| `tpp_device_info_validate`, `tpp_config_default`, `tpp_config_validate` | Validate device geometry and bounds (`width_mm`, `height_mm`, `lookback_ns <= TPP_MAX_LOOKBACK_NS`, `firmware_deadband_mm`), populate default runtime settings, and validate config finiteness and bounds before creating or updating an engine. |
+| `tpp_engine_create`, `tpp_engine_destroy` | Allocate or free an opaque `tpp_engine_t`. Creation returns `NULL` on invalid device info or invalid non-`NULL` config (`cfg == NULL` applies defaults). |
+| `tpp_engine_set_config` | Atomically apply a valid config and return `true`, or return `false` without mutating state on `NULL` or invalid configs (still populating `out->need_vsync_tick` when `out != NULL`). Emits cleanup events if changing `scroll_method` or `multifinger_drag`, or disabling momentum, tap-and-drag, or pinch, stops an active interaction (switching to `TPP_SCROLL_NONE` also cancels coasting momentum). |
 | `tpp_engine_reset` | Emit cleanup button-release, `SCROLL_STOP(CANCELLED)`, and active `GESTURE_SWIPE_END` / `GESTURE_PINCH_END(cancelled = true)` events, then clear all active state. Call on VT switch, suspend/resume, or `SYN_DROPPED`. |
 | `tpp_push_contacts` | Record one raw sensor frame on `SYN_REPORT`. Call before `tpp_push_button()` when a frame carries both contacts and button transitions. |
 | `tpp_push_button` | Flush buffered contacts and process a physical clickpad press or release immediately without waiting for VBlank. |
@@ -267,7 +267,7 @@ if (tpp_need_vsync_tick(eng)) {
     tpp_tick_vsync(eng, target_present_ns, now_ns, &batch);
     for (uint32_t i = 0; i < batch.count; i++) {
         const tpp_event_t *e = &batch.events[i];
-        switch (e->type) {
+        switch ((tpp_event_type_t)e->type) {
             case TPP_EVENT_POINTER_MOTION: /* e->data.pointer_motion.dx / dy */ break;
             case TPP_EVENT_BUTTON: /* e->data.button.code / pressed */ break;
             case TPP_EVENT_SCROLL: /* WL_POINTER_AXIS_SOURCE_FINGER: e->data.scroll.dx / dy */ break;
@@ -278,7 +278,6 @@ if (tpp_need_vsync_tick(eng)) {
             case TPP_EVENT_GESTURE_PINCH_BEGIN: /* e->data.gesture_pinch_begin.fingers */ break;
             case TPP_EVENT_GESTURE_PINCH_UPDATE: /* e->data.gesture_pinch_update.dx_mm / dy_mm / scale / rotation_deg */ break;
             case TPP_EVENT_GESTURE_PINCH_END: /* e->data.gesture_pinch_end.fingers / cancelled */ break;
-            default: break;
         }
     }
     if (batch.need_vsync_tick) {
@@ -382,5 +381,4 @@ Across 52 synchronized telemetry sessions pairing raw physical millimeter finger
 * **Toolkit kinetic scrolling and overscroll rubber-banding during OS momentum.** Because `wl_pointer` has no `momentum_phase` yet, `cosmic-comp` follows `axis_stop` with a cancelled `zwp_pointer_gesture_hold_v1` (see Section 2 item 5 and [rationale.md](rationale.md) Finding C). That workaround carries two trade-offs: clients listening to 2-finger hold gestures see synthetic cancelled holds after scroll stops, and OS momentum reaching a document edge still looks to Firefox and GTK4 like fingers pulling elastic overscroll rather than inertia bouncing back. `tpp_event_scroll_t` separates `scroll_phase` and `momentum_phase`, and `tpp_event_scroll_stop_t` carries `tpp_scroll_stop_reason_t`, so compositors can drop the `hold` workaround once Wayland adds an explicit `momentum_phase` event.
 * **Deferred single-tap latency when `tap_drag` is enabled.** To avoid emitting a premature `BTN_LEFT(Pressed)` hold on the first tap lift (which starts spurious drag grabs on window titlebars and breaks double/triple-tap separation), `libtouchpadphysics` defers single-tap `[PRESS, RELEASE]` emission for `tap_drag_timeout_s` (`0.180 s`) whenever `tap_drag == true`, matching `libinput`. Setting `tap_drag = false` or `tap_drag_timeout_s = 0.0` emits single taps immediately on lift with zero delay.
 * **Multi-monitor mixed refresh rates.** When the pointer crosses between displays at different refresh rates (such as `60 Hz` and `144 Hz` / VRR), the compositor ticks `tpp_tick_vsync()` from whichever output currently holds the pointer. Because both the resampler and the sub-stepped midpoint momentum integrator are continuous-time, changing tick rates mid-session preserves scroll distance within `0.28%`.
-* **2-finger pinch parity.** The initial core emits 3/4-finger swipe centroid deltas (`gesture_swipe_update.dx_mm`, `gesture_swipe_update.dy_mm`), and will add 2-finger pinch scale and rotation (`zwp_pointer_gesture_pinch_v1`) for full `libinput` gesture parity.
 * **Touchpads without contact-size telemetry.** Many I2C touchpads omit `ABS_MT_TOUCH_MAJOR` and `ABS_MT_PRESSURE`. The core runs cleanly with `flags == 0` (relying on edge zones, pair span guards, and velocity rules), uses native `ABS_MT_TOUCH_MAJOR`/`MINOR`/`ORIENTATION` automatically when kernel drivers provide them, and supports optional hardware-assist drivers via `libtouchpadphysics-hardware` (starting with PixArt PIXA3854 `093A:0274`) to measure capacitance heatmaps and cancel short accidental palm clicks retroactively.
