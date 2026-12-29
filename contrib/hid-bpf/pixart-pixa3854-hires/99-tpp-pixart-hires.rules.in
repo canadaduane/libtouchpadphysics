@@ -1,0 +1,2 @@
+# Attach optional PIXA3854 96 cpi (8x) HID-BPF unlock on boot and hotplug.
+ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0018:0000093A:00000274", RUN+="@BINDIR@/tpp-pixart-hires attach --hid-dev %k"
