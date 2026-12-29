@@ -10,7 +10,7 @@ Touchpad interaction divides cleanly into three layers. `libtouchpadphysics` own
 
 | Layer | Owner | Responsibilities |
 | --- | --- | --- |
-| **Hardware & ergonomic physics** | `libtouchpadphysics` (FSMs 1 to 5: contacts, routing, pointer, active scroll, multi-finger drag) | Palm and edge rejection, tap-to-click, tap-and-drag, 3/4-finger drag, 1/2/3/4-finger arbitration, pointer acceleration curve, scroll start threshold, direction-reversal cushion, and scroll speed scaling. |
+| **Hardware & ergonomic physics** | `libtouchpadphysics` (FSMs 1 to 5: contacts, routing, pointer, two-finger scroll/pinch, multi-finger drag) | Palm and edge rejection, tap-to-click, tap-and-drag, 3/4-finger drag, 1/2/3/4-finger arbitration, pointer acceleration curve, scroll start threshold, direction-reversal cushion, scroll speed scaling, and two-finger pinch, zoom, and rotation. |
 | **VSync pacing, focus-safe momentum, transport** | Wayland compositor hosting `libtouchpadphysics` (resampler + FSM 4 momentum phase) | Display VBlank resampling, global modifier (`Ctrl`/`Alt`/`Super`) and focus-change cancellation, stopping momentum on finger touchdown, and `WL_POINTER_AXIS_SOURCE_FINGER` delivery. |
 | **Content-aware scroll physics** | Toolkit / browser (GTK, Qt, Iced, Gecko, Blink, GPUI) | Elastic rubber-banding at document edges, nested scroll container chaining, CSS `scroll-snap`, widget-specific gestures. |
 
@@ -62,6 +62,9 @@ libtouchpadphysics/
     check_zero_syscalls.py        # Verifies libtouchpadphysics.so has zero OS syscalls and only tpp_* exports
   tools/
     replay_traces.py              # Optional recorded macOS JSONL trace replay (-Dtrace_replay=true)
+  contrib/
+    hid-bpf/
+      pixart-pixa3854-hires/      # Optional standalone GPL-2.0 kernel HID-BPF 96 cpi unlock + loader CLI
   meson.build                     # Primary build, pkg-config metadata, and test suite
   meson_options.txt               # Build options (-Dhardware_assist, -Dtrace_replay)
   Makefile                        # Minimal fallback bare-C build
@@ -90,18 +93,20 @@ evdev SYN_REPORT (40 to 240 Hz, ev_time_ns)
         ▼
 Display VSync tick (60 to 240 Hz / VRR, target_present_ns)
   ├─> FSM 1: Contact tracker (edge palm rejection, oversized palm lock, resting-thumb suppression,
-  │          right-edge scroll zone, scroll lockout, per-contact quantization-box smoothing on
+  │          right-edge scroll zone, two-finger lockout, per-contact quantization-box smoothing on
   │          coarse sensors (> 0.025 mm/count))
-  ├─> FSM 2: Mode router (IDLE / POINTER / SCROLL / EDGE_SCROLL / 3+ GESTURE / MULTIFINGER_DRAG,
-  │          two-finger span check)
+  ├─> FSM 2: Mode router (IDLE / POINTER / TWO_FINGER / EDGE_SCROLL / 3+ GESTURE / MULTIFINGER_DRAG,
+  │          two-finger touchdown span guard with active-pinch bypass)
   ├─> FSM 3: Single-finger pointer (firmware-compensated touchdown breakout, click stability lock,
   │          landing-bloom re-anchor, firmware-compensated direction-reversal cushion, adaptive
   │          3-segment curve or flat gain)
-  ├─> FSM 4: Scroll & inertial momentum (mutually exclusive hold, active, and momentum states;
-  │          two-finger 2D or single-finger right-edge vertical; firmware-compensated start
-  │          threshold, bezel holdoff, firmware-compensated direction-reversal cushion, slow-scroll
-  │          floor, launch-speed averaging; 50 ms launch transition, tau = 0.204 s exponential coast,
-  │          deceleration cap, <= 2 ms sub-stepped integration, touch/modifier/focus cancel)
+  ├─> FSM 4: Two-finger scroll, pinch/rotate, edge scroll & inertial momentum (mutually exclusive
+  │          hold, active scroll, active pinch, and momentum states; parallel vs. radial/rotational
+  │          two-finger classification; two-finger 2D or single-finger right-edge vertical scroll;
+  │          firmware-compensated start threshold, bezel holdoff, firmware-compensated
+  │          direction-reversal cushion, slow-scroll floor, launch-speed averaging; 50 ms launch
+  │          transition, tau = 0.204 s exponential coast, deceleration cap, <= 2 ms sub-stepped
+  │          integration, touch/modifier/focus cancel)
   ├─> FSM 5: Multi-finger drag (3-finger or 4-finger drag; 20 ms / 1.8 mm arming holdoff,
   │          3->2 continuity without span collapse, 40 ms lift debounce, clutching wait-release
   │          and 90 ms staggered wait-resume, shared pointer ballistics)
@@ -124,6 +129,7 @@ Key design properties:
   * `pointer_motion.dx`, `pointer_motion.dy`: `+x` right, `+y` down.
   * `scroll.dx`, `scroll.dy`: Wayland `wl_pointer::axis` convention (`+y` scrolls down / reveals lower content, `+x` scrolls right). Setting `natural_scroll = false` negates both scroll axes.
   * `gesture_swipe_update.dx_mm`, `gesture_swipe_update.dy_mm`: `1:1` physical centroid motion in `mm` (`+x` right, `+y` down) for 3+ finger gestures.
+  * `gesture_pinch_update`: `dx_mm` / `dy_mm` (`1:1` physical centroid motion in `mm`, `+x` right, `+y` down), cumulative `scale` relative to `pinch_begin` (`> 0.0`, starts at `1.0`), and incremental clockwise `rotation_deg` in degrees.
 
 ### The `WL_POINTER_AXIS_SOURCE_FINGER` and per-axis `axis_stop` rule
 
@@ -157,7 +163,7 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 | `tpp_contact_t` / `tpp_contact_state_t` / `tpp_contact_flags_t` | One multitouch contact (`id`, `state`, `flags`, `x_mm`, `y_mm`, `size`, `major_mm`, `minor_mm`, `orientation_rad`, `pressure`; `72` bytes). Presence flags (`HAS_SIZE`, `HAS_ELLIPSE`, `HAS_ORIENTATION`, `HAS_PRESSURE`, `FW_PALM`) mark which fields carry real measurements without fake sentinels. Emit `TPP_CONTACT_MAKE_TOUCH` on first touch frame, then `TPP_CONTACT_TOUCHING`. |
 | `tpp_telemetry_demand_t` / `tpp_contact_telemetry_t` | Pure temporal contract between the zero-syscall core and optional async hardware assist drivers (`488` bytes and `48` bytes). Demand targets carry host monotonic `touchdown_ns` and `deadline_ns` ceilings; telemetry items deliver `major_mm`, `minor_mm`, `orientation_rad`, and calibrated `pressure`. |
 | `tpp_modifier_t` | Held modifier bitmask (`TPP_MOD_CTRL`, `ALT`, `SUPER`, `SHIFT`). `CTRL`, `ALT`, and `SUPER` cancel momentum; `SHIFT` does not. |
-| `tpp_event_batch_t` / `tpp_event_t` | Stack-allocated ordered output batch (`520` bytes, up to `16` tagged `32`-byte events, `overflow`, and `need_vsync_tick`). Event types cover `POINTER_MOTION`, `BUTTON`, `SCROLL` (with 4-state `tpp_phase_t`), `SCROLL_STOP` (with `NATURAL`, `TOUCH_CAUGHT`, or `CANCELLED` reason and per-axis flags), and `GESTURE_SWIPE_BEGIN/UPDATE/END`. |
+| `tpp_event_batch_t` / `tpp_event_t` | Stack-allocated ordered output batch (`776` bytes, up to `16` tagged `48`-byte events, `overflow`, and `need_vsync_tick`). Event types cover `POINTER_MOTION`, `BUTTON`, `SCROLL` (with 4-state `tpp_phase_t`), `SCROLL_STOP` (with `NATURAL`, `TOUCH_CAUGHT`, or `CANCELLED` reason and per-axis flags), `GESTURE_SWIPE_BEGIN/UPDATE/END`, and `GESTURE_PINCH_BEGIN/UPDATE/END`. |
 
 #### `tpp_config_t` settings groups
 
@@ -165,13 +171,14 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 | --- | --- | --- |
 | **Pointer** | `pointer_scale`, `accel_profile` | `1.0` (finite `> 0.0`), `TPP_ACCEL_ADAPTIVE` (`ADAPTIVE`/`FLAT`). |
 | **Scroll & momentum** | `scroll_scale`, `scroll_method`, `natural_scroll`, `momentum_enabled` | `1.0` (finite `> 0.0`), `TPP_SCROLL_TWO_FINGER` (`TWO_FINGER`/`EDGE`/`NONE`), `true`, `true`. |
+| **Gestures** | `pinch_enabled` | `true`; enables 2-finger pinch, zoom, rotation, and in-pinch pan regardless of `scroll_method`. |
 | **Breakout & deadbands** | `pointer_touchdown_mm`, `scroll_touchdown_mm`, `reversal_cushion_mm` | Portable physical targets: `0.90 mm` (`[0.0, 5.0]`), `1.62 mm` (`[0.0, 5.0]`), `0.1875 mm` (`[0.0, 1.0]`). Automatically reduced by `dev.firmware_deadband_mm` with a `min(0.05 mm, target_mm)` tap-safety floor for non-zero targets. |
 | **Tap & drag** | `tap_to_click`, `tap_drag`, `tap_drag_timeout_s`, `tap_drag_lock`, `tap_drag_lock_timeout_s`, `tap_button_map` | `true`, `true`, `0.180 s` (`0.0` disables), `TPP_DRAG_LOCK_NONE` (`NONE`/`TIMEOUT`/`STICKY`), `0.500 s` (`0.0` disables `TIMEOUT`), `TPP_TAP_MAP_LRM` (`LRM`/`LMR`). |
 | **Multi-finger drag** | `multifinger_drag`, `multifinger_drag_timeout_s` | `TPP_MULTIFINGER_DRAG_NONE` (`NONE`/`3_FINGERS`/`4_FINGERS`), `0.500 s` (finite `>= 0.0`, `0.0` releases `BTN_LEFT` immediately on lift). |
 | **Buttons & clickpad** | `click_method`, `left_handed`, `middle_button_emulation` | `TPP_CLICK_METHOD_CLICKFINGER` (`CLICKFINGER`/`BUTTON_AREAS`/`NONE`), `false` (swaps physical and button-area left/right; leaves main-body click, clickfinger, and taps untouched), `false` (`50 ms` L+R chord on non-clickpads, or 2-zone L+R on `BUTTON_AREAS` clickpads). |
 | **Typing hygiene** | `disable_while_typing`, `dwt_timeout_s` | `true`, `0.300 s` (finite `>= 0.0`, `0.0` disables). |
 
-While the library is pre-1.0 (`0.x`), `tpp_config_t` may extend across minor versions as additional compositor-agnostic settings (such as pinch gestures) are added.
+While the library is pre-1.0 (`0.x`), `tpp_config_t` may extend across minor versions as additional compositor-agnostic settings are added.
 
 #### Core functions
 
@@ -181,8 +188,8 @@ Every mutating function taking `tpp_event_batch_t *out` accepts `out == NULL` (s
 | --- | --- |
 | `tpp_config_default`, `tpp_config_validate` | Populate default runtime settings and validate finiteness and bounds before creating or updating an engine. |
 | `tpp_engine_create`, `tpp_engine_destroy` | Allocate or free an opaque `tpp_engine_t`. Creation returns `NULL` on invalid geometry or invalid non-`NULL` config (`cfg == NULL` applies defaults). |
-| `tpp_engine_set_config` | Atomically apply a valid config (ignoring `NULL` or invalid configs without mutating state) and emit cleanup events if changing `scroll_method` or `multifinger_drag`, or disabling momentum or tap-and-drag, stops an active interaction (switching to `TPP_SCROLL_NONE` also cancels coasting momentum). |
-| `tpp_engine_reset` | Emit cleanup button-release, `SCROLL_STOP(CANCELLED)`, and `GESTURE_SWIPE_END(cancelled = true)` events, then clear all active state. Call on VT switch, suspend/resume, or `SYN_DROPPED`. |
+| `tpp_engine_set_config` | Atomically apply a valid config (ignoring `NULL` or invalid configs without mutating state) and emit cleanup events if changing `scroll_method` or `multifinger_drag`, or disabling momentum, tap-and-drag, or pinch, stops an active interaction (switching to `TPP_SCROLL_NONE` also cancels coasting momentum). |
+| `tpp_engine_reset` | Emit cleanup button-release, `SCROLL_STOP(CANCELLED)`, and active `GESTURE_SWIPE_END` / `GESTURE_PINCH_END(cancelled = true)` events, then clear all active state. Call on VT switch, suspend/resume, or `SYN_DROPPED`. |
 | `tpp_push_contacts` | Record one raw sensor frame on `SYN_REPORT`. Call before `tpp_push_button()` when a frame carries both contacts and button transitions. |
 | `tpp_push_button` | Flush buffered contacts and process a physical clickpad press or release immediately without waiting for VBlank. |
 | `tpp_notify_typing_activity` | Record a non-modifier key press at monotonic `t_ns` to arm disable-while-typing without interrupting active drags or scrolls. Emits no events. |
@@ -192,7 +199,7 @@ Every mutating function taking `tpp_event_batch_t *out` accepts `out == NULL` (s
 
 ### Advanced physics tuning ([include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h))
 
-Callers that tune low-level physics parameters or run conformance checks can include [include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h), which defines `tpp_curve_t`, six parameter sub-structs (`tpp_palm_params_t`, `tpp_smooth_params_t`, `tpp_pointer_params_t`, `tpp_scroll_params_t`, `tpp_momentum_params_t`, `tpp_telemetry_params_t`), `tpp_params_t`, and explicit `sizeof`-checked, validated accessors:
+Callers that tune low-level physics parameters or run conformance checks can include [include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h), which defines `tpp_curve_t`, seven parameter sub-structs (`tpp_palm_params_t`, `tpp_smooth_params_t`, `tpp_pointer_params_t`, `tpp_scroll_params_t`, `tpp_momentum_params_t`, `tpp_pinch_params_t`, `tpp_telemetry_params_t`), `tpp_params_t`, and explicit `sizeof`-checked, validated accessors:
 * `bool tpp_params_default(tpp_params_t *params, size_t params_size)`
 * `bool tpp_params_validate(const tpp_params_t *params)`
 * `bool tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out, size_t out_size)`
@@ -268,6 +275,9 @@ if (tpp_need_vsync_tick(eng)) {
             case TPP_EVENT_GESTURE_SWIPE_BEGIN: /* e->data.gesture_swipe_begin.fingers */ break;
             case TPP_EVENT_GESTURE_SWIPE_UPDATE: /* e->data.gesture_swipe_update.dx_mm / dy_mm */ break;
             case TPP_EVENT_GESTURE_SWIPE_END: /* e->data.gesture_swipe_end.fingers / cancelled */ break;
+            case TPP_EVENT_GESTURE_PINCH_BEGIN: /* e->data.gesture_pinch_begin.fingers */ break;
+            case TPP_EVENT_GESTURE_PINCH_UPDATE: /* e->data.gesture_pinch_update.dx_mm / dy_mm / scale / rotation_deg */ break;
+            case TPP_EVENT_GESTURE_PINCH_END: /* e->data.gesture_pinch_end.fingers / cancelled */ break;
             default: break;
         }
     }
@@ -307,7 +317,7 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
 
 `libtouchpadphysics` owns hardware and ergonomic touchpad settings that are common across Wayland desktops (`tpp_config_t`). Seat-level policy and desktop bindings stay in each compositor shell:
 
-* **Owned by `libtouchpadphysics` (`tpp_config_t`):** All hardware and ergonomic touchpad settings listed in Section 3 (pointer profile and scale, scroll method and momentum, tap and drag-lock, multi-finger drag, clickpad methods, left-handed and middle-button emulation, and disable-while-typing).
+* **Owned by `libtouchpadphysics` (`tpp_config_t`):** All hardware and ergonomic touchpad settings listed in Section 3 (pointer profile and scale, scroll method and momentum, two-finger pinch/rotate, portable touchdown and reversal deadbands, tap and drag-lock, multi-finger drag, clickpad methods, left-handed and middle-button emulation, and disable-while-typing).
 * **Owned by the compositor shell:** Disabling the touchpad entirely or when an external mouse is attached (`DeviceState::DisabledOnExternalMouse`, Fn-key toggle), mapping desktop UI slider ranges onto `pointer_scale` / `scroll_scale`, interpreting 3/4-finger workspace swipes, and applying hardware size quirks (`libinput_device_get_size()`). When a compositor disables a touchpad at the seat layer, it stops feeding contacts and calls `tpp_engine_reset()` so held buttons or momentum release cleanly.
 
 ### Concrete walkthrough: `cosmic-comp` (Smithay)
@@ -337,8 +347,8 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
    ```
 
 3. **Dispatch via `InputEvent<TppBackend>` (`src/backend/kms/touchpad_physics.rs`, `src/input/mod.rs`, `src/wayland/handlers/seat.rs`):**
-   Implementing Smithay's `InputBackend` for `TppBackend` directly inside `cosmic-comp` keeps `touchpadphysics` decoupled from pinned Smithay revisions while letting `cosmic-comp`'s existing `PointerMotion`, `PointerButton`, `PointerAxis`, `GestureSwipe*`, and `GestureHold*` handlers run unchanged:
-   * `dispatch_tpp_events()` passes `batch.as_slice()` into the pure `translate_tpp_events()` helper and forwards each translated `InputEvent<TppBackend>` in order, requiring no shadow `gesture_active` flag because the engine guarantees strict `GestureSwipeBegin` / `GestureSwipeEnd` pairing (including on `reset()`).
+   Implementing Smithay's `InputBackend` for `TppBackend` directly inside `cosmic-comp` keeps `touchpadphysics` decoupled from pinned Smithay revisions while letting `cosmic-comp`'s existing `PointerMotion`, `PointerButton`, `PointerAxis`, `GestureSwipe*`, `GesturePinch*`, and `GestureHold*` handlers run unchanged:
+   * `dispatch_tpp_events()` passes `batch.as_slice()` into the pure `translate_tpp_events()` helper and forwards each translated `InputEvent<TppBackend>` in order, requiring no shadow `gesture_active` flag because the engine guarantees strict, mutually exclusive `GestureSwipeBegin`/`End` and `GesturePinchBegin`/`End` pairing (including on `reset()`, config disable, and physical clicks).
    * `PointerAxisEvent::source()` returns `AxisSource::Finger`. Because `Event::Scroll` and `Event::ScrollStop` are distinct ordered events, non-zero scroll deltas and Smithay's `Some(0.0)` `axis_stop` sentinel naturally dispatch as separate `PointerAxis` events in the exact order emitted.
    * Each `Event::ScrollStop` is followed by `GestureHoldBegin` + `GestureHoldEnd(cancelled = true)` (`zwp_pointer_gesture_hold_v1`) so Firefox APZ and GTK4 abort toolkit flings when braking mid-glide.
    * `InputEvent::Keyboard`, pointer focus crossings, and `SeatHandler::focus_changed` cancel momentum synchronously in the C engine and defer `dispatch_tpp_events()` via `event_loop_handle.insert_idle(...)`, avoiding a self-deadlock on Smithay's non-reentrant `KeyboardInternal` mutex held during `SeatHandler::focus_changed`.
