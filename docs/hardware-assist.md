@@ -76,6 +76,12 @@ getfacl /dev/hidraw1
 
 You should see `user:<your-username>:rw-`. The rule applies `TAG+="uaccess"` (managed by `systemd-logind` for the active physical seat only) and never touches other HID devices such as keyboards, mice, or security keys.
 
+### Optional native `96 cpi` (`8x`) HID-BPF unlock
+
+By default, PixArt `PIXA3854` (`093A:0274`) downscales its native `96 counts/mm` tracking to `12 counts/mm` (`1338 x 877`) in RAM and advertises `1337 x 876` in its HID report descriptor. `libtouchpadphysics` already smooths `12 cpi` quantization in software via its per-contact quantization-box smoother, so no kernel tweaks are required.
+
+On Linux `6.12+` with `CONFIG_HID_BPF=y`, an optional standalone GPL-2.0 HID-BPF package in [contrib/hid-bpf/pixart-pixa3854-hires/](../contrib/hid-bpf/pixart-pixa3854-hires/README.md) unlocks native `96 cpi` (`10704 x 7016`, `0.0104 mm/count`) system-wide while keeping full `141.7 Hz` reporting and zero extra I2C bus traffic. Once `evdev` reports `10703 x 7015`, core `libtouchpadphysics` bypasses its coarse-sensor smoother automatically while `Report 0x41` capacitance palm assist and `0.40 mm` firmware deadband compensation continue working unchanged.
+
 ---
 
 ## 3. Compositor event-loop wiring
