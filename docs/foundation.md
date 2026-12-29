@@ -1,8 +1,6 @@
 # libtouchpadphysics foundation
 
-`libtouchpadphysics` is a zero-syscall C11 library (`-ltouchpadphysics`, linking only `libm`) that converts raw multitouch sensor frames into smooth, rate-independent pointer motion, two-finger scrolling, inertial scroll momentum, tap-to-click, clickfinger buttons, multi-finger drag, and multi-finger gestures for Wayland compositors.
-
-Think of it as **`libxkbcommon` for touchpads**. It opens no devices, spawns no threads, and owns no event loop. A compositor feeds raw contacts, display VSync ticks, and keyboard/focus context in, and dispatches fractional pixel deltas and gesture events directly to Wayland clients using `WL_POINTER_AXIS_SOURCE_FINGER`.
+This document covers the internal architecture, public C11 API contract, complete C11 setup example, and Wayland compositor integration guide for `libtouchpadphysics`. Core `libtouchpadphysics.so` links only `libm`. It doesn't open any devices, spawn threads, or own an event loop.
 
 ---
 
@@ -12,8 +10,8 @@ Touchpad interaction divides cleanly into three layers. `libtouchpadphysics` own
 
 | Layer | Owner | Responsibilities |
 | --- | --- | --- |
-| **Hardware & ergonomic physics** | `libtouchpadphysics` (FSMs 1 to 5: contacts, routing, pointer, active scroll, multi-finger drag) | Palm and edge rejection, tap-to-click, tap-and-drag, 3/4-finger drag, 1/2/3/4-finger arbitration, pointer acceleration curve, scroll start threshold, direction-reversal wobble damping, and scroll speed scaling. |
-| **VSync pacing, focus-safe momentum, transport** | Wayland compositor hosting `libtouchpadphysics` (resampler + FSM 4 momentum phase) | Display VBlank resampling, global modifier (`Ctrl`/`Alt`/`Super`) and focus-change cancellation, stopping momentum on finger touch-down, and `WL_POINTER_AXIS_SOURCE_FINGER` delivery. |
+| **Hardware & ergonomic physics** | `libtouchpadphysics` (FSMs 1 to 5: contacts, routing, pointer, active scroll, multi-finger drag) | Palm and edge rejection, tap-to-click, tap-and-drag, 3/4-finger drag, 1/2/3/4-finger arbitration, pointer acceleration curve, scroll start threshold, direction-reversal cushion, and scroll speed scaling. |
+| **VSync pacing, focus-safe momentum, transport** | Wayland compositor hosting `libtouchpadphysics` (resampler + FSM 4 momentum phase) | Display VBlank resampling, global modifier (`Ctrl`/`Alt`/`Super`) and focus-change cancellation, stopping momentum on finger touchdown, and `WL_POINTER_AXIS_SOURCE_FINGER` delivery. |
 | **Content-aware scroll physics** | Toolkit / browser (GTK, Qt, Iced, Gecko, Blink, GPUI) | Elastic rubber-banding at document edges, nested scroll container chaining, CSS `scroll-snap`, widget-specific gestures. |
 
 Only the compositor has simultaneous access to raw `evdev` contacts (via `logind`/`seatd`), the DRM VBlank clock, active window focus, global keyboard modifiers, and `WL_POINTER_AXIS_SOURCE_FINGER`. For the detailed architectural argument, empirical `uinput` findings, and why the core is C11, see [rationale.md](rationale.md). For plain-English definitions of touchpad physics terms used below, see [glossary.md](glossary.md). For contributor design rules and ABI guidelines, see [engineering-practices.md](engineering-practices.md).
@@ -30,15 +28,15 @@ libtouchpadphysics/
   src/
     physics_model.c               # FSMs 1 to 5 (contacts, router, pointer, scroll/momentum, multi-finger drag) and continuous-time math
     resampler.c                   # VSync lookback contact resampler
-    tap_click.c                   # Single button arbiter: taps, verify-wait, tap-drag, drag-lock, clickpad buttons, and multi-finger drag hold
+    tap_click.c                   # Single button arbiter: taps, verify window, tap-and-drag, drag-lock, clickpad buttons, and multi-finger drag hold
     engine.c                      # Public tpp_engine orchestration, telemetry demand, and retroactive cancellation
     evdev_decoder.c               # Pure input_event -> tpp_contact_t decoder (no <sys/ioctl.h>)
   hardware/
     include/
-      touchpadphysics-heatmap.h   # Shared pure C11 2D capacitance matrix segmentation and geometric matcher
+      touchpadphysics-heatmap.h   # Shared pure C11 2D capacitance heatmap segmentation and geometric matcher
       touchpadphysics-assist.h    # Shared hardware assist probe API, 20-sample latency tracker, and driver options
     src/
-      heatmap.c                   # Steepest-ascent watershed + saddle merge + weighted PCA ellipse (zero syscalls)
+      heatmap.c                   # Peak clustering (steepest-ascent watershed + saddle merge) and weighted ellipse fit (zero syscalls)
       assist_timing.c             # 20-sample p95 window, periodic re-probe escape, and exponential error backoff
       assist_registry.c           # Vendor driver registry and generic probe dispatch
     drivers/
@@ -50,15 +48,15 @@ libtouchpadphysics/
     rust/
       touchpadphysics-sys/        # Compiles bundled C11 core via cc crate (zero system deps)
       touchpadphysics/            # Safe, Smithay-free Rust API wrapping touchpadphysics-sys
-      touchpadphysics-hardware/   # Optional safe Rust companion crate compiling hardware/ sensor assists
+      touchpadphysics-hardware/   # Optional safe Rust companion crate compiling hardware/ assists
   tests/
     tpp_test.h                    # Minimal dependency-free C11 test macros and contact helper
     test_evdev_decoder.c          # Slot tracking, Y-flip, SYN_DROPPED resync, ABI layout asserts
     test_physics_model.c          # FSMs 1 to 5 unit tests and synthetic 40 to 240 Hz / VRR invariance
     test_resampler.c              # VSync lookback resampling, ring recovery, max_out, zero/same-ts transitions
-    test_tap_click.c              # Standalone button arbiter, verify-wait, tap/drag/drag-lock, click methods, middle-button emu
+    test_tap_click.c              # Standalone button arbiter, verify window, tap-and-drag, drag-lock, click methods, middle-button emu
     test_engine.c                 # End-to-end engine API, VSync resampling, async telemetry, and Wayland event batch contracts
-    test_heatmap.c                # Watershed splitting, saddle merge, PCA ellipse, and top-left origin matching
+    test_heatmap.c                # Peak clustering (watershed + saddle merge), weighted ellipse fit, and top-left origin matching
     test_assist_timing.c          # 20-sample p95 outlier rejection, re-probe escape, and error backoff
     test_pixart_protocol.c        # PixArt 0x41/0x42/0x43 framing, HID_ID parsing, and row-capped read planning
     check_zero_syscalls.py        # Verifies libtouchpadphysics.so has zero OS syscalls and only tpp_* exports
@@ -69,7 +67,9 @@ libtouchpadphysics/
   Makefile                        # Minimal fallback bare-C build
   docs/
     foundation.md                 # Architecture, C11 contract, compositor integration guide
-    rationale.md                  # Ecosystem tradeoffs, empirical uinput evidence, language choice
+    hardware-assist.md            # Optional hardware assist, PixArt udev setup, vendor drivers
+    rationale.md                  # Ecosystem tradeoffs, empirical uinput/I2C evidence, language choice
+    app-recommendations.md        # Per-app scroll settings for Chromium, Electron, and Firefox/Gecko
     glossary.md                   # Plain-English definitions of touchpad physics and Wayland terms
     engineering-practices.md      # Engineering principles, design patterns, and API hygiene rules
 ```
@@ -93,24 +93,25 @@ Display VSync tick (60 to 240 Hz / VRR, target_present_ns)
   │          right-edge scroll zone, scroll lockout)
   ├─> FSM 2: Mode router (IDLE / POINTER / SCROLL / EDGE_SCROLL / 3+ GESTURE / MULTIFINGER_DRAG,
   │          two-finger span check)
-  ├─> FSM 3: Single-finger pointer (touch-down breakout, click stability lock, landing-bloom
-  │          re-anchor, ±0.1875 mm wobble cushion, adaptive 3-segment curve or flat linear gain)
+  ├─> FSM 3: Single-finger pointer (touchdown breakout, click stability lock, landing-bloom
+  │          re-anchor, ±0.1875 mm direction-reversal cushion, adaptive 3-segment curve or flat gain)
   ├─> FSM 4: Scroll & inertial momentum (mutually exclusive hold, active, and momentum states;
   │          two-finger 2D or single-finger right-edge vertical; 1.62 mm start threshold,
-  │          edge-start wait window, resolution-gated adaptive quantization smoothing on coarse
-  │          sensors (> 0.025 mm/count), ±0.1875 mm wobble cushion, slow-scroll floor, launch-speed
-  │          smoothing filter; 50 ms launch transition, tau = 0.204 s exponential coast,
-  │          deceleration cap, <= 2 ms sub-stepped integration, touch/modifier/focus cancel)
+  │          bezel holdoff, slow-scroll jitter smoothing on coarse sensors (> 0.025 mm/count),
+  │          ±0.1875 mm direction-reversal cushion, slow-scroll floor, launch-speed averaging;
+  │          50 ms launch transition, tau = 0.204 s exponential coast, deceleration cap,
+  │          <= 2 ms sub-stepped integration, touch/modifier/focus cancel)
   ├─> FSM 5: Multi-finger drag (3-finger or 4-finger drag; 20 ms / 1.8 mm arming holdoff,
   │          3->2 continuity without span collapse, 40 ms lift debounce, clutching wait-release
   │          and 90 ms staggered wait-resume, shared pointer ballistics)
-  └─> Tap & button FSM (LRM/LMR 1/2/3-finger taps, deferred tap-and-drag, timeout/sticky drag-lock,
-                        multi-finger drag BTN_LEFT arbitration and physical click handoff,
-                        clickfinger/button-areas/none, left-handed, 50 ms middle-button emulation)
+  └─> Tap & button FSM (LRM/LMR 1/2/3-finger taps, verify window, deferred tap-and-drag,
+                        timeout/sticky drag-lock, multi-finger drag BTN_LEFT arbitration and
+                        physical click handoff, clickfinger/button-areas/none, left-handed,
+                        50 ms middle-button emulation)
 ```
 
 Key design properties:
-* **Two clocks (sensor time vs. display time):** The library uses `hw_t_ns` to calculate finger speed, touch-down wait windows, and speed smoothing, so userspace scheduling jitter cannot distort flick velocity. Platforms with a dedicated monotonic hardware sensor clock (such as macOS traces) pass that clock for `hw_t_ns`. Linux `evdev` callers pass the kernel `CLOCK_MONOTONIC` timestamp `ev_time_ns` (recorded at interrupt time, avoiding userspace read-loop jitter) for both `t_ns` and `hw_t_ns`. The library uses the monotonic display clock (`t_ns`, `target_present_ns`) for VSync resampling, the short smooth recovery of cursor speed after a physical click releases (`post-click gain ramp`), and momentum coasting, so output matches the screen's actual refresh cadence.
+* **Two clocks (sensor time vs. display time):** The library uses `hw_t_ns` to calculate finger speed, touchdown holdoff windows, and speed averaging, so userspace scheduling jitter cannot distort flick velocity. Platforms with a dedicated monotonic hardware sensor clock (such as macOS traces) pass that clock for `hw_t_ns`. Linux `evdev` callers pass the kernel `CLOCK_MONOTONIC` timestamp `ev_time_ns` (recorded at interrupt time, avoiding userspace read-loop jitter) for both `t_ns` and `hw_t_ns`. The library uses the monotonic display clock (`t_ns`, `target_present_ns`) for VSync resampling, the short smooth recovery of cursor speed after a physical click releases (`post-click gain ramp`), and momentum coasting, so output matches the screen's actual refresh cadence.
 * **Smooth three-segment acceleration curve:** Pointer movement, active scrolling, and momentum launch all use one curve built from three joined pieces (polynomial ramp for slow precision, straight tangent line for normal travel, and square-root taper at high speed) with matching slope at both joins so speed never jumps abruptly.
 * **Rate independence:** All thresholds and time-based filters use physical units (`mm`, `s`, `pt`) with no frame-rate constants, keeping trajectories and scroll distances consistent across `40` to `240 Hz` sensors and `60` to `240 Hz` or VRR displays.
 
@@ -150,7 +151,7 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 
 | Type | Role and key invariants |
 | --- | --- |
-| `tpp_device_info_t` | Pad dimensions (`width_mm`, `height_mm > 0`), optional `lookback_ns` (`0` uses `8.5 ms`), `is_buttonpad`, and logical axis spans (`x_counts`, `y_counts`; `0` disables quantization smoothing on that axis; `40` bytes). Zero-initialize (`= {0}`) before setting required fields. |
+| `tpp_device_info_t` | Pad dimensions (`width_mm`, `height_mm > 0`), optional `lookback_ns` (`0` uses `8.5 ms`), `is_clickpad`, and logical axis spans (`x_counts`, `y_counts`; `0` disables slow-scroll jitter smoothing on that axis; `40` bytes). Zero-initialize (`= {0}`) before setting required fields. |
 | `tpp_config_t` | Runtime user settings (`80` bytes; validated by `tpp_config_validate()`). Grouped below by domain. |
 | `tpp_contact_t` / `tpp_contact_state_t` / `tpp_contact_flags_t` | One multitouch contact (`id`, `state`, `flags`, `x_mm`, `y_mm`, `size`, `major_mm`, `minor_mm`, `orientation_rad`, `pressure`; `72` bytes). Presence flags (`HAS_SIZE`, `HAS_ELLIPSE`, `HAS_ORIENTATION`, `HAS_PRESSURE`, `FW_PALM`) mark which fields carry real measurements without fake sentinels. Emit `TPP_CONTACT_MAKE_TOUCH` on first touch frame, then `TPP_CONTACT_TOUCHING`. |
 | `tpp_telemetry_demand_t` / `tpp_contact_telemetry_t` | Pure temporal contract between the zero-syscall core and optional async hardware assist drivers (`488` bytes and `48` bytes). Demand targets carry host monotonic `touchdown_ns` and `deadline_ns` ceilings; telemetry items deliver `major_mm`, `minor_mm`, `orientation_rad`, and calibrated `pressure`. |
@@ -165,7 +166,7 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 | **Scroll & momentum** | `scroll_scale`, `scroll_method`, `natural_scroll`, `momentum_enabled` | `1.0` (finite `> 0.0`), `TPP_SCROLL_TWO_FINGER` (`TWO_FINGER`/`EDGE`/`NONE`), `true`, `true`. |
 | **Tap & drag** | `tap_to_click`, `tap_drag`, `tap_drag_timeout_s`, `tap_drag_lock`, `tap_drag_lock_timeout_s`, `tap_button_map` | `true`, `true`, `0.180 s` (`0.0` disables), `TPP_DRAG_LOCK_NONE` (`NONE`/`TIMEOUT`/`STICKY`), `0.500 s` (`0.0` disables `TIMEOUT`), `TPP_TAP_MAP_LRM` (`LRM`/`LMR`). |
 | **Multi-finger drag** | `multifinger_drag`, `multifinger_drag_timeout_s` | `TPP_MULTIFINGER_DRAG_NONE` (`NONE`/`3_FINGERS`/`4_FINGERS`), `0.500 s` (finite `>= 0.0`, `0.0` releases `BTN_LEFT` immediately on lift). |
-| **Buttons & clickpad** | `click_method`, `left_handed`, `middle_button_emulation` | `TPP_CLICK_METHOD_CLICKFINGER` (`CLICKFINGER`/`BUTTON_AREAS`/`NONE`), `false` (swaps physical and bottom softbutton left/right; leaves main-body click, clickfinger, and taps untouched), `false` (`50 ms` L+R chord on non-clickpads, or 2-zone L+R on `BUTTON_AREAS` clickpads). |
+| **Buttons & clickpad** | `click_method`, `left_handed`, `middle_button_emulation` | `TPP_CLICK_METHOD_CLICKFINGER` (`CLICKFINGER`/`BUTTON_AREAS`/`NONE`), `false` (swaps physical and button-area left/right; leaves main-body click, clickfinger, and taps untouched), `false` (`50 ms` L+R chord on non-clickpads, or 2-zone L+R on `BUTTON_AREAS` clickpads). |
 | **Typing hygiene** | `disable_while_typing`, `dwt_timeout_s` | `true`, `0.300 s` (finite `>= 0.0`, `0.0` disables). |
 
 While the library is pre-1.0 (`0.x`), `tpp_config_t` may extend across minor versions as additional compositor-agnostic settings (such as pinch gestures) are added.
@@ -178,14 +179,14 @@ Every mutating function taking `tpp_event_batch_t *out` accepts `out == NULL` (s
 | --- | --- |
 | `tpp_config_default`, `tpp_config_validate` | Populate default runtime settings and validate finiteness and bounds before creating or updating an engine. |
 | `tpp_engine_create`, `tpp_engine_destroy` | Allocate or free an opaque `tpp_engine_t`. Creation returns `NULL` on invalid geometry or invalid non-`NULL` config (`cfg == NULL` applies defaults). |
-| `tpp_engine_set_config` | Atomically apply a valid config (ignoring `NULL` or invalid configs without mutating state) and emit cleanup events if changing `scroll_method` or `multifinger_drag`, or disabling momentum or tap-drag, stops an active interaction (switching to `TPP_SCROLL_NONE` also cancels coasting momentum). |
+| `tpp_engine_set_config` | Atomically apply a valid config (ignoring `NULL` or invalid configs without mutating state) and emit cleanup events if changing `scroll_method` or `multifinger_drag`, or disabling momentum or tap-and-drag, stops an active interaction (switching to `TPP_SCROLL_NONE` also cancels coasting momentum). |
 | `tpp_engine_reset` | Emit cleanup button-release, `SCROLL_STOP(CANCELLED)`, and `GESTURE_SWIPE_END(cancelled = true)` events, then clear all active state. Call on VT switch, suspend/resume, or `SYN_DROPPED`. |
 | `tpp_push_contacts` | Record one raw sensor frame on `SYN_REPORT`. Call before `tpp_push_button()` when a frame carries both contacts and button transitions. |
 | `tpp_push_button` | Flush buffered contacts and process a physical clickpad press or release immediately without waiting for VBlank. |
 | `tpp_notify_typing_activity` | Record a non-modifier key press at monotonic `t_ns` to arm disable-while-typing without interrupting active drags or scrolls. Emits no events. |
 | `tpp_set_modifiers`, `tpp_notify_focus_changed` | Cancel active momentum on `Ctrl`/`Alt`/`Super` or focus change, emitting `TPP_EVENT_SCROLL_STOP` (`TPP_SCROLL_STOP_CANCELLED`). Focus changes leave active drags held so dragging across windows keeps `BTN_LEFT` pressed. |
-| `tpp_tick_vsync`, `tpp_need_vsync_tick` | Sample buffered contacts at `target_present_ns`, expire pending tap, verify-wait, button, and multi-finger drag timers, advance momentum by one display frame, and report whether the compositor must keep scheduling VBlank ticks. |
-| `tpp_engine_telemetry_demand`, `tpp_engine_set_telemetry_latency`, `tpp_push_contact_telemetry` | Publish unverified active or pending-tap contacts with host monotonic deadlines, report the attached assist driver's observed p95 latency and margin so core derives its bounded verify-wait budget (`0` when `tail > ceiling`), and feed async geometry/pressure back to lock palms, silently cancel pending taps in `TPP_TAP_TAPPED` or verify-wait, or early-release verified taps. |
+| `tpp_tick_vsync`, `tpp_need_vsync_tick` | Sample buffered contacts at `target_present_ns`, expire pending tap, verify-window, button, and multi-finger drag timers, advance momentum by one display frame, and report whether the compositor must keep scheduling VBlank ticks. |
+| `tpp_engine_telemetry_demand`, `tpp_engine_set_telemetry_latency`, `tpp_push_contact_telemetry` | Publish unverified active or pending-tap contacts with host monotonic deadlines, report the attached assist driver's observed p95 latency and margin so core derives its bounded verify window (`0` when `tail > ceiling`), and feed async geometry/pressure back to lock palms, silently cancel pending taps in `TPP_TAP_TAPPED` or `TPP_TAP_VERIFY_WAIT`, or early-release verified taps. |
 
 ### Advanced physics tuning ([include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h))
 
@@ -203,13 +204,85 @@ Compositors that do not already decode raw `ABS_MT_*` streams can use the compan
 * [include/touchpadphysics-evdev.h](../include/touchpadphysics-evdev.h) (`src/evdev_decoder.c`): pure, OS-independent state machine (`tpp_evdev_decoder_create`, `tpp_evdev_decoder_feed`, `tpp_evdev_decoder_sync_slot` with `tpp_evdev_slot_sync_t`, `tpp_evdev_decoder_set_current_slot`, `tpp_evdev_caps_to_device_info`) that handles MT slot tracking, Y-axis inversion, hover-to-touch transitions, `ABS_MT_TOUCH_MAJOR`/`MINOR`/`ORIENTATION` geometry, and `TPP_CONTACT_FW_PALM` (`MT_TOOL_PALM`) with zero syscalls. `tpp_evdev_frame_t` reports `ev_time_ns` on `CLOCK_MONOTONIC` (without decoding `EV_MSC` / `MSC_TIMESTAMP`), which callers pass for both `t_ns` and `hw_t_ns` in `tpp_push_contacts()`. `tpp_evdev_caps_to_device_info()` populates `x_counts` and `y_counts` from the logical `max - min` spans, so those fields remain valid without rescaling when a compositor overrides `width_mm` and `height_mm` from `libinput_device_get_size()`. Passing the resolved `tpp_device_info_t` to `tpp_evdev_decoder_create(&caps, &dev)` keeps decoder coordinate scaling synchronized with `tpp_engine_create(&dev, &cfg)`; passing `dev == NULL` derives dimensions from `caps`.
 * [include/touchpadphysics-evdev-linux.h](../include/touchpadphysics-evdev-linux.h): header-only `static inline` helpers (`tpp_evdev_caps_from_fd`, `tpp_evdev_caps_from_linux_probe`, `tpp_evdev_sync_from_fd`, `tpp_evdev_set_monotonic_clock`) that read `EVIOCGABS` / `EVIOCGBIT` / `EVIOCGPROP` / `EVIOCGMTSLOTS` and set `CLOCK_MONOTONIC` on an fd the compositor opened via `logind`/`seatd`, keeping `libtouchpadphysics.so` strictly syscall-free.
 
-### Optional hardware sensor assist (`hardware/`, `-ltouchpadphysics-hardware`)
+### Complete C11 setup and event loop
 
-Touchpads whose kernel driver omits `ABS_MT_TOUCH_MAJOR` and calibrated pressure (such as the PixArt PJP274 / PIXA3854 `093A:0274`) can attach an optional companion driver through `libtouchpadphysics-hardware` without adding OS syscalls or vendor dependencies to core `libtouchpadphysics.so`:
+```c
+#include <touchpadphysics.h>
+#include <touchpadphysics-evdev.h>
+#include <touchpadphysics-evdev-linux.h>
 
-* **Shared headers (`hardware/include/`):** [touchpadphysics-heatmap.h](../hardware/include/touchpadphysics-heatmap.h) provides zero-syscall 2D capacitance matrix segmentation (steepest-ascent watershed, iterative saddle merge, Sheppard-corrected weighted PCA ellipse, and pure geometric matching). [touchpadphysics-assist.h](../hardware/include/touchpadphysics-assist.h) provides the `tpp_assist_timing_t` 20-sample p95 latency tracker, `size_t`-guarded `tpp_assist_options_t`, and generic `tpp_assist_probe_evdev()` / `update_demand()` / `poll()` / `pause()` / `resume()` / `reset()` lifecycle.
-* **Isolated vendor drivers (`hardware/drivers/<vendor>/`):** Each vendor driver lives in its own directory, splits pure packet framing and read planning from its thin OS shell (`pixart_protocol.c` vs. `pixart_hidraw_linux.c`), and registers with `hardware/src/assist_registry.c`. All code under `hardware/` depends only on public `include/touchpadphysics.h` (never `src/*_internal.h`).
-* **Graceful fallback:** On unsupported hardware or when unprivileged `hidraw` access is not granted via a `udev` `TAG+="uaccess"` rule, `tpp_assist_probe_evdev()` returns `NULL` with `TPP_ASSIST_PROBE_UNSUPPORTED` or `TPP_ASSIST_PROBE_NO_PERMISSION`, and the compositor runs pure `evdev` with zero degradation.
+/* 1. Configure monotonic timestamps and probe capabilities on a compositor-opened evdev fd. */
+if (tpp_evdev_set_monotonic_clock(fd) < 0) {
+    return;
+}
+
+tpp_evdev_caps_t caps;
+tpp_device_info_t dev;
+if (tpp_evdev_caps_from_fd(fd, &caps, &dev) < 0) {
+    return;
+}
+
+tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, &dev);
+if (!dec) {
+    return;
+}
+tpp_evdev_sync_from_fd(fd, &caps, dec);
+
+tpp_config_t cfg;
+tpp_config_default(&cfg);
+tpp_engine_t *eng = tpp_engine_create(&dev, &cfg);
+if (!eng) {
+    tpp_evdev_decoder_destroy(dec);
+    return;
+}
+
+/* 2. On each input_event from the evdev fd: */
+tpp_evdev_frame_t frame;
+if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame)) {
+    bool arm_vsync = tpp_push_contacts(eng, frame.ev_time_ns, frame.ev_time_ns,
+                                       frame.contacts, frame.n_contacts);
+    for (int i = 0; i < frame.n_buttons; i++) {
+        tpp_event_batch_t batch;
+        arm_vsync |= tpp_push_button(eng, frame.buttons[i].t_ns,
+                                     frame.buttons[i].code, frame.buttons[i].pressed, &batch);
+        /* Dispatch batch.events[0..batch.count-1] in order immediately. */
+    }
+    if (arm_vsync) {
+        /* Schedule next output VBlank tick. */
+    }
+}
+
+/* 3. Once per VBlank right before sending wl_surface::frame callbacks: */
+if (tpp_need_vsync_tick(eng)) {
+    tpp_event_batch_t batch;
+    tpp_tick_vsync(eng, target_present_ns, now_ns, &batch);
+    for (uint32_t i = 0; i < batch.count; i++) {
+        const tpp_event_t *e = &batch.events[i];
+        switch (e->type) {
+            case TPP_EVENT_POINTER_MOTION: /* e->data.pointer_motion.dx / dy */ break;
+            case TPP_EVENT_BUTTON: /* e->data.button.code / pressed */ break;
+            case TPP_EVENT_SCROLL: /* WL_POINTER_AXIS_SOURCE_FINGER: e->data.scroll.dx / dy */ break;
+            case TPP_EVENT_SCROLL_STOP: /* e->data.scroll_stop.horizontal / vertical / reason */ break;
+            case TPP_EVENT_GESTURE_SWIPE_BEGIN: /* e->data.gesture_swipe_begin.fingers */ break;
+            case TPP_EVENT_GESTURE_SWIPE_UPDATE: /* e->data.gesture_swipe_update.dx_mm / dy_mm */ break;
+            case TPP_EVENT_GESTURE_SWIPE_END: /* e->data.gesture_swipe_end.fingers / cancelled */ break;
+            default: break;
+        }
+    }
+    if (batch.need_vsync_tick) {
+        /* Keep scheduling the next output VBlank tick. */
+    }
+}
+```
+
+### Optional hardware assist (`hardware/`, `-ltouchpadphysics-hardware`)
+
+Touchpads whose kernel driver omits `ABS_MT_TOUCH_MAJOR` and calibrated pressure (such as the PixArt PJP274 / PIXA3854 `093A:0274`) can attach an optional companion driver through `libtouchpadphysics-hardware` without adding OS syscalls or vendor dependencies to core `libtouchpadphysics.so`.
+
+* **Shared headers (`hardware/include/`):** [touchpadphysics-heatmap.h](../hardware/include/touchpadphysics-heatmap.h) provides zero-syscall 2D capacitance heatmap segmentation and geometric matching; [touchpadphysics-assist.h](../hardware/include/touchpadphysics-assist.h) provides the 20-sample p95 latency tracker, `size_t`-guarded `tpp_assist_options_t`, and generic probe/demand/poll/lifecycle API.
+* **Isolated vendor drivers (`hardware/drivers/<vendor>/`):** Vendor drivers depend only on public `include/touchpadphysics.h` and `hardware/include/*.h`, and return `NULL` with `TPP_ASSIST_PROBE_UNSUPPORTED` or `TPP_ASSIST_PROBE_NO_PERMISSION` when unsupported or unprivileged so compositors fall back cleanly to pure `evdev`.
+
+See [hardware-assist.md](hardware-assist.md) for the PixArt `udev` rule, compositor event-loop wiring, and vendor driver guide.
 
 ---
 
@@ -226,6 +299,7 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
    * Modifier state change: call `tpp_set_modifiers(eng, modifiers, out)` with the held `tpp_modifier_t` bitmask (`TPP_MOD_CTRL`, `TPP_MOD_ALT`, `TPP_MOD_SUPER`, `TPP_MOD_SHIFT`). Holding `Ctrl`, `Alt`, or `Super` cancels active momentum and emits `TPP_EVENT_SCROLL_STOP` (`TPP_SCROLL_STOP_CANCELLED`), while `Shift` leaves momentum intact for `Shift+scroll`. If `out` is non-empty, schedule dispatch so momentum never enters `Ctrl+scroll` zoom.
    * Pointer/keyboard focus change or surface unmap: call `tpp_notify_focus_changed(eng, out)` synchronously to cancel C engine momentum, then defer Wayland `axis_stop` dispatch to the next event-loop turn (for example an idle callback) so the hook never re-enters compositor pointer dispatch while seat or keyboard locks are held.
 4. **Tick once per VBlank right before sending Wayland frame callbacks.** On the output containing the pointer, call `tpp_tick_vsync(target_present_ns, now_ns)` and dispatch `out` immediately before sending `wl_surface::frame` callbacks to clients. Clients receive one resampled `wl_pointer::frame` in the same socket flush as their frame callback, eliminating compositor boundary races across 60 Hz, 144 Hz, and VRR. Add a fallback timer at the output's refresh period in case DPMS or mirroring suppresses frame callbacks.
+5. **Optional: attach `libtouchpadphysics-hardware` for capacitive palm sensing.** Probe on attach via `tpp_assist_probe_evdev()`, watch `notify_fd` on the main event loop, publish `tpp_engine_telemetry_demand()` after contact and VSync updates, drain telemetry into `tpp_push_contact_telemetry()`, and forward VT pause/resume and `SYN_DROPPED` resets. See [hardware-assist.md](hardware-assist.md) for the exact lifecycle.
 
 ### Settings boundary: library vs. compositor shell
 
@@ -267,6 +341,7 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
    * Each `Event::ScrollStop` is followed by `GestureHoldBegin` + `GestureHoldEnd(cancelled = true)` (`zwp_pointer_gesture_hold_v1`) so Firefox APZ and GTK4 abort toolkit flings when braking mid-glide.
    * `InputEvent::Keyboard`, pointer focus crossings, and `SeatHandler::focus_changed` cancel momentum synchronously in the C engine and defer `dispatch_tpp_events()` via `event_loop_handle.insert_idle(...)`, avoiding a self-deadlock on Smithay's non-reentrant `KeyboardInternal` mutex held during `SeatHandler::focus_changed`.
    * Cleanup batches returned by `set_config()` and `reset()` are dispatched on config changes, device detach, and `SYN_DROPPED` (and ignored across VT pause/resume).
+   * Optional hardware assist (`touchpadphysics-hardware`) probes via `HardwareAssist::probe_evdev()` on attach, registers `notify_fd` on `calloop`, publishes `engine.telemetry_demand()` on `SYN_REPORT` and VSync ticks, feeds polled telemetry into `engine.push_contact_telemetry()`, and forwards VT `pause()`/`resume()` and `SYN_DROPPED`/disable `reset()`.
 
 ### Mapping to other Wayland compositors
 
@@ -292,8 +367,8 @@ Across 52 synchronized telemetry sessions pairing raw physical millimeter finger
 
 ## 6. Known tradeoffs and boundaries
 
-* **Toolkit kinetic scrolling and overscroll rubber-banding during OS momentum.** Today's Wayland `wl_pointer` has `axis_source(FINGER)` and `axis_stop` with no `momentum_phase`. Holding `axis_stop` until momentum decays prevents double-coasting on natural stops, and emitting a cancelled `zwp_pointer_gesture_hold_v1` after `axis_stop` prevents Firefox APZ and GTK4 from launching their own fling when braking mid-glide. That workaround carries two known trade-offs: clients that listen to 2-finger hold gestures for application UI see synthetic cancelled holds after scroll stops, and OS momentum coasting into a document edge still looks to Firefox and GTK4 like fingers pulling elastic overscroll rather than inertia bouncing back. `tpp_event_scroll_t` separates `scroll_phase` and `momentum_phase`, and `tpp_event_scroll_stop_t` carries `tpp_scroll_stop_reason_t`, so compositors can drop the `hold` workaround once Wayland adopts an explicit `momentum_phase` extension.
+* **Toolkit kinetic scrolling and overscroll rubber-banding during OS momentum.** Because `wl_pointer` has no `momentum_phase` yet, `cosmic-comp` follows `axis_stop` with a cancelled `zwp_pointer_gesture_hold_v1` (see Section 2 item 5 and [rationale.md](rationale.md) Finding C). That workaround carries two trade-offs: clients listening to 2-finger hold gestures see synthetic cancelled holds after scroll stops, and OS momentum reaching a document edge still looks to Firefox and GTK4 like fingers pulling elastic overscroll rather than inertia bouncing back. `tpp_event_scroll_t` separates `scroll_phase` and `momentum_phase`, and `tpp_event_scroll_stop_t` carries `tpp_scroll_stop_reason_t`, so compositors can drop the `hold` workaround once Wayland adds an explicit `momentum_phase` event.
 * **Deferred single-tap latency when `tap_drag` is enabled.** To avoid emitting a premature `BTN_LEFT(Pressed)` hold on the first tap lift (which starts spurious drag grabs on window titlebars and breaks double/triple-tap separation), `libtouchpadphysics` defers single-tap `[PRESS, RELEASE]` emission for `tap_drag_timeout_s` (`0.180 s`) whenever `tap_drag == true`, matching `libinput`. Setting `tap_drag = false` or `tap_drag_timeout_s = 0.0` emits single taps immediately on lift with zero delay.
 * **Multi-monitor mixed refresh rates.** When the pointer crosses between displays at different refresh rates (such as `60 Hz` and `144 Hz` / VRR), the compositor ticks `tpp_tick_vsync()` from whichever output currently holds the pointer. Because both the resampler and the sub-stepped midpoint momentum integrator are continuous-time, changing tick rates mid-session preserves scroll distance within `0.28%`.
 * **2-finger pinch parity.** The initial core emits 3/4-finger swipe centroid deltas (`gesture_swipe_update.dx_mm`, `gesture_swipe_update.dy_mm`), and will add 2-finger pinch scale and rotation (`zwp_pointer_gesture_pinch_v1`) for full `libinput` gesture parity.
-* **Touchpads without contact-size telemetry.** Many I2C touchpads omit `ABS_MT_TOUCH_MAJOR` and `ABS_MT_PRESSURE`. The core runs cleanly with `flags == 0` (relying on edge zones, pair span guards, and velocity rules), uses native `ABS_MT_TOUCH_MAJOR`/`MINOR`/`ORIENTATION` automatically when kernel drivers provide them, and supports optional sensor-assist drivers via `libtouchpadphysics-hardware` (starting with PixArt PIXA3854 `093A:0274`) to measure raw capacitance ellipses and cancel short accidental palm clicks retroactively.
+* **Touchpads without contact-size telemetry.** Many I2C touchpads omit `ABS_MT_TOUCH_MAJOR` and `ABS_MT_PRESSURE`. The core runs cleanly with `flags == 0` (relying on edge zones, pair span guards, and velocity rules), uses native `ABS_MT_TOUCH_MAJOR`/`MINOR`/`ORIENTATION` automatically when kernel drivers provide them, and supports optional hardware-assist drivers via `libtouchpadphysics-hardware` (starting with PixArt PIXA3854 `093A:0274`) to measure capacitance heatmaps and cancel short accidental palm clicks retroactively.
