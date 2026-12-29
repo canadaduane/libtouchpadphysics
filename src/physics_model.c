@@ -17,6 +17,7 @@
 #define TPP_MODEL_SMOOTH_WALL_EPS_MM         5e-4
 #define TPP_MODEL_SMOOTH_STOP_VEL_MM_S       0.04
 #define TPP_MODEL_SMOOTH_STOP_HOLD_S         0.060
+#define TPP_MODEL_DEADBAND_TAP_FLOOR_MM      0.05
 #define TPP_MODEL_MIN_ENTRY_VY_DT_S          0.002
 #define TPP_MODEL_MOMENTUM_MAX_SUBSTEP_S     0.002
 #define TPP_MODEL_STATIONARY_PAUSE_S         0.080
@@ -271,7 +272,6 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->smooth.min_cutoff_hz = 3.0;
     params->smooth.cutoff_slope = 0.35;
 
-    params->ptr.touchdown_mm = 0.90;
     params->ptr.touchdown_fast_mm = 0.25;
     params->ptr.touchdown_v_lo = 15.0;
     params->ptr.touchdown_v_hi = 80.0;
@@ -280,7 +280,6 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->ptr.click_ramp_s = 0.24;
     params->ptr.bloom_rate = 4.5;
     params->ptr.bloom_max_mm_s = 35.0;
-    params->ptr.reversal_cushion_mm = 0.1875;
     params->ptr.speed_ema_s = 0.00347; /* matches 0.90 per-frame weight at 125 Hz */
     params->ptr.curve.x_scale = 0.375;
     params->ptr.curve.out_dpi = 95.5;
@@ -291,7 +290,6 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->ptr.curve.troot = 17.0;
     params->ptr.curve.max_gain = 40.0;
 
-    params->scroll.touchdown_mm = 1.62;
     params->scroll.holdoff_s = 0.016;
     params->scroll.bezel_top_mm = 1.9;
     params->scroll.bezel_side_mm = 0.8;
@@ -301,7 +299,6 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->scroll.bezel_swipe_dt_s = 0.014;
     params->scroll.bezel_swipe_v_mm_s = 21.0;
     params->scroll.bezel_holdoff_s = 0.122;
-    params->scroll.reversal_cushion_mm = 0.1875;
     params->scroll.break_min_size = 0.115;
     params->scroll.peel_min_size = 0.18;
     params->scroll.speed_ema_s = 0.00837; /* matches 0.615 per-frame weight at 125 Hz */
@@ -375,8 +372,7 @@ bool tpp_params_validate(const tpp_params_t *params) {
     }
 
     const tpp_pointer_params_t *ptr = &params->ptr;
-    if (!is_nonneg(ptr->touchdown_mm) ||
-        !is_nonneg(ptr->touchdown_fast_mm) ||
+    if (!is_nonneg(ptr->touchdown_fast_mm) ||
         !is_nonneg(ptr->touchdown_v_lo) ||
         !is_nonneg(ptr->touchdown_v_hi) ||
         ptr->touchdown_v_hi < ptr->touchdown_v_lo ||
@@ -385,15 +381,13 @@ bool tpp_params_validate(const tpp_params_t *params) {
         !is_nonneg(ptr->click_ramp_s) ||
         !is_nonneg(ptr->bloom_rate) ||
         !is_nonneg(ptr->bloom_max_mm_s) ||
-        !is_nonneg(ptr->reversal_cushion_mm) ||
         !is_nonneg(ptr->speed_ema_s) ||
         !validate_curve(&ptr->curve)) {
         return false;
     }
 
     const tpp_scroll_params_t *scroll = &params->scroll;
-    if (!is_nonneg(scroll->touchdown_mm) ||
-        !is_nonneg(scroll->holdoff_s) ||
+    if (!is_nonneg(scroll->holdoff_s) ||
         !is_nonneg(scroll->bezel_top_mm) ||
         !is_nonneg(scroll->bezel_side_mm) ||
         !is_nonneg(scroll->bezel_bottom_mm) ||
@@ -402,7 +396,6 @@ bool tpp_params_validate(const tpp_params_t *params) {
         !is_nonneg(scroll->bezel_swipe_dt_s) ||
         !is_nonneg(scroll->bezel_swipe_v_mm_s) ||
         !is_nonneg(scroll->bezel_holdoff_s) ||
-        !is_nonneg(scroll->reversal_cushion_mm) ||
         !is_nonneg(scroll->break_min_size) ||
         !is_nonneg(scroll->peel_min_size) ||
         !is_nonneg(scroll->speed_ema_s) ||
@@ -467,6 +460,9 @@ void tpp_model_init(tpp_model_t *model,
     memset(model, 0, sizeof(*model));
     model->geometry.width_mm = (isfinite(pad_width_mm) && pad_width_mm > 0.0) ? pad_width_mm : 0.0;
     model->geometry.height_mm = (isfinite(pad_height_mm) && pad_height_mm > 0.0) ? pad_height_mm : 0.0;
+    model->pointer_touchdown_mm = TPP_DEFAULT_POINTER_TOUCHDOWN_MM;
+    model->scroll_touchdown_mm = TPP_DEFAULT_SCROLL_TOUCHDOWN_MM;
+    model->reversal_cushion_mm = TPP_DEFAULT_REVERSAL_CUSHION_MM;
     model->scroll_natural_sign = natural_scroll ? 1.0 : -1.0;
     if (params) {
         model->params = *params;
@@ -487,6 +483,57 @@ void tpp_model_set_step_mm(tpp_model_t *model, double x_step_mm, double y_step_m
     if (!model) return;
     model->geometry.x_step_mm = (isfinite(x_step_mm) && x_step_mm > 0.0) ? x_step_mm : 0.0;
     model->geometry.y_step_mm = (isfinite(y_step_mm) && y_step_mm > 0.0) ? y_step_mm : 0.0;
+}
+
+void tpp_model_set_firmware_deadband_mm(tpp_model_t *model, double firmware_deadband_mm) {
+    if (!model) return;
+    model->geometry.firmware_deadband_mm =
+        clamp_d(firmware_deadband_mm, 0.0, TPP_MAX_FIRMWARE_DEADBAND_MM);
+}
+
+void tpp_model_set_deadbands(tpp_model_t *model,
+                             double pointer_touchdown_mm,
+                             double scroll_touchdown_mm,
+                             double reversal_cushion_mm) {
+    if (!model) return;
+    model->pointer_touchdown_mm = clamp_d(pointer_touchdown_mm, 0.0, TPP_MAX_TOUCHDOWN_MM);
+    model->scroll_touchdown_mm = clamp_d(scroll_touchdown_mm, 0.0, TPP_MAX_TOUCHDOWN_MM);
+    model->reversal_cushion_mm = clamp_d(reversal_cushion_mm, 0.0, TPP_MAX_REVERSAL_CUSHION_MM);
+}
+
+typedef struct {
+    double ptr_touchdown_mm;
+    double ptr_touchdown_fast_mm;
+    double scroll_touchdown_mm;
+    double reversal_cushion_mm;
+} tpp_effective_deadbands_t;
+
+/* Keeps a non-zero tap-safety floor when firmware deadband meets or exceeds a non-zero target,
+ * so stationary taps do not unlock scroll at holdoff_s while explicit 0.0 targets disable hold.
+ */
+static double effective_touchdown_mm(double target_mm, double firmware_deadband_mm) {
+    if (target_mm <= 0.0) return 0.0;
+    double floor_mm = (target_mm < TPP_MODEL_DEADBAND_TAP_FLOOR_MM)
+        ? target_mm : TPP_MODEL_DEADBAND_TAP_FLOOR_MM;
+    double compensated = target_mm - firmware_deadband_mm;
+    return (compensated > floor_mm) ? compensated : floor_mm;
+}
+
+static double effective_reversal_cushion_mm(double target_mm, double firmware_deadband_mm) {
+    double compensated = target_mm - firmware_deadband_mm;
+    return (compensated > 0.0) ? compensated : 0.0;
+}
+
+static tpp_effective_deadbands_t resolve_effective_deadbands(const tpp_model_t *model) {
+    double fw = model->geometry.firmware_deadband_mm;
+    tpp_effective_deadbands_t eff;
+    eff.ptr_touchdown_mm = effective_touchdown_mm(model->pointer_touchdown_mm, fw);
+    eff.ptr_touchdown_fast_mm = fmin(
+        effective_touchdown_mm(model->params.ptr.touchdown_fast_mm, fw),
+        eff.ptr_touchdown_mm);
+    eff.scroll_touchdown_mm = effective_touchdown_mm(model->scroll_touchdown_mm, fw);
+    eff.reversal_cushion_mm = effective_reversal_cushion_mm(model->reversal_cushion_mm, fw);
+    return eff;
 }
 
 void tpp_model_set_natural_scroll(tpp_model_t *model, bool natural_scroll) {
@@ -1264,6 +1311,7 @@ static void pointer_track_reset(tpp_pointer_track_t *track, uint64_t hw_t_ns, tp
 /* Advance deadband, speed EMA, and pointer gain; returns false if dt < MIN_DT_S. */
 static bool pointer_track_step(const tpp_pointer_params_t *ptr_params,
                                tpp_accel_profile_t accel_profile,
+                               double reversal_cushion_mm,
                                tpp_pointer_track_t *track,
                                uint64_t hw_t_ns,
                                tpp_vec2_t pos,
@@ -1283,7 +1331,7 @@ static bool pointer_track_step(const tpp_pointer_params_t *ptr_params,
         double raw_dx = pos.x - track->prev_pos_mm.x;
         double raw_dy = pos.y - track->prev_pos_mm.y;
         double inst_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
-        tpp_vec2_t step = apply_axis_deadband(pos, &track->anchor_mm, ptr_params->reversal_cushion_mm);
+        tpp_vec2_t step = apply_axis_deadband(pos, &track->anchor_mm, reversal_cushion_mm);
         update_speed_ema(&track->has_speed, &track->speed_ema_mm_s,
                          inst_speed_mm_s, dt_s, ptr_params->speed_ema_s);
 
@@ -1321,6 +1369,7 @@ static void pointer_try_unlock(tpp_pointer_fsm_t *ptr,
 
 static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
                              tpp_accel_profile_t accel_profile,
+                             const tpp_effective_deadbands_t *deadband,
                              tpp_pointer_fsm_t *ptr,
                              uint64_t t_ns,
                              uint64_t hw_t_ns,
@@ -1354,8 +1403,8 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
                 gain_scale = smoothstep(0.0, ptr_params->click_ramp_s, ramp_t);
             }
         }
-        if (!pointer_track_step(ptr_params, accel_profile, &ptr->track,
-                                hw_t_ns, pos, gain_scale, out)) {
+        if (!pointer_track_step(ptr_params, accel_profile, deadband->reversal_cushion_mm,
+                                &ptr->track, hw_t_ns, pos, gain_scale, out)) {
             return;
         }
         ptr->prev_size = contact->size;
@@ -1370,7 +1419,7 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
             ptr->track.has_speed = false;
             ptr->track.speed_ema_mm_s = 0.0;
             pointer_try_unlock(ptr, hw_t_ns, pos,
-                               ptr_params->holdoff_s, ptr_params->touchdown_mm);
+                               ptr_params->holdoff_s, deadband->ptr_touchdown_mm);
         } else {
             double raw_dx = pos.x - ptr->track.prev_pos_mm.x;
             double raw_dy = pos.y - ptr->track.prev_pos_mm.y;
@@ -1388,8 +1437,8 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
                     ? clamp_d((inst_speed_mm_s - ptr_params->touchdown_v_lo) / speed_span,
                               0.0, 1.0)
                     : 0.0;
-                double touchdown_radius_mm = ptr_params->touchdown_mm +
-                    speed_blend * (ptr_params->touchdown_fast_mm - ptr_params->touchdown_mm);
+                double touchdown_radius_mm = deadband->ptr_touchdown_mm +
+                    speed_blend * (deadband->ptr_touchdown_fast_mm - deadband->ptr_touchdown_mm);
                 pointer_try_unlock(ptr, hw_t_ns, pos,
                                    ptr_params->holdoff_s, touchdown_radius_mm);
             }
@@ -1531,6 +1580,7 @@ static bool find_break_touch_point(tpp_scroll_state_t state,
 
 static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_params,
                                             const tpp_momentum_params_t *mom_params,
+                                            double reversal_cushion_mm,
                                             double natural_sign,
                                             tpp_scroll_fsm_t *scroll,
                                             uint64_t hw_t_ns,
@@ -1581,7 +1631,7 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_pa
             double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
             if (dt_s >= TPP_MODEL_MIN_DT_S && dt_s <= TPP_MODEL_MAX_DT_S) {
                 tpp_vec2_t step = apply_axis_deadband(break_point, &active->anchor_mm,
-                                                      scroll_params->reversal_cushion_mm);
+                                                      reversal_cushion_mm);
                 double signed_dx_mm = step.x * natural_sign;
                 double signed_dy_mm = -step.y * natural_sign;
                 double gain = eval_scroll_gain(scroll_params, active->speed_ema_mm_s);
@@ -1638,7 +1688,7 @@ static bool same_contact_pair(const int32_t a[2], int32_t id0, int32_t id1) {
     return (a[0] == id0 && a[1] == id1) || (a[0] == id1 && a[1] == id0);
 }
 
-static void scroll_fsm_unlock(const tpp_scroll_params_t *scroll_params,
+static void scroll_fsm_unlock(double reversal_cushion_mm,
                               double natural_sign,
                               tpp_scroll_fsm_t *scroll,
                               tpp_scroll_state_t active_state,
@@ -1659,7 +1709,7 @@ static void scroll_fsm_unlock(const tpp_scroll_params_t *scroll_params,
     scroll->state = active_state;
     active->anchor_mm = centroid;
     /* Offset anchor behind the unlock direction so the first forward move passes 1:1. */
-    double deadband_mm = (scroll_params->reversal_cushion_mm > 0.0) ? scroll_params->reversal_cushion_mm : 0.0;
+    double deadband_mm = (reversal_cushion_mm > 0.0) ? reversal_cushion_mm : 0.0;
     if (unlock_dx_mm > 1e-6) active->anchor_mm.x -= deadband_mm;
     else if (unlock_dx_mm < -1e-6) active->anchor_mm.x += deadband_mm;
     if (unlock_dy_mm > 1e-6) active->anchor_mm.y -= deadband_mm;
@@ -1667,7 +1717,7 @@ static void scroll_fsm_unlock(const tpp_scroll_params_t *scroll_params,
     out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
 }
 
-static void scroll_try_unlock(const tpp_scroll_params_t *scroll_params,
+static void scroll_try_unlock(const tpp_effective_deadbands_t *deadband,
                               double natural_sign,
                               tpp_scroll_fsm_t *scroll,
                               tpp_scroll_state_t active_state,
@@ -1678,8 +1728,8 @@ static void scroll_try_unlock(const tpp_scroll_params_t *scroll_params,
     const tpp_scroll_active_t *active = &scroll->active;
     double dist = hypot(centroid.x - active->anchor_mm.x, centroid.y - active->anchor_mm.y);
     if (tpp_ns_diff_s(hw_t_ns, active->touchdown_hw_ns) >= active->hold_s &&
-        dist >= scroll_params->touchdown_mm) {
-        scroll_fsm_unlock(scroll_params, natural_sign, scroll, active_state,
+        dist >= deadband->scroll_touchdown_mm) {
+        scroll_fsm_unlock(deadband->reversal_cushion_mm, natural_sign, scroll, active_state,
                           centroid, cancel_dir, out);
     } else {
         out->scroll_phase = TPP_MODEL_PHASE_MAY_BEGIN;
@@ -1688,6 +1738,7 @@ static void scroll_try_unlock(const tpp_scroll_params_t *scroll_params,
 
 static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
                                   const tpp_momentum_params_t *mom_params,
+                                  const tpp_effective_deadbands_t *deadband,
                                   double natural_sign,
                                   tpp_scroll_fsm_t *scroll,
                                   tpp_scroll_state_t hold_state,
@@ -1709,7 +1760,7 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
 
     case TPP_SCROLL_IDLE: {
         bool needs_hold =
-            (scroll_params->touchdown_mm > 0.0 || scroll_params->holdoff_s > 0.0 || force_hold);
+            (deadband->scroll_touchdown_mm > 0.0 || scroll_params->holdoff_s > 0.0 || force_hold);
         memset(&scroll->active, 0, sizeof(scroll->active));
         scroll->active.contact_ids[0] = id0;
         scroll->active.contact_ids[1] = id1;
@@ -1754,7 +1805,7 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
         if (dt_s > TPP_MODEL_MAX_DT_S) {
             scroll_active_reset_velocity(active);
             if (!is_active) {
-                scroll_try_unlock(scroll_params, natural_sign, scroll, active_state,
+                scroll_try_unlock(deadband, natural_sign, scroll, active_state,
                                   hw_t_ns, centroid, cancel_dir, out);
             } else {
                 active->anchor_mm = centroid;
@@ -1779,12 +1830,12 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
                     active->launch_vel_slow.y = zoh_1pole(active->launch_vel_slow.y, inst_vel.y,
                                                           dt_s, mom_params->launch_slow_ema_s);
                 }
-                scroll_try_unlock(scroll_params, natural_sign, scroll, active_state,
+                scroll_try_unlock(deadband, natural_sign, scroll, active_state,
                                   hw_t_ns, centroid, cancel_dir, out);
             } else {
                 tpp_vec2_t step =
                     apply_axis_deadband(centroid, &active->anchor_mm,
-                                        scroll_params->reversal_cushion_mm);
+                                        deadband->reversal_cushion_mm);
                 double signed_dx_mm = step.x * natural_sign;
                 double signed_dy_mm = -step.y * natural_sign;
 
@@ -1832,6 +1883,7 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
 static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
                             const tpp_scroll_params_t *scroll_params,
                             const tpp_momentum_params_t *mom_params,
+                            const tpp_effective_deadbands_t *deadband,
                             double natural_sign,
                             tpp_scroll_fsm_t *scroll,
                             uint64_t hw_t_ns,
@@ -1849,7 +1901,7 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
     tpp_scroll_state_t hold_state =
         in_bezel ? TPP_SCROLL_HOLD_TWO_FINGER_BEZEL : TPP_SCROLL_HOLD_TWO_FINGER_NORMAL;
     double hold_s = in_bezel ? scroll_params->bezel_holdoff_s : scroll_params->holdoff_s;
-    scroll_fsm_step_point(scroll_params, mom_params, natural_sign, scroll,
+    scroll_fsm_step_point(scroll_params, mom_params, deadband, natural_sign, scroll,
                           hold_state, TPP_SCROLL_ACTIVE_TWO_FINGER, hw_t_ns,
                           c0->contact.id, c1->contact.id, centroid, min_size,
                           hold_s, in_bezel, cancel_dir, out);
@@ -1857,6 +1909,7 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
 
 static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
                                  const tpp_momentum_params_t *mom_params,
+                                 const tpp_effective_deadbands_t *deadband,
                                  double natural_sign,
                                  tpp_scroll_fsm_t *scroll,
                                  uint64_t hw_t_ns,
@@ -1864,7 +1917,7 @@ static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
                                  const tpp_vec2_t *cancel_dir,
                                  tpp_model_output_t *out) {
     tpp_vec2_t point = { 0.0, c0->contact.y_mm };
-    scroll_fsm_step_point(scroll_params, mom_params, natural_sign, scroll,
+    scroll_fsm_step_point(scroll_params, mom_params, deadband, natural_sign, scroll,
                           TPP_SCROLL_HOLD_EDGE, TPP_SCROLL_ACTIVE_EDGE, hw_t_ns,
                           c0->contact.id, c0->contact.id, point, c0->contact.size,
                           scroll_params->holdoff_s, false, cancel_dir, out);
@@ -2133,6 +2186,7 @@ static tpp_multifinger_drag_event_t multifinger_drag_fsm_transition(
 
 static void multifinger_drag_fsm_track(const tpp_pointer_params_t *ptr_params,
                                        tpp_accel_profile_t accel_profile,
+                                       double reversal_cushion_mm,
                                        tpp_multifinger_drag_fsm_t *drag,
                                        uint64_t hw_t_ns,
                                        const tpp_tracked_contact_t *eligible,
@@ -2150,7 +2204,8 @@ static void multifinger_drag_fsm_track(const tpp_pointer_params_t *ptr_params,
         pointer_track_reset(&active->track, hw_t_ns, centroid);
         return;
     }
-    pointer_track_step(ptr_params, accel_profile, &active->track, hw_t_ns, centroid, 1.0, out);
+    pointer_track_step(ptr_params, accel_profile, reversal_cushion_mm,
+                       &active->track, hw_t_ns, centroid, 1.0, out);
 }
 
 /* ============================================================================
@@ -2316,10 +2371,13 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
     /* Run after route_mode so wide-span palm pairs do not cancel momentum. */
     scroll_fsm_check_momentum_cancel(&model->scroll, t_ns, n_eligible, &out->momentum_phase);
 
+    tpp_effective_deadbands_t eff_deadband = resolve_effective_deadbands(model);
+
     bool was_scroll_mode = (model->mode == TPP_MODE_SCROLL || model->mode == TPP_MODE_EDGE_SCROLL);
     if (was_scroll_mode && next_mode != model->mode) {
         tpp_scroll_release_t release =
             scroll_fsm_exit(&model->params.scroll, &model->params.momentum,
+                            eff_deadband.reversal_cushion_mm,
                             model->scroll_natural_sign, &model->scroll,
                             hw_t_ns, contacts, n_contacts, out);
         bool can_launch = (model->mode == TPP_MODE_EDGE_SCROLL)
@@ -2351,7 +2409,8 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                 has_second_finger_landing(&model->geometry, &model->params.palm,
                                           model->bottom_button_areas, &model->contacts,
                                           &eligible[0].contact, contacts, n_contacts);
-            pointer_fsm_step(&model->params.ptr, model->accel_profile, &model->ptr, t_ns, hw_t_ns,
+            pointer_fsm_step(&model->params.ptr, model->accel_profile, &eff_deadband,
+                             &model->ptr, t_ns, hw_t_ns,
                              &eligible[0].contact, second_landing, out);
             break;
         }
@@ -2359,12 +2418,12 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
             contact_tracker_mark_scroll_lockout(&model->contacts,
                                                 eligible[0].contact.id, eligible[1].contact.id);
             scroll_fsm_step(&model->geometry, &model->params.scroll, &model->params.momentum,
-                            model->scroll_natural_sign, &model->scroll, hw_t_ns,
+                            &eff_deadband, model->scroll_natural_sign, &model->scroll, hw_t_ns,
                             &eligible[0], &eligible[1], cancel_dir, out);
             break;
         case TPP_MODE_EDGE_SCROLL:
             edge_scroll_fsm_step(&model->params.scroll, &model->params.momentum,
-                                 model->scroll_natural_sign, &model->scroll, hw_t_ns,
+                                 &eff_deadband, model->scroll_natural_sign, &model->scroll, hw_t_ns,
                                  &eligible[0], cancel_dir, out);
             break;
         case TPP_MODE_GESTURE:
@@ -2372,6 +2431,7 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
             break;
         case TPP_MODE_MULTIFINGER_DRAG:
             multifinger_drag_fsm_track(&model->params.ptr, model->accel_profile,
+                                       eff_deadband.reversal_cushion_mm,
                                        &model->multifinger_drag, hw_t_ns,
                                        eligible, n_eligible, out);
             break;

@@ -636,15 +636,20 @@ static void feed_contact_frame(tpp_engine_t *engine,
     }
 }
 
-static void sync_model_step_mm(tpp_engine_t *engine) {
+static void sync_model_geometry(tpp_engine_t *engine) {
     double x_step_mm = (engine->dev.x_counts > 0U)
         ? (engine->dev.width_mm / (double)engine->dev.x_counts) : 0.0;
     double y_step_mm = (engine->dev.y_counts > 0U)
         ? (engine->dev.height_mm / (double)engine->dev.y_counts) : 0.0;
     tpp_model_set_step_mm(&engine->model, x_step_mm, y_step_mm);
+    tpp_model_set_firmware_deadband_mm(&engine->model, engine->dev.firmware_deadband_mm);
 }
 
 static tpp_multifinger_drag_event_t sync_model_config(tpp_engine_t *engine) {
+    tpp_model_set_deadbands(&engine->model,
+                            engine->cfg.pointer_touchdown_mm,
+                            engine->cfg.scroll_touchdown_mm,
+                            engine->cfg.reversal_cushion_mm);
     tpp_model_set_natural_scroll(&engine->model, engine->cfg.natural_scroll);
     tpp_model_set_accel_profile(&engine->model, (tpp_accel_profile_t)engine->cfg.accel_profile);
     tpp_model_set_scroll_method(&engine->model, (tpp_scroll_method_t)engine->cfg.scroll_method);
@@ -665,6 +670,9 @@ void tpp_config_default(tpp_config_t *cfg) {
     cfg->tap_drag_timeout_s = 0.180;
     cfg->tap_drag_lock_timeout_s = 0.500;
     cfg->multifinger_drag_timeout_s = 0.500;
+    cfg->pointer_touchdown_mm = TPP_DEFAULT_POINTER_TOUCHDOWN_MM;
+    cfg->scroll_touchdown_mm = TPP_DEFAULT_SCROLL_TOUCHDOWN_MM;
+    cfg->reversal_cushion_mm = TPP_DEFAULT_REVERSAL_CUSHION_MM;
     cfg->tap_drag_lock = TPP_DRAG_LOCK_NONE;
     cfg->tap_button_map = TPP_TAP_MAP_LRM;
     cfg->click_method = TPP_CLICK_METHOD_CLICKFINGER;
@@ -688,6 +696,18 @@ bool tpp_config_validate(const tpp_config_t *cfg) {
     if (!isfinite(cfg->tap_drag_timeout_s) || cfg->tap_drag_timeout_s < 0.0) return false;
     if (!isfinite(cfg->tap_drag_lock_timeout_s) || cfg->tap_drag_lock_timeout_s < 0.0) return false;
     if (!isfinite(cfg->multifinger_drag_timeout_s) || cfg->multifinger_drag_timeout_s < 0.0) return false;
+    if (!isfinite(cfg->pointer_touchdown_mm) ||
+        cfg->pointer_touchdown_mm < 0.0 || cfg->pointer_touchdown_mm > TPP_MAX_TOUCHDOWN_MM) {
+        return false;
+    }
+    if (!isfinite(cfg->scroll_touchdown_mm) ||
+        cfg->scroll_touchdown_mm < 0.0 || cfg->scroll_touchdown_mm > TPP_MAX_TOUCHDOWN_MM) {
+        return false;
+    }
+    if (!isfinite(cfg->reversal_cushion_mm) ||
+        cfg->reversal_cushion_mm < 0.0 || cfg->reversal_cushion_mm > TPP_MAX_REVERSAL_CUSHION_MM) {
+        return false;
+    }
     if (cfg->tap_drag_lock > TPP_DRAG_LOCK_STICKY) return false;
     if (cfg->tap_button_map > TPP_TAP_MAP_LMR) return false;
     if (cfg->click_method > TPP_CLICK_METHOD_NONE) return false;
@@ -718,7 +738,7 @@ tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t
                    dev->height_mm,
                    engine->cfg.natural_scroll,
                    NULL);
-    sync_model_step_mm(engine);
+    sync_model_geometry(engine);
     sync_model_config(engine);
     tpp_resampler_init(&engine->resampler, dev->lookback_ns);
     tpp_tap_click_init(&engine->tap_click);
@@ -805,7 +825,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
                    engine->dev.height_mm,
                    engine->cfg.natural_scroll,
                    &saved_params);
-    sync_model_step_mm(engine);
+    sync_model_geometry(engine);
     sync_model_config(engine);
     tpp_resampler_init(&engine->resampler, engine->dev.lookback_ns);
     tpp_tap_click_init(&engine->tap_click);

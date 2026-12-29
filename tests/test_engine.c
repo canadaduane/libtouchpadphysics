@@ -115,6 +115,16 @@ static void test_create_validation_and_defaults(void) {
         TPP_CHECK(tpp_engine_create(&bad, NULL) == NULL);
     }
 
+    const double bad_fw[4] = { -0.01, TPP_MAX_FIRMWARE_DEADBAND_MM + 0.01, NAN, INFINITY };
+    for (int i = 0; i < 4; i++) {
+        tpp_device_info_t bad = {
+            .width_mm = 120.0,
+            .height_mm = 80.0,
+            .firmware_deadband_mm = bad_fw[i],
+        };
+        TPP_CHECK(tpp_engine_create(&bad, NULL) == NULL);
+    }
+
     tpp_config_t cfg;
     tpp_config_default(&cfg);
     TPP_CHECK_NEAR(cfg.pointer_scale, 1.0, 1e-9);
@@ -123,6 +133,9 @@ static void test_create_validation_and_defaults(void) {
     TPP_CHECK_NEAR(cfg.tap_drag_timeout_s, 0.180, 1e-9);
     TPP_CHECK_NEAR(cfg.tap_drag_lock_timeout_s, 0.500, 1e-9);
     TPP_CHECK_NEAR(cfg.multifinger_drag_timeout_s, 0.500, 1e-9);
+    TPP_CHECK_NEAR(cfg.pointer_touchdown_mm, 0.90, 1e-9);
+    TPP_CHECK_NEAR(cfg.scroll_touchdown_mm, 1.62, 1e-9);
+    TPP_CHECK_NEAR(cfg.reversal_cushion_mm, 0.1875, 1e-9);
     TPP_CHECK_EQ_U64(cfg.tap_drag_lock, TPP_DRAG_LOCK_NONE);
     TPP_CHECK_EQ_U64(cfg.tap_button_map, TPP_TAP_MAP_LRM);
     TPP_CHECK_EQ_U64(cfg.click_method, TPP_CLICK_METHOD_CLICKFINGER);
@@ -1584,7 +1597,7 @@ static void test_tuning_params_validation_and_isolation(void) {
 
     /* Apply a valid custom tuning change (including 0.0 disable sentinels). */
     tpp_params_t tuned = p;
-    tuned.ptr.reversal_cushion_mm = 0.25;
+    tuned.ptr.click_breakout_mm = 2.5;
     tuned.momentum.tau_tail_s = 0.0;
     tuned.momentum.decel_max = 0.0;
     TPP_CHECK(!tpp_engine_set_params(eng, &tuned, 0));
@@ -1593,28 +1606,28 @@ static void test_tuning_params_validation_and_isolation(void) {
 
     tpp_params_t readback;
     TPP_CHECK(tpp_engine_get_params(eng, &readback, sizeof(readback)));
-    TPP_CHECK_NEAR(readback.ptr.reversal_cushion_mm, 0.25, 1e-9);
+    TPP_CHECK_NEAR(readback.ptr.click_breakout_mm, 2.5, 1e-9);
     TPP_CHECK_NEAR(readback.momentum.tau_tail_s, 0.0, 1e-9);
     TPP_CHECK_NEAR(readback.momentum.decel_max, 0.0, 1e-9);
 
     /* 2. Invalid params fail atomically without mutating live params. */
     tpp_params_t bad = tuned;
-    bad.ptr.reversal_cushion_mm = 0.50;
+    bad.ptr.click_breakout_mm = 3.0;
     bad.palm.edge_x_mm = NAN;
     TPP_CHECK(!tpp_engine_set_params(eng, &bad, sizeof(bad)));
 
     bad = tuned;
-    bad.ptr.reversal_cushion_mm = 0.50;
+    bad.ptr.click_breakout_mm = 3.0;
     bad.momentum.tau_s = 0.0;
     TPP_CHECK(!tpp_engine_set_params(eng, &bad, sizeof(bad)));
 
     bad = tuned;
-    bad.ptr.reversal_cushion_mm = 0.50;
+    bad.ptr.click_breakout_mm = 3.0;
     bad.ptr.curve.max_gain = ((bad.ptr.curve.out_dpi / 25.4) * bad.ptr.curve.lin) - 0.1;
     TPP_CHECK(!tpp_engine_set_params(eng, &bad, sizeof(bad)));
 
     TPP_CHECK(tpp_engine_get_params(eng, &readback, sizeof(readback)));
-    TPP_CHECK_NEAR(readback.ptr.reversal_cushion_mm, 0.25, 1e-9);
+    TPP_CHECK_NEAR(readback.ptr.click_breakout_mm, 2.5, 1e-9);
 
     /* 3. Calling tpp_params_default() + tpp_engine_set_params() preserves geometry and natural_scroll. */
     tpp_params_t defaults;
@@ -1670,6 +1683,62 @@ static void test_tuning_params_validation_and_isolation(void) {
     TPP_CHECK(scroll_sum_y < -80.0);
 
     tpp_engine_destroy(eng);
+
+    /* 4. Post-reset firmware deadband compensation preserves 2f tap-to-right-click when
+     *    stationary (0.0 mm) while unlocking scroll on a single 12 cpi count (0.083 mm).
+     */
+    dev.firmware_deadband_mm = 0.40;
+    tpp_config_default(&cfg);
+    cfg.scroll_touchdown_mm = 0.45;
+    eng = tpp_engine_create(&dev, &cfg);
+    TPP_REQUIRE(eng != NULL);
+    tpp_engine_reset(eng, NULL);
+
+    uint64_t t_tap = 3000000000ULL;
+    tpp_contact_t tap2[2] = {
+        tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 45.0, 35.0, 0.6),
+        tpp_make_contact(21, TPP_CONTACT_MAKE_TOUCH, 63.0, 35.0, 0.6),
+    };
+    tpp_push_contacts(eng, t_tap, t_tap, tap2, 2);
+    tick_vsync_at(eng, t_tap + 10000000ULL);
+    tap2[0].state = TPP_CONTACT_TOUCHING;
+    tap2[1].state = TPP_CONTACT_TOUCHING;
+    tpp_push_contacts(eng, t_tap + 30000000ULL, t_tap + 30000000ULL, tap2, 2);
+    tick_vsync_at(eng, t_tap + 40000000ULL);
+    tpp_push_contacts(eng, t_tap + 50000000ULL, t_tap + 50000000ULL, NULL, 0);
+    tpp_event_batch_t tap_b = tick_vsync_at(eng, t_tap + 60000000ULL);
+    bool saw_right_click = false;
+    for (uint32_t i = 0; i < tap_b.count; i++) {
+        if (tap_b.events[i].type == TPP_EVENT_BUTTON &&
+            tap_b.events[i].data.button.code == TPP_BTN_RIGHT &&
+            tap_b.events[i].data.button.pressed) {
+            saw_right_click = true;
+        }
+    }
+    TPP_CHECK(saw_right_click);
+
+    uint64_t t_sc = 4000000000ULL;
+    tpp_contact_t sc2[2] = {
+        tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 45.0, 35.0, 0.6),
+        tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 63.0, 35.0, 0.6),
+    };
+    tpp_push_contacts(eng, t_sc, t_sc, sc2, 2);
+    tick_vsync_at(eng, t_sc + 10000000ULL);
+    sc2[0].state = TPP_CONTACT_TOUCHING;
+    sc2[1].state = TPP_CONTACT_TOUCHING;
+    sc2[0].y_mm += 0.083;
+    sc2[1].y_mm += 0.083;
+    tpp_push_contacts(eng, t_sc + 25000000ULL, t_sc + 25000000ULL, sc2, 2);
+    tick_vsync_at(eng, t_sc + 35000000ULL);
+    sc2[0].y_mm += 0.25;
+    sc2[1].y_mm += 0.25;
+    tpp_push_contacts(eng, t_sc + 45000000ULL, t_sc + 45000000ULL, sc2, 2);
+    tpp_event_batch_t sc_b = tick_vsync_at(eng, t_sc + 55000000ULL);
+    double sc_dy = 0.0;
+    batch_sum_scroll(&sc_b, NULL, &sc_dy);
+    TPP_CHECK(fabs(sc_dy) > 0.0);
+
+    tpp_engine_destroy(eng);
 }
 
 static void test_config_validation_and_version_macros(void) {
@@ -1687,7 +1756,16 @@ static void test_config_validation_and_version_macros(void) {
     zero_timeouts.tap_drag_timeout_s = 0.0;
     zero_timeouts.tap_drag_lock_timeout_s = 0.0;
     zero_timeouts.multifinger_drag_timeout_s = 0.0;
+    zero_timeouts.pointer_touchdown_mm = 0.0;
+    zero_timeouts.scroll_touchdown_mm = 0.0;
+    zero_timeouts.reversal_cushion_mm = 0.0;
     TPP_CHECK(tpp_config_validate(&zero_timeouts));
+
+    tpp_config_t max_deadbands = cfg;
+    max_deadbands.pointer_touchdown_mm = TPP_MAX_TOUCHDOWN_MM;
+    max_deadbands.scroll_touchdown_mm = TPP_MAX_TOUCHDOWN_MM;
+    max_deadbands.reversal_cushion_mm = TPP_MAX_REVERSAL_CUSHION_MM;
+    TPP_CHECK(tpp_config_validate(&max_deadbands));
 
     /* Rejects NULL, non-positive/non-finite scales, negative/non-finite timeouts, and invalid enums. */
     TPP_CHECK(!tpp_config_validate(NULL));
@@ -1720,7 +1798,29 @@ static void test_config_validation_and_version_macros(void) {
         bad = cfg;
         bad.multifinger_drag_timeout_s = bad_timeouts[i];
         TPP_CHECK(!tpp_config_validate(&bad));
+
+        bad = cfg;
+        bad.pointer_touchdown_mm = bad_timeouts[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
+
+        bad = cfg;
+        bad.scroll_touchdown_mm = bad_timeouts[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
+
+        bad = cfg;
+        bad.reversal_cushion_mm = bad_timeouts[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
     }
+
+    tpp_config_t over = cfg;
+    over.pointer_touchdown_mm = TPP_MAX_TOUCHDOWN_MM + 0.001;
+    TPP_CHECK(!tpp_config_validate(&over));
+    over = cfg;
+    over.scroll_touchdown_mm = TPP_MAX_TOUCHDOWN_MM + 0.001;
+    TPP_CHECK(!tpp_config_validate(&over));
+    over = cfg;
+    over.reversal_cushion_mm = TPP_MAX_REVERSAL_CUSHION_MM + 0.001;
+    TPP_CHECK(!tpp_config_validate(&over));
 
     tpp_config_t bad_enum = cfg;
     bad_enum.tap_drag_lock = TPP_DRAG_LOCK_STICKY + 1U;

@@ -18,6 +18,7 @@ typedef struct {
     double height_mm;
     double x_step_mm;
     double y_step_mm;
+    double firmware_deadband_mm;
 } tpp_pad_geometry_t;
 
 typedef struct {
@@ -244,6 +245,9 @@ typedef struct {
 
 typedef struct {
     tpp_pad_geometry_t geometry;
+    double pointer_touchdown_mm;
+    double scroll_touchdown_mm;
+    double reversal_cushion_mm;
     double scroll_natural_sign;
     tpp_accel_profile_t accel_profile;
     tpp_scroll_method_t scroll_method;
@@ -272,6 +276,11 @@ void tpp_model_init(tpp_model_t *model,
                     const tpp_params_t *params);
 void tpp_model_init_macos_default(tpp_model_t *model);
 void tpp_model_set_step_mm(tpp_model_t *model, double x_step_mm, double y_step_mm);
+void tpp_model_set_firmware_deadband_mm(tpp_model_t *model, double firmware_deadband_mm);
+void tpp_model_set_deadbands(tpp_model_t *model,
+                             double pointer_touchdown_mm,
+                             double scroll_touchdown_mm,
+                             double reversal_cushion_mm);
 void tpp_model_set_natural_scroll(tpp_model_t *model, bool natural_scroll);
 void tpp_model_set_accel_profile(tpp_model_t *model, tpp_accel_profile_t profile);
 void tpp_model_set_scroll_method(tpp_model_t *model, tpp_scroll_method_t method);

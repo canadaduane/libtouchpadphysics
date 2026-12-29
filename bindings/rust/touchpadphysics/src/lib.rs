@@ -16,6 +16,9 @@ pub const BTN_LEFT: u32 = sys::TPP_BTN_LEFT;
 pub const BTN_RIGHT: u32 = sys::TPP_BTN_RIGHT;
 pub const BTN_MIDDLE: u32 = sys::TPP_BTN_MIDDLE;
 pub const DEFAULT_LOOKBACK_NS: u64 = sys::TPP_DEFAULT_LOOKBACK_NS;
+pub const MAX_FIRMWARE_DEADBAND_MM: f64 = sys::TPP_MAX_FIRMWARE_DEADBAND_MM;
+pub const MAX_TOUCHDOWN_MM: f64 = sys::TPP_MAX_TOUCHDOWN_MM;
+pub const MAX_REVERSAL_CUSHION_MM: f64 = sys::TPP_MAX_REVERSAL_CUSHION_MM;
 
 /// Physical touchpad geometry and timing configuration passed to [`Engine::new`] and
 /// [`EvdevDecoder::new`].
@@ -23,6 +26,8 @@ pub const DEFAULT_LOOKBACK_NS: u64 = sys::TPP_DEFAULT_LOOKBACK_NS;
 /// Both `width_mm` and `height_mm` must be finite and greater than zero. Setting `lookback_ns`
 /// to `0` applies [`DEFAULT_LOOKBACK_NS`]. `x_counts` and `y_counts` hold the logical axis spans
 /// (`max - min`) for coarse-sensor quantization smoothing; `0` disables smoothing on that axis.
+/// `firmware_deadband_mm` reports sensor MCU hysteresis in millimeters (`0.0` by default; valid
+/// range `[0.0, MAX_FIRMWARE_DEADBAND_MM]`).
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct DeviceInfo {
     pub width_mm: f64,
@@ -31,6 +36,7 @@ pub struct DeviceInfo {
     pub is_clickpad: bool,
     pub x_counts: u32,
     pub y_counts: u32,
+    pub firmware_deadband_mm: f64,
 }
 
 impl From<DeviceInfo> for sys::tpp_device_info_t {
@@ -43,6 +49,7 @@ impl From<DeviceInfo> for sys::tpp_device_info_t {
             reserved: [0; 7],
             x_counts: d.x_counts,
             y_counts: d.y_counts,
+            firmware_deadband_mm: d.firmware_deadband_mm,
         }
     }
 }
@@ -56,6 +63,7 @@ impl From<sys::tpp_device_info_t> for DeviceInfo {
             is_clickpad: d.is_clickpad,
             x_counts: d.x_counts,
             y_counts: d.y_counts,
+            firmware_deadband_mm: d.firmware_deadband_mm,
         }
     }
 }
@@ -185,6 +193,9 @@ pub struct Config {
     pub tap_drag_timeout_s: f64,
     pub tap_drag_lock_timeout_s: f64,
     pub multifinger_drag_timeout_s: f64,
+    pub pointer_touchdown_mm: f64,
+    pub scroll_touchdown_mm: f64,
+    pub reversal_cushion_mm: f64,
     pub tap_drag_lock: DragLock,
     pub tap_button_map: TapButtonMap,
     pub click_method: ClickMethod,
@@ -202,8 +213,9 @@ pub struct Config {
 
 impl Config {
     /// Returns `true` if `pointer_scale` and `scroll_scale` are finite and greater than zero,
-    /// and `dwt_timeout_s`, `tap_drag_timeout_s`, and `tap_drag_lock_timeout_s` are finite and
-    /// non-negative.
+    /// timeouts are finite and non-negative, `pointer_touchdown_mm` and `scroll_touchdown_mm`
+    /// lie in `[0.0, MAX_TOUCHDOWN_MM]`, and `reversal_cushion_mm` lies in
+    /// `[0.0, MAX_REVERSAL_CUSHION_MM]`.
     pub fn is_valid(&self) -> bool {
         let raw: sys::tpp_config_t = (*self).into();
         unsafe { sys::tpp_config_validate(&raw) }
@@ -229,6 +241,9 @@ impl From<Config> for sys::tpp_config_t {
             tap_drag_timeout_s: c.tap_drag_timeout_s,
             tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
             multifinger_drag_timeout_s: c.multifinger_drag_timeout_s,
+            pointer_touchdown_mm: c.pointer_touchdown_mm,
+            scroll_touchdown_mm: c.scroll_touchdown_mm,
+            reversal_cushion_mm: c.reversal_cushion_mm,
             tap_drag_lock: c.tap_drag_lock as u32,
             tap_button_map: c.tap_button_map as u32,
             click_method: c.click_method as u32,
@@ -256,6 +271,9 @@ impl From<sys::tpp_config_t> for Config {
             tap_drag_timeout_s: c.tap_drag_timeout_s,
             tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
             multifinger_drag_timeout_s: c.multifinger_drag_timeout_s,
+            pointer_touchdown_mm: c.pointer_touchdown_mm,
+            scroll_touchdown_mm: c.scroll_touchdown_mm,
+            reversal_cushion_mm: c.reversal_cushion_mm,
             tap_drag_lock: DragLock::from_raw(c.tap_drag_lock),
             tap_button_map: TapButtonMap::from_raw(c.tap_button_map),
             click_method: ClickMethod::from_raw(c.click_method),
@@ -1082,6 +1100,7 @@ mod tests {
             is_clickpad: true,
             x_counts: 0,
             y_counts: 0,
+            firmware_deadband_mm: 0.0,
         }
     }
 
@@ -1160,6 +1179,19 @@ mod tests {
         assert!(!bad_mf_timeout.is_valid());
         assert!(Engine::new(sample_device(), Some(bad_mf_timeout)).is_none());
 
+        let bad_deadband = Config {
+            scroll_touchdown_mm: MAX_TOUCHDOWN_MM + 0.1,
+            ..default_cfg
+        };
+        assert!(!bad_deadband.is_valid());
+        assert!(Engine::new(sample_device(), Some(bad_deadband)).is_none());
+
+        let bad_fw_deadband = DeviceInfo {
+            firmware_deadband_mm: MAX_FIRMWARE_DEADBAND_MM + 0.1,
+            ..sample_device()
+        };
+        assert!(Engine::new(bad_fw_deadband, None).is_none());
+
         let invalid_batch = eng.set_config(bad_scale);
         assert!(invalid_batch.is_empty());
         assert!(!invalid_batch.need_vsync_tick);
@@ -1168,6 +1200,9 @@ mod tests {
             pointer_scale: 1.5,
             natural_scroll: false,
             multifinger_drag_timeout_s: 0.4,
+            pointer_touchdown_mm: 0.45,
+            scroll_touchdown_mm: 0.80,
+            reversal_cushion_mm: 0.10,
             tap_drag_lock: DragLock::Timeout,
             tap_button_map: TapButtonMap::LeftMiddleRight,
             click_method: ClickMethod::ButtonAreas,
@@ -1622,6 +1657,7 @@ mod tests {
             is_clickpad: true,
             x_counts: dev.x_counts,
             y_counts: dev.y_counts,
+            firmware_deadband_mm: 0.0,
         };
         let mut override_dec =
             EvdevDecoder::new(caps, Some(override_dev)).expect("valid override decoder");

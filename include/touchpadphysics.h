@@ -31,6 +31,10 @@ extern "C" {
 #define TPP_MAX_EVENTS 16
 #define TPP_DEFAULT_LOOKBACK_NS 8500000ULL
 
+#define TPP_MAX_FIRMWARE_DEADBAND_MM 2.0
+#define TPP_MAX_TOUCHDOWN_MM         5.0
+#define TPP_MAX_REVERSAL_CUSHION_MM  1.0
+
 /* Standard Linux input-event-codes button values. */
 #define TPP_BTN_LEFT   0x110U
 #define TPP_BTN_RIGHT  0x111U
@@ -47,6 +51,7 @@ typedef struct {
     uint8_t reserved[7];         /* always 0; aligns x_counts to offset 32 */
     uint32_t x_counts;           /* logical X axis span (max - min); 0 disables X quantization smoothing */
     uint32_t y_counts;           /* logical Y axis span (max - min); 0 disables Y quantization smoothing */
+    double firmware_deadband_mm; /* sensor MCU hysteresis in mm (default 0.0; valid [0.0, TPP_MAX_FIRMWARE_DEADBAND_MM]) */
 } tpp_device_info_t;
 
 typedef enum {
@@ -90,6 +95,9 @@ typedef struct {
     double tap_drag_timeout_s;       /* max gap between tap lift and re-touch to hold BTN_LEFT (default 0.180; finite >= 0.0, 0.0 disables) */
     double tap_drag_lock_timeout_s;  /* max lift gap to resume drag in TIMEOUT drag-lock (default 0.500; finite >= 0.0, 0.0 disables) */
     double multifinger_drag_timeout_s; /* post-lift clutch grace window for multifinger drag (default 0.500; finite >= 0.0, 0.0 releases immediately) */
+    double pointer_touchdown_mm;     /* portable 1-finger unlock travel in mm (default 0.90; valid [0.0, TPP_MAX_TOUCHDOWN_MM]) */
+    double scroll_touchdown_mm;      /* portable 2-finger/edge scroll unlock travel in mm (default 1.62; valid [0.0, TPP_MAX_TOUCHDOWN_MM]) */
+    double reversal_cushion_mm;      /* portable direction-reversal deadband in mm (default 0.1875; valid [0.0, TPP_MAX_REVERSAL_CUSHION_MM]) */
     uint32_t tap_drag_lock;          /* tpp_drag_lock_t (default TPP_DRAG_LOCK_NONE) */
     uint32_t tap_button_map;         /* tpp_tap_button_map_t (default TPP_TAP_MAP_LRM) */
     uint32_t click_method;           /* tpp_click_method_t (default TPP_CLICK_METHOD_CLICKFINGER) */
@@ -276,8 +284,12 @@ _Static_assert(offsetof(tpp_device_info_t, is_clickpad) == 24, "tpp_device_info_
 _Static_assert(offsetof(tpp_device_info_t, reserved) == 25, "tpp_device_info_t.reserved offset mismatch");
 _Static_assert(offsetof(tpp_device_info_t, x_counts) == 32, "tpp_device_info_t.x_counts offset mismatch");
 _Static_assert(offsetof(tpp_device_info_t, y_counts) == 36, "tpp_device_info_t.y_counts offset mismatch");
-_Static_assert(sizeof(tpp_device_info_t) == 40, "tpp_device_info_t size mismatch");
-_Static_assert(sizeof(tpp_config_t) == 80, "tpp_config_t size mismatch");
+_Static_assert(offsetof(tpp_device_info_t, firmware_deadband_mm) == 40, "tpp_device_info_t.firmware_deadband_mm offset mismatch");
+_Static_assert(sizeof(tpp_device_info_t) == 48, "tpp_device_info_t size mismatch");
+_Static_assert(offsetof(tpp_config_t, pointer_touchdown_mm) == 48, "tpp_config_t.pointer_touchdown_mm offset mismatch");
+_Static_assert(offsetof(tpp_config_t, scroll_touchdown_mm) == 56, "tpp_config_t.scroll_touchdown_mm offset mismatch");
+_Static_assert(offsetof(tpp_config_t, reversal_cushion_mm) == 64, "tpp_config_t.reversal_cushion_mm offset mismatch");
+_Static_assert(sizeof(tpp_config_t) == 104, "tpp_config_t size mismatch");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, flags) == 8, "tpp_contact_t.flags offset mismatch");
@@ -328,14 +340,15 @@ _Static_assert(sizeof(tpp_contact_telemetry_t) == 48, "tpp_contact_telemetry_t s
 /* Populate default high-level configuration. */
 TPP_API void tpp_config_default(tpp_config_t *cfg);
 
-/* Return true if cfg is non-NULL, all scales (> 0) and timeouts (>= 0) are finite,
- * and enum fields hold valid tpp_drag_lock_t / tpp_tap_button_map_t / tpp_click_method_t /
- * tpp_accel_profile_t / tpp_scroll_method_t / tpp_multifinger_drag_t values.
+/* Return true if cfg is non-NULL, scales (> 0), timeouts (>= 0), and deadband targets
+ * (touchdown in [0, TPP_MAX_TOUCHDOWN_MM], reversal_cushion in [0, TPP_MAX_REVERSAL_CUSHION_MM])
+ * are finite, and enum fields hold valid values.
  */
 TPP_API bool tpp_config_validate(const tpp_config_t *cfg);
 
 /* Create an engine instance.
  * Returns NULL if dev is NULL, width_mm <= 0 or height_mm <= 0 (or non-finite),
+ * firmware_deadband_mm is outside [0, TPP_MAX_FIRMWARE_DEADBAND_MM],
  * or cfg is non-NULL and fails tpp_config_validate(cfg).
  * Passing cfg == NULL applies tpp_config_default().
  */

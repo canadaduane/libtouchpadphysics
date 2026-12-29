@@ -1110,7 +1110,7 @@ static void test_params_validate(void) {
     TPP_CHECK(!tpp_params_validate(&bad));
 
     bad = p;
-    bad.ptr.reversal_cushion_mm = INFINITY;
+    bad.ptr.click_breakout_mm = INFINITY;
     TPP_CHECK(!tpp_params_validate(&bad));
 
     /* Strictly positive bounds. */
@@ -2391,8 +2391,119 @@ static void test_physical_ellipse_pressure_and_fw_palm_rejection(void) {
     TPP_CHECK(tpp_model_pointer_tracking(&m));
 }
 
+static void test_deadband_config_and_firmware_compensation(void) {
+    const uint64_t t0 = 1000000000ULL;
+    const uint64_t hold_t = 30000000ULL; /* > 14 ms pointer and 16 ms scroll holdoffs */
+
+    /* 1. 0.40 mm firmware compensation on macOS defaults:
+     *    pointer 0.90 -> 0.50 mm, scroll 1.62 -> 1.22 mm, reversal cushion 0.1875 -> 0.0 mm.
+     */
+    tpp_model_t m;
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_firmware_deadband_mm(&m, 0.40);
+
+    tpp_contact_t p = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 35.0, 0.0);
+    feed(&m, t0, t0, &p, 1);
+    p.state = TPP_CONTACT_TOUCHING;
+    p.x_mm = 50.45; /* < 0.50 mm: stays locked */
+    feed(&m, t0 + hold_t, t0 + hold_t, &p, 1);
+    TPP_CHECK(!tpp_model_pointer_tracking(&m));
+
+    p.x_mm = 50.52; /* >= 0.50 mm: unlocks */
+    feed(&m, t0 + hold_t + 8000000ULL, t0 + hold_t + 8000000ULL, &p, 1);
+    TPP_CHECK(tpp_model_pointer_tracking(&m));
+
+    /* Reversal cushion compensated to 0.0 mm: immediate reverse emits motion without 0.1875 mm hold. */
+    p.x_mm = 51.02;
+    tpp_model_output_t fwd = feed(&m, t0 + hold_t + 16000000ULL, t0 + hold_t + 16000000ULL, &p, 1);
+    TPP_CHECK(fwd.ptr_dx_pt > 0.0);
+    p.x_mm = 50.94; /* -0.08 mm reversal (< 2 * 0.1875 mm, > 0.0 mm) */
+    tpp_model_output_t rev = feed(&m, t0 + hold_t + 24000000ULL, t0 + hold_t + 24000000ULL, &p, 1);
+    TPP_CHECK(rev.ptr_dx_pt < 0.0);
+
+    /* Scroll 1.62 - 0.40 = 1.22 mm. */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_firmware_deadband_mm(&m, 0.40);
+    tpp_contact_t s[2] = {
+        tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 45.0, 30.0, 0.0),
+        tpp_make_contact(11, TPP_CONTACT_MAKE_TOUCH, 63.0, 30.0, 0.0),
+    };
+    feed(&m, t0, t0, s, 2);
+    s[0].state = TPP_CONTACT_TOUCHING;
+    s[1].state = TPP_CONTACT_TOUCHING;
+    s[0].y_mm = 31.18; /* 1.18 mm < 1.22 mm */
+    s[1].y_mm = 31.18;
+    feed(&m, t0 + hold_t, t0 + hold_t, s, 2);
+    TPP_CHECK(!tpp_model_scroll_active(&m));
+
+    s[0].y_mm = 31.25; /* 1.25 mm >= 1.22 mm */
+    s[1].y_mm = 31.25;
+    tpp_model_output_t s_out = feed(&m, t0 + hold_t + 8000000ULL, t0 + hold_t + 8000000ULL, s, 2);
+    TPP_CHECK(tpp_model_scroll_active(&m));
+    TPP_CHECK_EQ_I64(s_out.scroll_phase, TPP_MODEL_PHASE_BEGAN);
+
+    /* 2. Fast-swipe cap: touchdown_fast_mm (0.25) never widens a smaller pointer_touchdown_mm (0.15). */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_deadbands(&m, 0.15, 1.62, 0.1875);
+    p = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 50.0, 35.0, 0.0);
+    feed(&m, t0, t0, &p, 1);
+    p.state = TPP_CONTACT_TOUCHING;
+    p.x_mm = 50.18; /* 0.18 mm in 2 ms => 90 mm/s (> touchdown_v_hi), > 0.15 mm but < 0.25 mm */
+    feed(&m, t0 + 16000000ULL, t0 + 16000000ULL, &p, 1);
+    p.x_mm = 50.20; /* still < 0.25 mm, >= 0.15 mm, high speed in last step */
+    feed(&m, t0 + 18000000ULL, t0 + 18000000ULL, &p, 1);
+    TPP_CHECK(tpp_model_pointer_tracking(&m));
+
+    /* 3. Tap-safety floor: firmware_deadband_mm >= target_mm > 0 clamps to min(0.05, target_mm). */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_firmware_deadband_mm(&m, 0.40);
+    tpp_model_set_deadbands(&m, 0.40, 0.40, 0.0);
+    s[0] = tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 45.0, 30.0, 0.0);
+    s[1] = tpp_make_contact(21, TPP_CONTACT_MAKE_TOUCH, 63.0, 30.0, 0.0);
+    feed(&m, t0, t0, s, 2);
+    s[0].state = TPP_CONTACT_TOUCHING;
+    s[1].state = TPP_CONTACT_TOUCHING;
+    feed(&m, t0 + hold_t, t0 + hold_t, s, 2);
+    TPP_CHECK(!tpp_model_scroll_active(&m)); /* 0.0 mm stays locked */
+    s[0].y_mm = 30.083; /* 1 count at 12 cpi >= 0.05 mm floor */
+    s[1].y_mm = 30.083;
+    feed(&m, t0 + hold_t + 8000000ULL, t0 + hold_t + 8000000ULL, s, 2);
+    TPP_CHECK(tpp_model_scroll_active(&m));
+
+    /* target_mm < 0.05 mm uses target_mm as floor rather than inflating to 0.05 mm. */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_firmware_deadband_mm(&m, 0.40);
+    tpp_model_set_deadbands(&m, 0.03, 0.03, 0.0);
+    s[0] = tpp_make_contact(22, TPP_CONTACT_MAKE_TOUCH, 45.0, 30.0, 0.0);
+    s[1] = tpp_make_contact(23, TPP_CONTACT_MAKE_TOUCH, 63.0, 30.0, 0.0);
+    feed(&m, t0, t0, s, 2);
+    s[0].state = TPP_CONTACT_TOUCHING;
+    s[1].state = TPP_CONTACT_TOUCHING;
+    s[0].y_mm = 30.02;
+    s[1].y_mm = 30.02;
+    feed(&m, t0 + hold_t, t0 + hold_t, s, 2);
+    TPP_CHECK(!tpp_model_scroll_active(&m));
+    s[0].y_mm = 30.04;
+    s[1].y_mm = 30.04;
+    feed(&m, t0 + hold_t + 8000000ULL, t0 + hold_t + 8000000ULL, s, 2);
+    TPP_CHECK(tpp_model_scroll_active(&m));
+
+    /* 4. Explicit target_mm == 0.0 disables hold (unlocks at holdoff_s even at 0.0 mm). */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_firmware_deadband_mm(&m, 0.40);
+    tpp_model_set_deadbands(&m, 0.0, 0.0, 0.0);
+    s[0] = tpp_make_contact(24, TPP_CONTACT_MAKE_TOUCH, 45.0, 30.0, 0.0);
+    s[1] = tpp_make_contact(25, TPP_CONTACT_MAKE_TOUCH, 63.0, 30.0, 0.0);
+    feed(&m, t0, t0, s, 2);
+    s[0].state = TPP_CONTACT_TOUCHING;
+    s[1].state = TPP_CONTACT_TOUCHING;
+    feed(&m, t0 + hold_t, t0 + hold_t, s, 2);
+    TPP_CHECK(tpp_model_scroll_active(&m));
+}
+
 int main(void) {
     TPP_RUN_TEST(test_params_validate);
+    TPP_RUN_TEST(test_deadband_config_and_firmware_compensation);
     TPP_RUN_TEST(test_contact_palm_and_inward_escape);
     TPP_RUN_TEST(test_physical_ellipse_pressure_and_fw_palm_rejection);
     TPP_RUN_TEST(test_scroll_lockout_and_reentry);

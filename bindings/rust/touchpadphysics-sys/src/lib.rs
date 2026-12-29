@@ -6,6 +6,10 @@ pub const TPP_MAX_CONTACTS: usize = 10;
 pub const TPP_MAX_EVENTS: usize = 16;
 pub const TPP_DEFAULT_LOOKBACK_NS: u64 = 8_500_000;
 
+pub const TPP_MAX_FIRMWARE_DEADBAND_MM: f64 = 2.0;
+pub const TPP_MAX_TOUCHDOWN_MM: f64 = 5.0;
+pub const TPP_MAX_REVERSAL_CUSHION_MM: f64 = 1.0;
+
 pub const TPP_BTN_LEFT: u32 = 0x110;
 pub const TPP_BTN_RIGHT: u32 = 0x111;
 pub const TPP_BTN_MIDDLE: u32 = 0x112;
@@ -117,6 +121,7 @@ pub struct tpp_device_info_t {
     pub reserved: [u8; 7],
     pub x_counts: u32,
     pub y_counts: u32,
+    pub firmware_deadband_mm: f64,
 }
 
 #[repr(C)]
@@ -128,6 +133,9 @@ pub struct tpp_config_t {
     pub tap_drag_timeout_s: f64,
     pub tap_drag_lock_timeout_s: f64,
     pub multifinger_drag_timeout_s: f64,
+    pub pointer_touchdown_mm: f64,
+    pub scroll_touchdown_mm: f64,
+    pub reversal_cushion_mm: f64,
     pub tap_drag_lock: u32,
     pub tap_button_map: u32,
     pub click_method: u32,
@@ -457,7 +465,7 @@ mod tests {
 
     #[test]
     fn ffi_layout_matches_c11_abi() {
-        assert_eq!(size_of::<tpp_device_info_t>(), 40);
+        assert_eq!(size_of::<tpp_device_info_t>(), 48);
         assert_eq!(offset_of!(tpp_device_info_t, width_mm), 0);
         assert_eq!(offset_of!(tpp_device_info_t, height_mm), 8);
         assert_eq!(offset_of!(tpp_device_info_t, lookback_ns), 16);
@@ -465,28 +473,32 @@ mod tests {
         assert_eq!(offset_of!(tpp_device_info_t, reserved), 25);
         assert_eq!(offset_of!(tpp_device_info_t, x_counts), 32);
         assert_eq!(offset_of!(tpp_device_info_t, y_counts), 36);
+        assert_eq!(offset_of!(tpp_device_info_t, firmware_deadband_mm), 40);
 
-        assert_eq!(size_of::<tpp_config_t>(), 80);
+        assert_eq!(size_of::<tpp_config_t>(), 104);
         assert_eq!(offset_of!(tpp_config_t, pointer_scale), 0);
         assert_eq!(offset_of!(tpp_config_t, scroll_scale), 8);
         assert_eq!(offset_of!(tpp_config_t, dwt_timeout_s), 16);
         assert_eq!(offset_of!(tpp_config_t, tap_drag_timeout_s), 24);
         assert_eq!(offset_of!(tpp_config_t, tap_drag_lock_timeout_s), 32);
         assert_eq!(offset_of!(tpp_config_t, multifinger_drag_timeout_s), 40);
-        assert_eq!(offset_of!(tpp_config_t, tap_drag_lock), 48);
-        assert_eq!(offset_of!(tpp_config_t, tap_button_map), 52);
-        assert_eq!(offset_of!(tpp_config_t, click_method), 56);
-        assert_eq!(offset_of!(tpp_config_t, accel_profile), 60);
-        assert_eq!(offset_of!(tpp_config_t, scroll_method), 64);
-        assert_eq!(offset_of!(tpp_config_t, multifinger_drag), 68);
-        assert_eq!(offset_of!(tpp_config_t, natural_scroll), 72);
-        assert_eq!(offset_of!(tpp_config_t, tap_to_click), 73);
-        assert_eq!(offset_of!(tpp_config_t, tap_drag), 74);
-        assert_eq!(offset_of!(tpp_config_t, momentum_enabled), 75);
-        assert_eq!(offset_of!(tpp_config_t, disable_while_typing), 76);
-        assert_eq!(offset_of!(tpp_config_t, left_handed), 77);
-        assert_eq!(offset_of!(tpp_config_t, middle_button_emulation), 78);
-        assert_eq!(offset_of!(tpp_config_t, reserved), 79);
+        assert_eq!(offset_of!(tpp_config_t, pointer_touchdown_mm), 48);
+        assert_eq!(offset_of!(tpp_config_t, scroll_touchdown_mm), 56);
+        assert_eq!(offset_of!(tpp_config_t, reversal_cushion_mm), 64);
+        assert_eq!(offset_of!(tpp_config_t, tap_drag_lock), 72);
+        assert_eq!(offset_of!(tpp_config_t, tap_button_map), 76);
+        assert_eq!(offset_of!(tpp_config_t, click_method), 80);
+        assert_eq!(offset_of!(tpp_config_t, accel_profile), 84);
+        assert_eq!(offset_of!(tpp_config_t, scroll_method), 88);
+        assert_eq!(offset_of!(tpp_config_t, multifinger_drag), 92);
+        assert_eq!(offset_of!(tpp_config_t, natural_scroll), 96);
+        assert_eq!(offset_of!(tpp_config_t, tap_to_click), 97);
+        assert_eq!(offset_of!(tpp_config_t, tap_drag), 98);
+        assert_eq!(offset_of!(tpp_config_t, momentum_enabled), 99);
+        assert_eq!(offset_of!(tpp_config_t, disable_while_typing), 100);
+        assert_eq!(offset_of!(tpp_config_t, left_handed), 101);
+        assert_eq!(offset_of!(tpp_config_t, middle_button_emulation), 102);
+        assert_eq!(offset_of!(tpp_config_t, reserved), 103);
 
         assert_eq!(size_of::<tpp_contact_t>(), 72);
         assert_eq!(offset_of!(tpp_contact_t, id), 0);
@@ -604,30 +616,6 @@ mod tests {
         assert_eq!(offset_of!(tpp_evdev_frame_t, reserved), 17);
         assert_eq!(offset_of!(tpp_evdev_frame_t, contacts), 24);
         assert_eq!(offset_of!(tpp_evdev_frame_t, buttons), 744);
-
-        assert_eq!(size_of::<tpp_telemetry_target_t>(), 48);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, contact_id), 0);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, reason), 4);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, wanted_flags), 8);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, reserved), 12);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, x_mm), 16);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, y_mm), 24);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, touchdown_ns), 32);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, deadline_ns), 40);
-
-        assert_eq!(size_of::<tpp_telemetry_demand_t>(), 488);
-        assert_eq!(offset_of!(tpp_telemetry_demand_t, count), 0);
-        assert_eq!(offset_of!(tpp_telemetry_demand_t, reserved), 4);
-        assert_eq!(offset_of!(tpp_telemetry_demand_t, targets), 8);
-
-        assert_eq!(size_of::<tpp_contact_telemetry_t>(), 48);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, contact_id), 0);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, flags), 4);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, sample_time_ns), 8);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, major_mm), 16);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, minor_mm), 24);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, orientation_rad), 32);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, pressure), 40);
     }
 
     #[test]

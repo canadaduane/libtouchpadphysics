@@ -41,7 +41,6 @@ typedef struct {
 
 /* FSM 3: Single-finger pointer tracking, click stability, and acceleration. */
 typedef struct {
-    double touchdown_mm;
     double touchdown_fast_mm;
     double touchdown_v_lo;
     double touchdown_v_hi;
@@ -50,14 +49,12 @@ typedef struct {
     double click_ramp_s;
     double bloom_rate;
     double bloom_max_mm_s;
-    double reversal_cushion_mm;
     double speed_ema_s;
     tpp_curve_t curve;
 } tpp_pointer_params_t;
 
 /* FSM 4: Two-finger active scroll thresholds, bezel quarantine, and speed scaling. */
 typedef struct {
-    double touchdown_mm;
     double holdoff_s;
     double bezel_top_mm;
     double bezel_side_mm;
@@ -67,7 +64,6 @@ typedef struct {
     double bezel_swipe_dt_s;
     double bezel_swipe_v_mm_s;
     double bezel_holdoff_s;
-    double reversal_cushion_mm;
     double break_min_size;
     double peel_min_size;
     double speed_ema_s;
@@ -111,7 +107,8 @@ typedef struct {
 } tpp_telemetry_params_t;
 
 /* Low-level physics parameters exposed for tuning and conformance tests.
- * Physical pad dimensions and scroll direction live on tpp_device_info_t and tpp_config_t.
+ * Physical pad dimensions, firmware deadband, scroll direction, and portable deadband targets
+ * live on tpp_device_info_t and tpp_config_t.
  */
 typedef struct {
     tpp_palm_params_t palm;
