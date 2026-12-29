@@ -26,7 +26,6 @@ typedef struct {
 } tpp_resampled_frame_t;
 
 typedef struct {
-    uint64_t seq;
     uint64_t t_ns;
     uint64_t hw_t_ns;
     int n_contacts;
@@ -36,15 +35,16 @@ typedef struct {
 typedef struct {
     uint64_t lookback_ns;
     uint64_t vsync_lead_ns;
-    bool vsync_lead_init;
-
-    tpp_resampler_slot_t ring[TPP_RESAMPLER_RING_CAP];
     uint64_t raw_seq;
     uint64_t fed_seq;
     uint64_t last_fed_hw_ns;
+    bool vsync_lead_init;
     bool has_fed_hw;
+
+    tpp_resampler_slot_t ring[TPP_RESAMPLER_RING_CAP];
 } tpp_resampler_t;
 
+/* Initialize (or reset) resampler; lookback_ns == 0 uses TPP_DEFAULT_LOOKBACK_NS, clamped to TPP_MAX_LOOKBACK_NS. */
 void tpp_resampler_init(tpp_resampler_t *resampler, uint64_t lookback_ns);
 
 void tpp_resampler_push(tpp_resampler_t *resampler,
@@ -59,11 +59,15 @@ void tpp_resampler_mark_all_fed(tpp_resampler_t *resampler);
 
 bool tpp_resampler_has_unfed(const tpp_resampler_t *resampler);
 
-uint64_t tpp_resampler_compute_sample_time(tpp_resampler_t *resampler,
-                                           uint64_t vsync_ns,
-                                           uint64_t now_ns,
-                                           bool idle_now);
+/* Update the idle VSync lead estimate and return the resulting lookback sample timestamp. */
+uint64_t tpp_resampler_update_sample_time(tpp_resampler_t *resampler,
+                                          uint64_t vsync_ns,
+                                          uint64_t now_ns,
+                                          bool idle_now);
 
+/* Emit unfed topology transitions verbatim and interpolate steady motion at the lookback sample time.
+ * Always writes *t_sample_out when non-NULL, even if 0 frames are emitted.
+ */
 int tpp_resampler_sample(tpp_resampler_t *resampler,
                          uint64_t vsync_ns,
                          uint64_t now_ns,

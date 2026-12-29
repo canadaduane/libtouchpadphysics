@@ -2,6 +2,7 @@
  * max_out preservation, and zero/same-timestamp transition handling.
  */
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,33 +26,33 @@ static void test_sample_time_lead_ema_and_guards(void) {
 
     /* lookback_ns == 0 falls back to TPP_DEFAULT_LOOKBACK_NS. */
     tpp_resampler_init(&resampler, 0);
-    uint64_t t_default = tpp_resampler_compute_sample_time(&resampler, MS(100), MS(96), true);
+    uint64_t t_default = tpp_resampler_update_sample_time(&resampler, MS(100), MS(96), true);
     TPP_CHECK_EQ_U64(t_default, MS(100) - MS(4) - TPP_DEFAULT_LOOKBACK_NS);
 
     /* Excessive lookback_ns clamps to TPP_MAX_LOOKBACK_NS so uint64 addition cannot overflow. */
     tpp_resampler_init(&resampler, UINT64_MAX);
-    uint64_t t_capped = tpp_resampler_compute_sample_time(&resampler, MS(200), MS(196), true);
+    uint64_t t_capped = tpp_resampler_update_sample_time(&resampler, MS(200), MS(196), true);
     TPP_CHECK_EQ_U64(t_capped, MS(200) - MS(4) - TPP_MAX_LOOKBACK_NS);
 
     const uint64_t lookback = MS(8);
     tpp_resampler_init(&resampler, lookback);
 
     /* Initial call captures vsync lead regardless of idle state. */
-    uint64_t t0 = tpp_resampler_compute_sample_time(&resampler, MS(100), MS(96), false);
+    uint64_t t0 = tpp_resampler_update_sample_time(&resampler, MS(100), MS(96), false);
     TPP_CHECK_EQ_U64(t0, MS(88));
 
     /* Active touch freezes the tracked lead against both higher and lower probes. */
-    uint64_t t_active_hi = tpp_resampler_compute_sample_time(&resampler, MS(200), MS(185), false);
+    uint64_t t_active_hi = tpp_resampler_update_sample_time(&resampler, MS(200), MS(185), false);
     TPP_CHECK_EQ_U64(t_active_hi, MS(188));
-    uint64_t t_active_lo = tpp_resampler_compute_sample_time(&resampler, MS(300), MS(299), false);
+    uint64_t t_active_lo = tpp_resampler_update_sample_time(&resampler, MS(300), MS(299), false);
     TPP_CHECK_EQ_U64(t_active_lo, MS(288));
 
     /* Idle upward jump updates lead immediately. */
-    uint64_t t_jump = tpp_resampler_compute_sample_time(&resampler, MS(400), MS(388), true);
+    uint64_t t_jump = tpp_resampler_update_sample_time(&resampler, MS(400), MS(388), true);
     TPP_CHECK_EQ_U64(t_jump, MS(380));
 
     /* Excessive lead clamps at 25 ms. */
-    uint64_t t_clamp = tpp_resampler_compute_sample_time(&resampler, MS(500), MS(450), true);
+    uint64_t t_clamp = tpp_resampler_update_sample_time(&resampler, MS(500), MS(450), true);
     TPP_CHECK_EQ_U64(t_clamp, MS(500) - MS(25) - lookback);
 
     /* Idle smaller lead decays monotonically toward the target without stepping instantly. */
@@ -60,7 +61,7 @@ static void test_sample_time_lead_ema_and_guards(void) {
     for (int i = 0; i < 60; i++) {
         uint64_t vsync = MS(600) + (uint64_t)i * MS(16);
         uint64_t now = vsync - target_lead;
-        uint64_t t_sample = tpp_resampler_compute_sample_time(&resampler, vsync, now, true);
+        uint64_t t_sample = tpp_resampler_update_sample_time(&resampler, vsync, now, true);
         uint64_t lead = vsync - lookback - t_sample;
         if (i == 0) {
             TPP_CHECK(lead < prev_lead);
@@ -74,11 +75,11 @@ static void test_sample_time_lead_ema_and_guards(void) {
     TPP_CHECK(prev_lead < MS(7));
 
     /* Underflow guard clamps t_sample to 0 when vsync_ns < vsync_lead_ns + lookback_ns. */
-    uint64_t t_underflow = tpp_resampler_compute_sample_time(&resampler, MS(10), MS(10), false);
+    uint64_t t_underflow = tpp_resampler_update_sample_time(&resampler, MS(10), MS(10), false);
     TPP_CHECK_EQ_U64(t_underflow, 0ULL);
 
     tpp_resampler_init(&resampler, lookback);
-    uint64_t t_small_vsync = tpp_resampler_compute_sample_time(&resampler, MS(2), 0ULL, true);
+    uint64_t t_small_vsync = tpp_resampler_update_sample_time(&resampler, MS(2), 0ULL, true);
     TPP_CHECK_EQ_U64(t_small_vsync, 0ULL);
 }
 
@@ -261,7 +262,7 @@ static void test_ring_wraparound_overflow_and_max_out_preservation(void) {
 
     const tpp_resampler_slot_t *latest = tpp_resampler_latest(&resampler);
     TPP_REQUIRE(latest != NULL);
-    TPP_CHECK_EQ_U64(latest->seq, (uint64_t)total_pushes);
+    TPP_CHECK_EQ_U64(latest->t_ns, (uint64_t)total_pushes * MS(5));
     TPP_CHECK_NEAR(latest->contacts[0].x_mm, (double)total_pushes, 1e-9);
     TPP_CHECK(tpp_resampler_has_unfed(&resampler));
 
@@ -425,11 +426,80 @@ static void test_zero_and_same_timestamp_transitions_vs_f1_dedup(void) {
     TPP_CHECK_EQ_I64(out[0].n_contacts, 0);
 }
 
+static void test_malformed_orientation_duplicate_ids_and_extreme_hw_span(void) {
+    tpp_resampler_t resampler;
+    const uint64_t lookback = MS(10);
+    tpp_resampled_frame_t out[8];
+    uint64_t t_sample = 0;
+
+    /* 1. Non-finite and huge orientation_rad values wrap in O(1) without hanging. */
+    const double bad_orient_a[3] = { INFINITY, NAN, 1e18 };
+    const double bad_orient_b[3] = { -INFINITY, 0.5, 1e18 + 0.1 };
+    for (int k = 0; k < 3; k++) {
+        tpp_resampler_init(&resampler, lookback);
+        tpp_contact_t a = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 10.0, 20.0, 0.8);
+        tpp_contact_t b = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 20.0, 30.0, 0.8);
+        a.flags |= TPP_CONTACT_HAS_ORIENTATION;
+        b.flags |= TPP_CONTACT_HAS_ORIENTATION;
+        a.orientation_rad = bad_orient_a[k];
+        b.orientation_rad = bad_orient_b[k];
+        tpp_resampler_push(&resampler, MS(100), MS(100), &a, 1);
+        tpp_resampler_push(&resampler, MS(110), MS(110), &b, 1);
+
+        int n = tpp_resampler_sample(&resampler, MS(115), MS(115), false, out, 8, &t_sample);
+        TPP_REQUIRE(n == 1);
+        TPP_CHECK_EQ_I64(out[0].src, TPP_SAMPLE_VSYNC);
+        double ori = out[0].contacts[0].orientation_rad;
+        TPP_CHECK(isfinite(ori));
+        TPP_CHECK(ori > -1.5707963267948966 - 1e-12 && ori <= 1.5707963267948966 + 1e-12);
+        if (k == 0) TPP_CHECK_NEAR(ori, 0.0, 1e-12);
+        if (k == 1) TPP_CHECK_NEAR(ori, 0.5, 1e-12);
+    }
+
+    /* 2. Duplicate contact IDs in frame_before cannot falsely match distinct IDs in frame_after. */
+    tpp_resampler_init(&resampler, lookback);
+    tpp_contact_t dup_before[2] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 10.0, 10.0, 0.8),
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 12.0, 12.0, 0.8),
+    };
+    tpp_contact_t distinct_after[2] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 20.0, 20.0, 0.8),
+        tpp_make_contact(2, TPP_CONTACT_TOUCHING, 30.0, 30.0, 0.8),
+    };
+    tpp_resampler_push(&resampler, MS(100), MS(100), dup_before, 2);
+    tpp_resampler_push(&resampler, MS(110), MS(110), distinct_after, 2);
+
+    int n = tpp_resampler_sample(&resampler, MS(115), MS(115), false, out, 8, &t_sample);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_I64(out[0].src, TPP_SAMPLE_RAW);
+    TPP_CHECK_EQ_U64(out[0].t_ns, MS(100));
+
+    /* 3. Extreme hw_t_ns span [0, UINT64_MAX] interpolates without signed overflow or wraparound. */
+    tpp_resampler_init(&resampler, lookback);
+    tpp_contact_t h0 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 10.0, 10.0, 0.8);
+    tpp_contact_t h1 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 30.0, 30.0, 0.8);
+    tpp_resampler_push(&resampler, MS(100), 0ULL, &h0, 1);
+    tpp_resampler_push(&resampler, MS(110), UINT64_MAX, &h1, 1);
+
+    n = tpp_resampler_sample(&resampler, MS(115), MS(115), false, out, 8, &t_sample);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_I64(out[0].src, TPP_SAMPLE_VSYNC);
+    TPP_CHECK_EQ_U64(out[0].hw_t_ns, 1ULL << 63);
+    TPP_CHECK_NEAR(out[0].contacts[0].x_mm, 20.0, 1e-9);
+
+    /* Near alpha == 1.0 stays strictly within [0, UINT64_MAX] and advances hw_t_ns. */
+    n = tpp_resampler_sample(&resampler, MS(120) - 1ULL, MS(120) - 1ULL, false, out, 8, &t_sample);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_I64(out[0].src, TPP_SAMPLE_VSYNC);
+    TPP_CHECK(out[0].hw_t_ns > (1ULL << 63));
+}
+
 int main(void) {
     TPP_RUN_TEST(test_sample_time_lead_ema_and_guards);
     TPP_RUN_TEST(test_interpolation_topology_passthrough_and_gaps);
     TPP_RUN_TEST(test_ring_wraparound_overflow_and_max_out_preservation);
     TPP_RUN_TEST(test_zero_and_same_timestamp_transitions_vs_f1_dedup);
+    TPP_RUN_TEST(test_malformed_orientation_duplicate_ids_and_extreme_hw_span);
 
     int rc = tpp_test_finish();
     if (rc == 0) {
