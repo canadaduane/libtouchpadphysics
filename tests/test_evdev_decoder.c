@@ -646,6 +646,83 @@ static void test_decoder_boundary_limits_and_reset(void) {
     tpp_evdev_decoder_destroy(dec_max);
 }
 
+static void test_orientation_wrap_and_ellipse_fallbacks(void) {
+    const double half_pi = 1.5707963267948966;
+    const double quarter_pi = 0.7853981633974483;
+
+    /* 1. Orientation wraps into (-pi/2, pi/2] and clamps outside [-max_abs, +max_abs]. */
+    tpp_evdev_caps_t caps = sample_caps();
+    tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, NULL);
+    TPP_REQUIRE(dec != NULL);
+
+    tpp_evdev_frame_t f;
+    uint64_t t = 8000000000ULL;
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 1, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 600, t, &f);
+    tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 400, t, &f);
+
+    const int32_t raw_angles[7] = { -200, -90, -45, 0, 45, 90, 200 };
+    const double expected_rad[7] = {
+        0.0, 0.0, -quarter_pi, half_pi, quarter_pi, 0.0, 0.0
+    };
+    for (size_t i = 0; i < 7; i++) {
+        t += 7000000ULL;
+        tpp_evdev_decoder_feed(dec, TPP_EV_ABS, TPP_ABS_MT_ORIENTATION, raw_angles[i], t, &f);
+        TPP_CHECK(tpp_evdev_decoder_feed(dec, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+        TPP_REQUIRE(f.n_contacts == 1);
+        TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_HAS_ORIENTATION) != 0U);
+        TPP_CHECK_NEAR(f.contacts[0].orientation_rad, expected_rad[i], 1e-9);
+    }
+    tpp_evdev_decoder_destroy(dec);
+
+    /* 2. minor_res == 0 falls back to major_res; touch_minor == 0 falls back to circular major_mm. */
+    tpp_evdev_caps_t minor_fallback = sample_caps();
+    minor_fallback.minor_res = 0;
+    tpp_evdev_decoder_t *dec_mf = tpp_evdev_decoder_create(&minor_fallback, NULL);
+    TPP_REQUIRE(dec_mf != NULL);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec_mf, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec_mf, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 2, t, &f);
+    tpp_evdev_decoder_feed(dec_mf, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 600, t, &f);
+    tpp_evdev_decoder_feed(dec_mf, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 400, t, &f);
+    tpp_evdev_decoder_feed(dec_mf, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MAJOR, 120, t, &f);
+    tpp_evdev_decoder_feed(dec_mf, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MINOR, 80, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec_mf, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_REQUIRE(f.n_contacts == 1);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_HAS_ELLIPSE) != 0U);
+    TPP_CHECK_NEAR(f.contacts[0].major_mm, 12.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].minor_mm, 8.0, 1e-6);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec_mf, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MINOR, 0, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec_mf, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_CHECK_NEAR(f.contacts[0].major_mm, 12.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].minor_mm, 12.0, 1e-6);
+    tpp_evdev_decoder_destroy(dec_mf);
+
+    /* 3. has_touch_minor == false falls back to circular major_mm even if minor events arrive. */
+    tpp_evdev_caps_t no_minor = sample_caps();
+    no_minor.has_touch_minor = false;
+    tpp_evdev_decoder_t *dec_nm = tpp_evdev_decoder_create(&no_minor, NULL);
+    TPP_REQUIRE(dec_nm != NULL);
+
+    t += 7000000ULL;
+    tpp_evdev_decoder_feed(dec_nm, TPP_EV_ABS, TPP_ABS_MT_SLOT, 0, t, &f);
+    tpp_evdev_decoder_feed(dec_nm, TPP_EV_ABS, TPP_ABS_MT_TRACKING_ID, 3, t, &f);
+    tpp_evdev_decoder_feed(dec_nm, TPP_EV_ABS, TPP_ABS_MT_POSITION_X, 600, t, &f);
+    tpp_evdev_decoder_feed(dec_nm, TPP_EV_ABS, TPP_ABS_MT_POSITION_Y, 400, t, &f);
+    tpp_evdev_decoder_feed(dec_nm, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MAJOR, 150, t, &f);
+    tpp_evdev_decoder_feed(dec_nm, TPP_EV_ABS, TPP_ABS_MT_TOUCH_MINOR, 50, t, &f);
+    TPP_CHECK(tpp_evdev_decoder_feed(dec_nm, TPP_EV_SYN, TPP_SYN_REPORT, 0, t, &f));
+    TPP_REQUIRE(f.n_contacts == 1);
+    TPP_CHECK((f.contacts[0].flags & TPP_CONTACT_HAS_ELLIPSE) != 0U);
+    TPP_CHECK_NEAR(f.contacts[0].major_mm, 15.0, 1e-6);
+    TPP_CHECK_NEAR(f.contacts[0].minor_mm, 15.0, 1e-6);
+    tpp_evdev_decoder_destroy(dec_nm);
+}
+
 #ifdef __linux__
 static void set_linux_bit(uint8_t *bits, size_t nbytes, unsigned int bit) {
     size_t idx = bit / 8U;
@@ -877,6 +954,7 @@ int main(void) {
     TPP_RUN_TEST(test_null_frame_out_advances_slot_phase);
     TPP_RUN_TEST(test_hover_bounce_and_type_b_attribute_persistence);
     TPP_RUN_TEST(test_decoder_boundary_limits_and_reset);
+    TPP_RUN_TEST(test_orientation_wrap_and_ellipse_fallbacks);
     TPP_RUN_TEST(test_linux_helper_invalid_fd);
     TPP_RUN_TEST(test_linux_probe_capability_parsing);
     return tpp_test_finish();

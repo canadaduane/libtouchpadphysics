@@ -1,6 +1,5 @@
 #include "touchpadphysics-evdev.h"
 
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,7 +31,6 @@ typedef struct {
 
 struct tpp_evdev_decoder {
     tpp_evdev_caps_t caps;
-    double width_mm;
     double height_mm;
     double x_scale;
     double y_scale;
@@ -63,6 +61,18 @@ static void select_slot(tpp_evdev_decoder_t *dec, int32_t slot) {
 static tpp_evdev_slot_state_t *current_slot(tpp_evdev_decoder_t *dec) {
     if (dec->cur_slot < 0 || dec->cur_slot >= dec->num_slots) return NULL;
     return &dec->slots[dec->cur_slot];
+}
+
+static void set_slot_tracking_id(tpp_evdev_slot_state_t *slot, int32_t tracking_id) {
+    if (tracking_id < 0) {
+        slot->phase = TPP_SLOT_INACTIVE;
+        slot->tracking_id = -1;
+        return;
+    }
+    if (slot->phase == TPP_SLOT_INACTIVE || slot->tracking_id != tracking_id) {
+        slot->phase = TPP_SLOT_NEW;
+    }
+    slot->tracking_id = tracking_id;
 }
 
 static tpp_contact_state_t step_slot_phase(tpp_slot_phase_t *phase, bool hovering) {
@@ -124,9 +134,8 @@ tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps,
     if (!dec) return NULL;
 
     dec->caps = *caps;
-    dec->width_mm = dev_info.width_mm;
     dec->height_mm = dev_info.height_mm;
-    dec->x_scale = dec->width_mm / (double)((int64_t)caps->x_max - (int64_t)caps->x_min);
+    dec->x_scale = dev_info.width_mm / (double)((int64_t)caps->x_max - (int64_t)caps->x_min);
     dec->y_scale = dec->height_mm / (double)((int64_t)caps->y_max - (int64_t)caps->y_min);
 
     int32_t slots = caps->num_slots;
@@ -182,32 +191,20 @@ void tpp_evdev_decoder_set_current_slot(tpp_evdev_decoder_t *dec, int32_t slot) 
 }
 
 void tpp_evdev_decoder_sync_slot(tpp_evdev_decoder_t *dec,
-                                 int32_t slot,
+                                 int32_t slot_idx,
                                  const tpp_evdev_slot_sync_t *state) {
     if (!dec || !state) return;
-    if (slot < 0 || slot >= dec->num_slots) return;
+    if (slot_idx < 0 || slot_idx >= dec->num_slots) return;
 
-    tpp_evdev_slot_state_t *st = &dec->slots[slot];
-    bool same_active = (st->phase != TPP_SLOT_INACTIVE) && (st->tracking_id == state->tracking_id);
-
-    st->raw_x = state->raw_x;
-    st->raw_y = state->raw_y;
-    st->touch_major = dec->caps.has_touch_major ? state->touch_major : 0;
-    st->touch_minor = dec->caps.has_touch_minor ? state->touch_minor : 0;
-    st->orientation = dec->caps.has_orientation ? state->orientation : 0;
-    st->distance = dec->caps.has_distance ? state->distance : 0;
-    st->tool_type = dec->caps.has_tool_type ? state->tool_type : TPP_MT_TOOL_FINGER;
-
-    if (state->tracking_id < 0) {
-        st->tracking_id = -1;
-        st->phase = TPP_SLOT_INACTIVE;
-        return;
-    }
-
-    st->tracking_id = state->tracking_id;
-    if (!same_active) {
-        st->phase = TPP_SLOT_NEW;
-    }
+    tpp_evdev_slot_state_t *slot = &dec->slots[slot_idx];
+    slot->raw_x = state->raw_x;
+    slot->raw_y = state->raw_y;
+    slot->touch_major = dec->caps.has_touch_major ? state->touch_major : 0;
+    slot->touch_minor = dec->caps.has_touch_minor ? state->touch_minor : 0;
+    slot->orientation = dec->caps.has_orientation ? state->orientation : 0;
+    slot->distance = dec->caps.has_distance ? state->distance : 0;
+    slot->tool_type = dec->caps.has_tool_type ? state->tool_type : TPP_MT_TOOL_FINGER;
+    set_slot_tracking_id(slot, state->tracking_id);
 }
 
 static double decode_orientation_rad(int32_t raw_orient, double max_abs) {
@@ -216,9 +213,60 @@ static double decode_orientation_rad(int32_t raw_orient, double max_abs) {
     if (ratio > 1.0) ratio = 1.0;
     /* Linux MT ABI: 0 is vertical (+pi/2 from +x); +max rotates 90 deg clockwise to horizontal (0). */
     double angle = TPP_HALF_PI - ratio * TPP_HALF_PI;
-    while (angle > TPP_HALF_PI) angle -= TPP_PI;
-    while (angle <= -TPP_HALF_PI) angle += TPP_PI;
+    if (angle > TPP_HALF_PI) angle -= TPP_PI;
     return angle;
+}
+
+static void decode_slot_contact(const tpp_evdev_decoder_t *dec,
+                                const tpp_evdev_slot_state_t *slot,
+                                tpp_contact_state_t contact_state,
+                                tpp_contact_t *out_contact) {
+    double dx = (double)((int64_t)slot->raw_x - (int64_t)dec->caps.x_min);
+    double dy = (double)((int64_t)slot->raw_y - (int64_t)dec->caps.y_min);
+
+    /* Flip Y so (0, 0) is bottom-left and +y points toward the keyboard. */
+    double x_mm = dx * dec->x_scale;
+    double y_mm = dec->height_mm - (dy * dec->y_scale);
+
+    uint32_t flags = 0U;
+    double norm_size = 0.0;
+    double major_mm = 0.0;
+    double minor_mm = 0.0;
+    double orientation_rad = 0.0;
+
+    if (dec->caps.has_tool_type && slot->tool_type == TPP_MT_TOOL_PALM) {
+        flags |= TPP_CONTACT_FW_PALM;
+    }
+    if (dec->caps.has_touch_major && dec->typical_major > 0.0 && slot->touch_major > 0) {
+        norm_size = (double)slot->touch_major / dec->typical_major;
+        flags |= TPP_CONTACT_HAS_SIZE;
+        if (dec->caps.major_res > 0) {
+            major_mm = (double)slot->touch_major / (double)dec->caps.major_res;
+            int32_t minor_res = (dec->caps.minor_res > 0)
+                ? dec->caps.minor_res : dec->caps.major_res;
+            if (dec->caps.has_touch_minor && slot->touch_minor > 0) {
+                minor_mm = (double)slot->touch_minor / (double)minor_res;
+            } else {
+                minor_mm = major_mm;
+            }
+            flags |= TPP_CONTACT_HAS_ELLIPSE;
+        }
+    }
+    if (dec->caps.has_orientation && dec->orientation_max_abs > 0.0) {
+        orientation_rad = decode_orientation_rad(slot->orientation, dec->orientation_max_abs);
+        flags |= TPP_CONTACT_HAS_ORIENTATION;
+    }
+
+    memset(out_contact, 0, sizeof(*out_contact));
+    out_contact->id = slot->tracking_id;
+    out_contact->state = (uint32_t)contact_state;
+    out_contact->flags = flags;
+    out_contact->x_mm = x_mm;
+    out_contact->y_mm = y_mm;
+    out_contact->size = norm_size;
+    out_contact->major_mm = major_mm;
+    out_contact->minor_mm = minor_mm;
+    out_contact->orientation_rad = orientation_rad;
 }
 
 static void commit_syn_report(tpp_evdev_decoder_t *dec,
@@ -232,68 +280,22 @@ static void commit_syn_report(tpp_evdev_decoder_t *dec,
 
     int32_t n_out = 0;
     for (int32_t s = 0; s < dec->num_slots; s++) {
-        tpp_evdev_slot_state_t *st = &dec->slots[s];
-        if (st->phase == TPP_SLOT_INACTIVE) continue;
+        tpp_evdev_slot_state_t *slot = &dec->slots[s];
+        if (slot->phase == TPP_SLOT_INACTIVE) continue;
 
-        bool hovering = (dec->caps.has_distance && st->distance > 0);
-        tpp_contact_state_t contact_state = step_slot_phase(&st->phase, hovering);
+        bool hovering = (dec->caps.has_distance && slot->distance > 0);
+        tpp_contact_state_t contact_state = step_slot_phase(&slot->phase, hovering);
 
         if (!out || n_out >= TPP_MAX_CONTACTS) continue;
-
-        double dx = (double)((int64_t)st->raw_x - (int64_t)dec->caps.x_min);
-        double dy = (double)((int64_t)st->raw_y - (int64_t)dec->caps.y_min);
-
-        /* Flip Y so (0, 0) is bottom-left and +y points toward the keyboard. */
-        double x_mm = dx * dec->x_scale;
-        double y_mm = dec->height_mm - (dy * dec->y_scale);
-
-        uint32_t flags = 0U;
-        double norm_size = 0.0;
-        double major_mm = 0.0;
-        double minor_mm = 0.0;
-        double orientation_rad = 0.0;
-
-        if (dec->caps.has_tool_type && st->tool_type == TPP_MT_TOOL_PALM) {
-            flags |= TPP_CONTACT_FW_PALM;
-        }
-        if (dec->caps.has_touch_major && dec->typical_major > 0.0 && st->touch_major > 0) {
-            norm_size = (double)st->touch_major / dec->typical_major;
-            flags |= TPP_CONTACT_HAS_SIZE;
-            if (dec->caps.major_res > 0) {
-                major_mm = (double)st->touch_major / (double)dec->caps.major_res;
-                int32_t minor_res = (dec->caps.minor_res > 0)
-                    ? dec->caps.minor_res : dec->caps.major_res;
-                if (dec->caps.has_touch_minor && st->touch_minor > 0 && minor_res > 0) {
-                    minor_mm = (double)st->touch_minor / (double)minor_res;
-                } else {
-                    minor_mm = major_mm;
-                }
-                flags |= TPP_CONTACT_HAS_ELLIPSE;
-            }
-        }
-        if (dec->caps.has_orientation && dec->orientation_max_abs > 0.0) {
-            orientation_rad = decode_orientation_rad(st->orientation, dec->orientation_max_abs);
-            flags |= TPP_CONTACT_HAS_ORIENTATION;
-        }
-
-        tpp_contact_t *c = &out->contacts[n_out++];
-        memset(c, 0, sizeof(*c));
-        c->id = st->tracking_id;
-        c->state = (uint32_t)contact_state;
-        c->flags = flags;
-        c->x_mm = x_mm;
-        c->y_mm = y_mm;
-        c->size = norm_size;
-        c->major_mm = major_mm;
-        c->minor_mm = minor_mm;
-        c->orientation_rad = orientation_rad;
+        decode_slot_contact(dec, slot, contact_state, &out->contacts[n_out++]);
     }
 
     if (out) {
         out->n_contacts = n_out;
         out->n_buttons = dec->pending_buttons_count;
-        for (int32_t i = 0; i < dec->pending_buttons_count; i++) {
-            out->buttons[i] = dec->pending_buttons[i];
+        if (dec->pending_buttons_count > 0) {
+            memcpy(out->buttons, dec->pending_buttons,
+                   (size_t)dec->pending_buttons_count * sizeof(tpp_evdev_button_t));
         }
     }
 
@@ -327,41 +329,33 @@ bool tpp_evdev_decoder_feed(tpp_evdev_decoder_t *dec,
             select_slot(dec, value);
             return false;
         }
-        tpp_evdev_slot_state_t *st = current_slot(dec);
-        if (!st) return false;
+        tpp_evdev_slot_state_t *slot = current_slot(dec);
+        if (!slot) return false;
 
         switch (code) {
             case TPP_ABS_MT_TRACKING_ID:
-                if (value < 0) {
-                    st->phase = TPP_SLOT_INACTIVE;
-                    st->tracking_id = -1;
-                } else {
-                    if (st->phase == TPP_SLOT_INACTIVE || st->tracking_id != value) {
-                        st->phase = TPP_SLOT_NEW;
-                    }
-                    st->tracking_id = value;
-                }
+                set_slot_tracking_id(slot, value);
                 break;
             case TPP_ABS_MT_POSITION_X:
-                st->raw_x = value;
+                slot->raw_x = value;
                 break;
             case TPP_ABS_MT_POSITION_Y:
-                st->raw_y = value;
+                slot->raw_y = value;
                 break;
             case TPP_ABS_MT_TOUCH_MAJOR:
-                st->touch_major = value;
+                slot->touch_major = value;
                 break;
             case TPP_ABS_MT_TOUCH_MINOR:
-                st->touch_minor = value;
+                slot->touch_minor = value;
                 break;
             case TPP_ABS_MT_ORIENTATION:
-                st->orientation = value;
+                slot->orientation = value;
                 break;
             case TPP_ABS_MT_DISTANCE:
-                st->distance = value;
+                slot->distance = value;
                 break;
             case TPP_ABS_MT_TOOL_TYPE:
-                st->tool_type = value;
+                slot->tool_type = value;
                 break;
             default:
                 break;
@@ -373,11 +367,11 @@ bool tpp_evdev_decoder_feed(tpp_evdev_decoder_t *dec,
         if ((code == TPP_BTN_LEFT || code == TPP_BTN_RIGHT || code == TPP_BTN_MIDDLE) &&
             (value == 0 || value == 1)) {
             if (dec->pending_buttons_count < TPP_EVDEV_MAX_BUTTON_EVENTS) {
-                tpp_evdev_button_t *b = &dec->pending_buttons[dec->pending_buttons_count++];
-                memset(b, 0, sizeof(*b));
-                b->t_ns = ev_time_ns;
-                b->code = (uint32_t)code;
-                b->pressed = (value != 0);
+                tpp_evdev_button_t *btn = &dec->pending_buttons[dec->pending_buttons_count++];
+                memset(btn, 0, sizeof(*btn));
+                btn->t_ns = ev_time_ns;
+                btn->code = (uint32_t)code;
+                btn->pressed = (value != 0);
             }
         }
     }
