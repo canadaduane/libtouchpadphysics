@@ -10,8 +10,6 @@
 #define TPP_EVDEV_FALLBACK_HEIGHT_MM  70.0
 #define TPP_EVDEV_TYPICAL_FINGER_MM   10.0
 #define TPP_EVDEV_MAJOR_FALLBACK_FRAC 0.25
-#define TPP_EVDEV_PI                  3.14159265358979323846
-#define TPP_EVDEV_HALF_PI             1.57079632679489661923
 
 typedef enum {
     TPP_SLOT_INACTIVE = 0,
@@ -217,9 +215,9 @@ static double decode_orientation_rad(int32_t raw_orient, double max_abs) {
     if (ratio < -1.0) ratio = -1.0;
     if (ratio > 1.0) ratio = 1.0;
     /* Linux MT ABI: 0 is vertical (+pi/2 from +x); +max rotates 90 deg clockwise to horizontal (0). */
-    double angle = TPP_EVDEV_HALF_PI - ratio * TPP_EVDEV_HALF_PI;
-    while (angle > TPP_EVDEV_HALF_PI) angle -= TPP_EVDEV_PI;
-    while (angle <= -TPP_EVDEV_HALF_PI) angle += TPP_EVDEV_PI;
+    double angle = TPP_HALF_PI - ratio * TPP_HALF_PI;
+    while (angle > TPP_HALF_PI) angle -= TPP_PI;
+    while (angle <= -TPP_HALF_PI) angle += TPP_PI;
     return angle;
 }
 

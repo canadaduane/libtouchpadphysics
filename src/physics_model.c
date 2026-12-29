@@ -8,9 +8,7 @@
 #define TPP_MACOS_PAD_HEIGHT_MM              96.0
 #define TPP_MODEL_MIN_DT_S                   0.001
 #define TPP_MODEL_MAX_DT_S                   0.1
-#define TPP_MODEL_PI                         3.14159265358979323846
-#define TPP_MODEL_TWO_PI                     6.28318530717958647692
-#define TPP_MODEL_RAD_TO_DEG                 (180.0 / TPP_MODEL_PI)
+#define TPP_MODEL_RAD_TO_DEG                 (180.0 / TPP_PI)
 #define TPP_MODEL_SMOOTH_HALF_BOX_STEPS      0.5
 #define TPP_MODEL_SMOOTH_SPEED_EMA_S         0.050
 #define TPP_MODEL_SMOOTH_V_DECAY_TAU_S       0.055
@@ -673,10 +671,6 @@ static bool contact_is_hovering(uint32_t state) {
     return state == TPP_CONTACT_START_IN_RANGE || state == TPP_CONTACT_HOVER;
 }
 
-static bool contact_coords_valid(const tpp_contact_t *contact) {
-    return isfinite(contact->x_mm) && isfinite(contact->y_mm);
-}
-
 static double sanitize_contact_size(const tpp_contact_t *contact) {
     if ((contact->flags & TPP_CONTACT_HAS_SIZE) == 0U) return 0.0;
     return (isfinite(contact->size) && contact->size > 0.0) ? contact->size : 0.0;
@@ -872,7 +866,7 @@ static double contact_axis_smoother_step(tpp_contact_axis_smoother_t *axis,
     if (axis->pos_mm < box_lo_mm || axis->pos_mm > box_hi_mm) {
         bool below_box = (axis->pos_mm < box_lo_mm);
         double wall_mm = below_box ? box_lo_mm : box_hi_mm;
-        double omega_rad_s = TPP_MODEL_TWO_PI * cutoff_hz;
+        double omega_rad_s = TPP_TWO_PI * cutoff_hz;
         double omega_dt = omega_rad_s * dt_s;
         double decay = exp(-omega_dt);
         double err_mm = axis->pos_mm - wall_mm;
@@ -986,7 +980,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
     tpp_touch_gather_t touch_ctx[TPP_MAX_CONTACTS];
     int n_touch = 0;
     for (int i = 0; i < n_contacts && n_touch < TPP_MAX_CONTACTS; i++) {
-        if (!tpp_contact_is_touching(contacts[i].state) || !contact_coords_valid(&contacts[i])) {
+        if (!tpp_contact_is_valid_touch(&contacts[i])) {
             continue;
         }
         tpp_touch_gather_t *ctx = &touch_ctx[n_touch++];
@@ -1169,7 +1163,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
 
     for (int i = 0; i < n_contacts && next.count < TPP_MAX_CONTACTS; i++) {
         const tpp_contact_t *contact = &contacts[i];
-        if (!contact_is_hovering(contact->state) || !contact_coords_valid(contact)) continue;
+        if (!contact_is_hovering(contact->state) || !tpp_contact_coords_valid(contact)) continue;
 
         int prev_i = find_slot(tracker, contact->id);
         tpp_contact_role_t prev_role = (prev_i >= 0) ? tracker->slots[prev_i].role : TPP_ROLE_ABSENT;
@@ -1235,7 +1229,7 @@ static bool has_second_finger_landing(const tpp_pad_geometry_t *geom,
     for (int i = 0; i < n_contacts; i++) {
         if (contacts[i].id == primary->id) continue;
         if (!contact_is_hovering(contacts[i].state)) continue;
-        if (!contact_coords_valid(&contacts[i])) continue;
+        if (!tpp_contact_coords_valid(&contacts[i])) continue;
         if (is_contact_palm_locked(tracker, palm, &contacts[i])) continue;
         if (prev_role_for(tracker, contacts[i].id) == TPP_ROLE_THUMB) continue;
         if (strip_h > 0.0 &&
@@ -1572,7 +1566,7 @@ static bool find_break_touch_point(tpp_scroll_state_t state,
         for (int i = 0; i < n_contacts; i++) {
             uint32_t st = contacts[i].state;
             if ((st == TPP_CONTACT_TOUCHING || st == TPP_CONTACT_BREAK_TOUCH) &&
-                contact_coords_valid(&contacts[i]) &&
+                tpp_contact_coords_valid(&contacts[i]) &&
                 sanitize_contact_size(&contacts[i]) >= break_min_size) {
                 if (contacts[i].id == active->contact_ids[0]) break_c0 = &contacts[i];
                 else if (contacts[i].id == active->contact_ids[1]) break_c1 = &contacts[i];
@@ -1592,7 +1586,7 @@ static bool find_break_touch_point(tpp_scroll_state_t state,
         for (int i = 0; i < n_contacts; i++) {
             if (contacts[i].id == active->contact_ids[0] &&
                 contacts[i].state == TPP_CONTACT_BREAK_TOUCH &&
-                contact_coords_valid(&contacts[i]) &&
+                tpp_contact_coords_valid(&contacts[i]) &&
                 sanitize_contact_size(&contacts[i]) >= break_min_size) {
                 point_out->x = 0.0;
                 point_out->y = contacts[i].y_mm;
@@ -1778,8 +1772,8 @@ static void scroll_try_unlock(const tpp_effective_deadbands_t *deadband,
 }
 
 static double wrap_angle_pi(double rad) {
-    while (rad > TPP_MODEL_PI) rad -= TPP_MODEL_TWO_PI;
-    while (rad <= -TPP_MODEL_PI) rad += TPP_MODEL_TWO_PI;
+    while (rad > TPP_PI) rad -= TPP_TWO_PI;
+    while (rad <= -TPP_PI) rad += TPP_TWO_PI;
     return rad;
 }
 

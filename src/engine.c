@@ -91,17 +91,13 @@ static void refresh_verify_window(tpp_engine_t *engine) {
         engine->telemetry_observed_tail_ns, engine->telemetry_margin_ns, ceiling_ns);
 }
 
-static bool contact_is_valid_touch(const tpp_contact_t *c) {
-    return tpp_contact_is_touching(c->state) && isfinite(c->x_mm) && isfinite(c->y_mm);
-}
-
 static const tpp_contact_t *find_live_contact_in_latest(const tpp_engine_t *engine,
                                                         int32_t contact_id) {
     const tpp_resampler_slot_t *latest = tpp_resampler_latest(&engine->resampler);
     if (!latest) return NULL;
     for (int i = 0; i < latest->n_contacts; i++) {
         if (latest->contacts[i].id == contact_id &&
-            contact_is_valid_touch(&latest->contacts[i])) {
+            tpp_contact_is_valid_touch(&latest->contacts[i])) {
             return &latest->contacts[i];
         }
     }
@@ -546,7 +542,7 @@ static int collect_tap_contacts(const tpp_engine_t *engine,
     if (!contacts) return 0;
     for (int i = 0; i < n_contacts && count < TPP_MAX_CONTACTS; i++) {
         const tpp_contact_t *c = &contacts[i];
-        if (!contact_is_valid_touch(c)) continue;
+        if (!tpp_contact_is_valid_touch(c)) continue;
         if (tpp_model_contact_is_tap_eligible(&engine->model, c->id)) {
             out[count++] = *c;
         }
@@ -562,7 +558,7 @@ static int collect_button_area_contacts(const tpp_engine_t *engine,
     if (!contacts) return 0;
     for (int i = 0; i < n_contacts && count < TPP_MAX_CONTACTS; i++) {
         const tpp_contact_t *c = &contacts[i];
-        if (!contact_is_valid_touch(c)) continue;
+        if (!tpp_contact_is_valid_touch(c)) continue;
         if (tpp_model_contact_is_not_palm_locked(&engine->model, c->id)) {
             out[count++] = *c;
         }
@@ -659,7 +655,7 @@ static void feed_contact_frame(tpp_engine_t *engine,
         if (use_n > TPP_MAX_CONTACTS) use_n = TPP_MAX_CONTACTS;
         for (int i = 0; i < use_n; i++) {
             enriched[i] = use_contacts[i];
-            if (!contact_is_valid_touch(&enriched[i])) continue;
+            if (!tpp_contact_is_valid_touch(&enriched[i])) continue;
             tpp_telemetry_cache_entry_t *entry =
                 telemetry_cache_get_or_alloc(engine, enriched[i].id, t_ns);
             if ((enriched[i].flags & (TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_FW_PALM)) != 0U) {
@@ -973,7 +969,7 @@ bool tpp_push_contacts(tpp_engine_t *engine,
      * next VSync tick already have accurate host deadlines.
      */
     for (int i = 0; i < n_contacts; i++) {
-        if (!contact_is_valid_touch(&contacts[i])) continue;
+        if (!tpp_contact_is_valid_touch(&contacts[i])) continue;
         tpp_telemetry_cache_entry_t *entry =
             telemetry_cache_get_or_alloc(engine, contacts[i].id, t_ns);
         if ((contacts[i].flags & (TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_FW_PALM)) != 0U) {
@@ -1233,7 +1229,7 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
 
     for (int i = 0; i < latest->n_contacts && out->count < TPP_MAX_CONTACTS; i++) {
         const tpp_contact_t *c = &latest->contacts[i];
-        if (!contact_is_valid_touch(c)) continue;
+        if (!tpp_contact_is_valid_touch(c)) continue;
         if ((c->flags & (TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_FW_PALM)) != 0U) continue;
         if (demand_contains_id(out, c->id)) continue;
 
@@ -1337,7 +1333,7 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
         if (latest) {
             for (int j = 0; j < latest->n_contacts; j++) {
                 const tpp_contact_t *c = &latest->contacts[j];
-                if (!contact_is_valid_touch(c) || c->id == it->contact_id) continue;
+                if (!tpp_contact_is_valid_touch(c) || c->id == it->contact_id) continue;
                 if (tpp_model_contact_is_not_palm_locked(&engine->model, c->id)) {
                     has_other_live_non_palm = true;
                     break;

@@ -3,19 +3,19 @@
 #include <math.h>
 #include <string.h>
 
+#include "tpp_internal.h"
+
 #define TPP_RESAMPLER_MAX_LEAD_NS       25000000ULL
 #define TPP_RESAMPLER_MAX_INTERP_GAP_NS 25000000ULL
 #define TPP_RESAMPLER_LEAD_EMA_ALPHA    0.05
-#define TPP_RESAMPLER_PI                3.14159265358979323846
-#define TPP_RESAMPLER_HALF_PI           1.57079632679489661923
 
 static double interp_orientation_mod_pi(double a, double b, double alpha) {
     double delta = b - a;
-    while (delta > TPP_RESAMPLER_HALF_PI) delta -= TPP_RESAMPLER_PI;
-    while (delta <= -TPP_RESAMPLER_HALF_PI) delta += TPP_RESAMPLER_PI;
+    while (delta > TPP_HALF_PI) delta -= TPP_PI;
+    while (delta <= -TPP_HALF_PI) delta += TPP_PI;
     double res = a + alpha * delta;
-    while (res > TPP_RESAMPLER_HALF_PI) res -= TPP_RESAMPLER_PI;
-    while (res <= -TPP_RESAMPLER_HALF_PI) res += TPP_RESAMPLER_PI;
+    while (res > TPP_HALF_PI) res -= TPP_PI;
+    while (res <= -TPP_HALF_PI) res += TPP_PI;
     return res;
 }
 

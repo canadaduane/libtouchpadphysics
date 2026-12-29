@@ -2838,7 +2838,48 @@ static void test_pinch_span_guard_scroll_methods_and_lockout(void) {
     TPP_CHECK(!tpp_model_scroll_active(&m));
 }
 
+static void test_bottom_strip_and_contact_predicates(void) {
+    /* Bottom strip scales at 15% up to 10 mm and rejects non-positive / non-finite heights. */
+    TPP_CHECK_NEAR(tpp_bottom_strip_height_mm(40.0), 6.0, 1e-12);
+    TPP_CHECK_NEAR(tpp_bottom_strip_height_mm(100.0), TPP_BOTTOM_STRIP_MAX_HEIGHT_MM, 1e-12);
+    TPP_CHECK_NEAR(tpp_bottom_strip_height_mm(0.0), 0.0, 1e-12);
+    TPP_CHECK_NEAR(tpp_bottom_strip_height_mm(-20.0), 0.0, 1e-12);
+    TPP_CHECK_NEAR(tpp_bottom_strip_height_mm(NAN), 0.0, 1e-12);
+    TPP_CHECK_NEAR(tpp_bottom_strip_height_mm(INFINITY), 0.0, 1e-12);
+    TPP_CHECK_NEAR(tpp_bottom_strip_height_mm(-INFINITY), 0.0, 1e-12);
+
+    /* Contact coordinate and valid-touch predicates enforce NULL, state, and finiteness. */
+    TPP_CHECK(!tpp_contact_coords_valid(NULL));
+    TPP_CHECK(!tpp_contact_is_valid_touch(NULL));
+
+    tpp_contact_t c = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 25.0, 30.0, 0.5);
+    TPP_CHECK(tpp_contact_coords_valid(&c));
+    TPP_CHECK(tpp_contact_is_valid_touch(&c));
+
+    c.state = TPP_CONTACT_TOUCHING;
+    TPP_CHECK(tpp_contact_is_valid_touch(&c));
+
+    c.state = TPP_CONTACT_HOVER;
+    TPP_CHECK(tpp_contact_coords_valid(&c));
+    TPP_CHECK(!tpp_contact_is_valid_touch(&c));
+
+    c.state = TPP_CONTACT_BREAK_TOUCH;
+    TPP_CHECK(tpp_contact_coords_valid(&c));
+    TPP_CHECK(!tpp_contact_is_valid_touch(&c));
+
+    c.state = TPP_CONTACT_TOUCHING;
+    c.x_mm = NAN;
+    TPP_CHECK(!tpp_contact_coords_valid(&c));
+    TPP_CHECK(!tpp_contact_is_valid_touch(&c));
+
+    c.x_mm = 25.0;
+    c.y_mm = INFINITY;
+    TPP_CHECK(!tpp_contact_coords_valid(&c));
+    TPP_CHECK(!tpp_contact_is_valid_touch(&c));
+}
+
 int main(void) {
+    TPP_RUN_TEST(test_bottom_strip_and_contact_predicates);
     TPP_RUN_TEST(test_params_validate);
     TPP_RUN_TEST(test_deadband_config_and_firmware_compensation);
     TPP_RUN_TEST(test_pinch_classification_rotation_and_stability);
