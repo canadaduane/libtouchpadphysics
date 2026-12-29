@@ -1221,12 +1221,12 @@ static void test_config_disable_and_reset_cleanup(void) {
     tpp_config_default(&cfg);
     cfg.momentum_enabled = false;
     tpp_event_batch_t b_cfg_mom;
-    bool need1 = tpp_engine_set_config(eng1, &cfg, &b_cfg_mom);
+    bool applied1 = tpp_engine_set_config(eng1, &cfg, &b_cfg_mom);
     const tpp_event_scroll_stop_t *stop1 = batch_find_scroll_stop(&b_cfg_mom);
     TPP_REQUIRE(stop1 != NULL);
     TPP_CHECK_EQ_U64(stop1->reason, TPP_SCROLL_STOP_CANCELLED);
     TPP_CHECK(stop1->vertical && !stop1->horizontal);
-    TPP_CHECK(!need1 && !b_cfg_mom.need_vsync_tick);
+    TPP_CHECK(applied1 && !b_cfg_mom.need_vsync_tick);
     tpp_engine_destroy(eng1);
 
     /* 2. Disabling tap_drag mid-drag emits BUTTON(LEFT, false); disabling drag-lock mid-wait releases. */
@@ -1539,8 +1539,8 @@ static void test_out_null_contract(void) {
     tpp_config_t cfg;
     tpp_config_default(&cfg);
     cfg.momentum_enabled = false;
-    bool need_after_cfg = tpp_engine_set_config(eng, &cfg, NULL);
-    TPP_CHECK(!need_after_cfg);
+    bool applied_cfg = tpp_engine_set_config(eng, &cfg, NULL);
+    TPP_CHECK(applied_cfg);
     TPP_CHECK(!tpp_need_vsync_tick(eng));
 
     /* Push contacts + button + tick_vsync + reset with out == NULL. */
@@ -1882,13 +1882,16 @@ static void test_config_validation_and_version_macros(void) {
     TPP_CHECK(create_default_engine(true, &bad_create) == NULL);
     TPP_CHECK(create_default_engine(true, &bad_enum) == NULL);
 
-    /* 3. tpp_engine_set_config() ignores NULL and invalid configs, preserving prior valid config. */
+    /* 3. tpp_engine_set_config() rejects NULL and invalid configs, preserving prior valid config
+     *    and still populating out->need_vsync_tick accurately.
+     */
     tpp_engine_t *eng = create_default_engine(true, &cfg);
     TPP_REQUIRE(eng != NULL);
 
     tpp_event_batch_t b_null;
     TPP_CHECK(!tpp_engine_set_config(eng, NULL, &b_null));
     TPP_CHECK_EQ_U64(b_null.count, 0);
+    TPP_CHECK(!b_null.need_vsync_tick);
 
     tpp_config_t invalid_cfg = cfg;
     invalid_cfg.pointer_scale = NAN;
@@ -1896,6 +1899,19 @@ static void test_config_validation_and_version_macros(void) {
     tpp_event_batch_t b_inv;
     TPP_CHECK(!tpp_engine_set_config(eng, &invalid_cfg, &b_inv));
     TPP_CHECK_EQ_U64(b_inv.count, 0);
+    TPP_CHECK(!b_inv.need_vsync_tick);
+
+    /* Rejecting an invalid config mid-momentum returns false while keeping need_vsync_tick true. */
+    tpp_engine_t *eng_mom = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng_mom != NULL);
+    start_momentum_flick(eng_mom, 500000000ULL, false);
+    TPP_CHECK(tpp_need_vsync_tick(eng_mom));
+    tpp_event_batch_t b_inv_mom;
+    TPP_CHECK(!tpp_engine_set_config(eng_mom, &invalid_cfg, &b_inv_mom));
+    TPP_CHECK_EQ_U64(b_inv_mom.count, 0);
+    TPP_CHECK(b_inv_mom.need_vsync_tick);
+    TPP_CHECK(tpp_need_vsync_tick(eng_mom));
+    tpp_engine_destroy(eng_mom);
 
     const uint64_t sensor_dt = 7080000ULL;
     const uint64_t vsync_dt = 16682000ULL;
@@ -1939,7 +1955,8 @@ static void test_config_validation_and_version_macros(void) {
     tpp_config_t disable_drag_timeout = cfg;
     disable_drag_timeout.tap_drag_timeout_s = 0.0;
     tpp_event_batch_t b_flush;
-    bool need_after = tpp_engine_set_config(eng, &disable_drag_timeout, &b_flush);
+    bool applied_flush = tpp_engine_set_config(eng, &disable_drag_timeout, &b_flush);
+    TPP_CHECK(applied_flush);
     TPP_CHECK_EQ_I64(batch_count_type(&b_flush, TPP_EVENT_BUTTON), 2);
     if (b_flush.count >= 2) {
         TPP_CHECK_EQ_U64(b_flush.events[0].data.button.code, TPP_BTN_LEFT);
@@ -1947,7 +1964,7 @@ static void test_config_validation_and_version_macros(void) {
         TPP_CHECK_EQ_U64(b_flush.events[1].data.button.code, TPP_BTN_LEFT);
         TPP_CHECK(!b_flush.events[1].data.button.pressed);
     }
-    TPP_CHECK(!need_after && !b_flush.need_vsync_tick);
+    TPP_CHECK(!b_flush.need_vsync_tick);
     TPP_CHECK(!tpp_need_vsync_tick(eng));
 
     tpp_engine_destroy(eng);
@@ -2364,8 +2381,9 @@ static void test_edge_scroll_and_thumb_interaction_contracts(void) {
 
     cfg.scroll_method = TPP_SCROLL_EDGE;
     tpp_event_batch_t switch_mom_b;
-    bool still_ticking = tpp_engine_set_config(eng, &cfg, &switch_mom_b);
-    TPP_CHECK(still_ticking);
+    bool applied_switch = tpp_engine_set_config(eng, &cfg, &switch_mom_b);
+    TPP_CHECK(applied_switch);
+    TPP_CHECK(switch_mom_b.need_vsync_tick);
     TPP_CHECK(batch_find_scroll_stop(&switch_mom_b) == NULL);
 
     bool saw_natural_stop = false;

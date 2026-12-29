@@ -497,20 +497,18 @@ impl Contact {
 
 /// Why the engine is requesting async hardware telemetry for a contact.
 #[repr(u32)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum TelemetryReason {
-    #[default]
-    None = sys::TPP_TELEMETRY_REASON_NONE,
     TapVerify = sys::TPP_TELEMETRY_REASON_TAP_VERIFY,
     PalmVerify = sys::TPP_TELEMETRY_REASON_PALM_VERIFY,
 }
 
 impl TelemetryReason {
-    fn from_raw(v: u32) -> Self {
+    fn from_raw(v: u32) -> Option<Self> {
         match v {
-            sys::TPP_TELEMETRY_REASON_TAP_VERIFY => Self::TapVerify,
-            sys::TPP_TELEMETRY_REASON_PALM_VERIFY => Self::PalmVerify,
-            _ => Self::None,
+            sys::TPP_TELEMETRY_REASON_TAP_VERIFY => Some(Self::TapVerify),
+            sys::TPP_TELEMETRY_REASON_PALM_VERIFY => Some(Self::PalmVerify),
+            _ => None,
         }
     }
 }
@@ -525,7 +523,7 @@ impl TelemetryTarget {
         self.0.contact_id
     }
 
-    pub fn reason(&self) -> TelemetryReason {
+    pub fn reason(&self) -> Option<TelemetryReason> {
         TelemetryReason::from_raw(self.0.reason)
     }
 
@@ -997,16 +995,19 @@ impl Engine {
 
     /// Updates runtime configuration without resetting active contacts.
     ///
-    /// Ignores `cfg` if [`Config::is_valid`] returns `false` and preserves the prior valid
-    /// configuration. Emits cleanup events if disabling momentum or tap-drag stops an active
-    /// interaction.
-    pub fn set_config(&mut self, cfg: Config) -> EventBatch {
+    /// Returns `None` without mutating engine state if [`Config::is_valid`] returns `false`.
+    /// Otherwise returns `Some(batch)` containing any cleanup events emitted when changing
+    /// `scroll_method` or `multifinger_drag`, or disabling momentum, tap-drag, or pinch stops an
+    /// active interaction.
+    pub fn set_config(&mut self, cfg: Config) -> Option<EventBatch> {
         let raw_cfg: sys::tpp_config_t = cfg.into();
-        unsafe {
-            Self::collect_batch(|out| {
-                sys::tpp_engine_set_config(self.ptr.as_ptr(), &raw_cfg, out);
-            })
+        let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
+        let applied =
+            unsafe { sys::tpp_engine_set_config(self.ptr.as_ptr(), &raw_cfg, raw.as_mut_ptr()) };
+        if !applied {
+            return None;
         }
+        Some(unsafe { raw.assume_init() }.into())
     }
 
     /// Clears all active contacts, buffered frames, tap state, and momentum.
@@ -1256,9 +1257,7 @@ mod tests {
         assert!(!bad_lookback.is_valid());
         assert!(Engine::new(bad_lookback, None).is_none());
 
-        let invalid_batch = eng.set_config(bad_scale);
-        assert!(invalid_batch.is_empty());
-        assert!(!invalid_batch.need_vsync_tick);
+        assert!(eng.set_config(bad_scale).is_none());
 
         let valid_cfg = Config {
             pointer_scale: 1.5,
@@ -1282,7 +1281,7 @@ mod tests {
         assert!(valid_cfg.is_valid());
         let roundtrip_cfg: Config = sys::tpp_config_t::from(valid_cfg).into();
         assert_eq!(roundtrip_cfg, valid_cfg);
-        let valid_batch = eng.set_config(valid_cfg);
+        let valid_batch = eng.set_config(valid_cfg).expect("valid config");
         assert!(valid_batch.is_empty());
         assert!(!valid_batch.need_vsync_tick);
     }
@@ -1421,13 +1420,24 @@ mod tests {
         assert_eq!(mods & Modifiers::ALT, Modifiers::NONE);
         assert_eq!(mods.bits(), sys::TPP_MOD_SHIFT | sys::TPP_MOD_CTRL);
 
+        assert_eq!(
+            TelemetryReason::from_raw(sys::TPP_TELEMETRY_REASON_TAP_VERIFY),
+            Some(TelemetryReason::TapVerify)
+        );
+        assert_eq!(
+            TelemetryReason::from_raw(sys::TPP_TELEMETRY_REASON_PALM_VERIFY),
+            Some(TelemetryReason::PalmVerify)
+        );
+        assert_eq!(TelemetryReason::from_raw(0), None);
+        assert_eq!(TelemetryReason::from_raw(99), None);
+
         let mut raw = sys::tpp_event_batch_t {
             count: 5,
             overflow: true,
             need_vsync_tick: true,
             reserved: 0,
             events: [sys::tpp_event_t {
-                type_: sys::TPP_EVENT_NONE,
+                type_: 0,
                 reserved: 0,
                 data: sys::tpp_event_data_t {
                     pointer_motion: sys::tpp_event_pointer_motion_t::default(),
@@ -1632,7 +1642,7 @@ mod tests {
         observe(eng.set_modifiers(Modifiers::NONE));
 
         // 3. GestureSwipeBegin/Update/End via 3-finger move + set_config + reset.
-        let _ = eng.set_config(Config::default());
+        let _ = eng.set_config(Config::default()).expect("default config");
         t = 3_000_000_000u64;
         for k in 0..8u64 {
             let st = if k == 0 {
@@ -1677,7 +1687,10 @@ mod tests {
         let demand = eng.telemetry_demand();
         assert_eq!(demand.len(), 1);
         assert_eq!(demand.targets()[0].contact_id(), 42);
-        assert_eq!(demand.targets()[0].reason(), TelemetryReason::TapVerify);
+        assert_eq!(
+            demand.targets()[0].reason(),
+            Some(TelemetryReason::TapVerify)
+        );
 
         eng.push_contacts(t0 + 22_000_000, t0 + 22_000_000, &[]);
         let _ = eng.tick_vsync(t0 + 36_000_000, t0 + 36_000_000);

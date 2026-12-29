@@ -52,7 +52,6 @@ pub const TPP_CONTACT_HAS_ORIENTATION: u32 = 1 << 2;
 pub const TPP_CONTACT_HAS_PRESSURE: u32 = 1 << 3;
 pub const TPP_CONTACT_FW_PALM: u32 = 1 << 4;
 
-pub const TPP_TELEMETRY_REASON_NONE: u32 = 0;
 pub const TPP_TELEMETRY_REASON_TAP_VERIFY: u32 = 1;
 pub const TPP_TELEMETRY_REASON_PALM_VERIFY: u32 = 2;
 
@@ -61,7 +60,6 @@ pub const TPP_PHASE_BEGAN: u32 = 1;
 pub const TPP_PHASE_CHANGED: u32 = 2;
 pub const TPP_PHASE_ENDED: u32 = 3;
 
-pub const TPP_EVENT_NONE: u32 = 0;
 pub const TPP_EVENT_POINTER_MOTION: u32 = 1;
 pub const TPP_EVENT_BUTTON: u32 = 2;
 pub const TPP_EVENT_SCROLL: u32 = 3;

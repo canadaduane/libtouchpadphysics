@@ -147,7 +147,6 @@ typedef struct {
 } tpp_contact_t;
 
 typedef enum {
-    TPP_TELEMETRY_REASON_NONE        = 0,
     TPP_TELEMETRY_REASON_TAP_VERIFY  = 1, /* unverified contact in an active or pending tap */
     TPP_TELEMETRY_REASON_PALM_VERIFY = 2  /* stationary live contact lacking physical ellipse/pressure */
 } tpp_telemetry_reason_t;
@@ -187,7 +186,6 @@ typedef enum {
 } tpp_phase_t;
 
 typedef enum {
-    TPP_EVENT_NONE = 0,
     TPP_EVENT_POINTER_MOTION = 1,
     TPP_EVENT_BUTTON = 2,
     TPP_EVENT_SCROLL = 3,
@@ -313,8 +311,11 @@ typedef struct {
  *
  * Output batch contract:
  * - Every mutating function taking tpp_event_batch_t *out accepts out == NULL (engine state
- *   still mutates and emitted events are discarded) and returns need_vsync_tick, except
- *   tpp_engine_reset(), which returns void and sets out->need_vsync_tick = false when out != NULL.
+ *   still mutates and emitted events are discarded) and sets out->need_vsync_tick when out != NULL.
+ * - Return values: tpp_engine_reset() returns void (out->need_vsync_tick = false);
+ *   tpp_engine_set_config() returns true if applied and false if rejected (check out->need_vsync_tick
+ *   or tpp_need_vsync_tick(eng) to schedule VBlank); all other batch-producing functions return
+ *   need_vsync_tick directly.
  */
 
 /* Return true if dev is non-NULL, width_mm and height_mm are finite and > 0,
@@ -341,11 +342,13 @@ TPP_API tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_
 TPP_API void tpp_engine_destroy(tpp_engine_t *eng);
 
 /* Update runtime configuration without resetting active contacts.
- * Ignores cfg if NULL or if tpp_config_validate(cfg) is false, preserving the prior valid config.
+ * Returns true if cfg was valid and applied. Returns false without mutating engine state if
+ * eng == NULL, cfg == NULL, or tpp_config_validate(cfg) fails (when out != NULL, out is still
+ * initialized with count = 0 and out->need_vsync_tick = eng ? tpp_need_vsync_tick(eng) : false).
  * Emits cleanup events into out if changing scroll_method or multifinger_drag or disabling
  * momentum, tap-drag, or pinch stops an active interaction (switching to TPP_SCROLL_NONE also
  * cancels coasting momentum).
- * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
+ * Accepts out == NULL. Check out->need_vsync_tick or tpp_need_vsync_tick(eng) to schedule VBlank.
  */
 TPP_API bool tpp_engine_set_config(tpp_engine_t *eng,
                                    const tpp_config_t *cfg,

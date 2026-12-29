@@ -867,7 +867,8 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
     batch_init(out);
     if (!engine) return false;
     if (!tpp_config_validate(cfg)) {
-        return batch_finish(engine, out);
+        (void)batch_finish(engine, out);
+        return false;
     }
 
     uint32_t prev_scroll_method = engine->cfg.scroll_method;
@@ -899,7 +900,8 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
     tpp_model_set_phys_button_held(&engine->model,
                                    tpp_tap_click_has_held_physical_button(&engine->tap_click));
 
-    return batch_finish(engine, out);
+    (void)batch_finish(engine, out);
+    return true;
 }
 
 bool tpp_engine_get_params(const tpp_engine_t *engine,
