@@ -15,6 +15,7 @@ ALLOWED_UNDEFINED = {
     "memcpy",
     "memmove",
     # Standard C11 libm math routines
+    "atan2",
     "exp",
     "fmin",
     "hypot",

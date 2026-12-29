@@ -1179,6 +1179,31 @@ static void test_params_validate(void) {
         bad.smooth.cutoff_slope = invalid_vals[i];
         TPP_CHECK(!tpp_params_validate(&bad));
     }
+
+    /* Pinch parameters require positive thresholds and non-negative max_touchdown_span_mm. */
+    bad = p;
+    bad.pinch.min_span_mm = 0.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.pinch.max_touchdown_span_mm = -1.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.pinch.distance_mm = 0.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.pinch.rotate_deg = 0.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.pinch.rotate_arc_mm = 0.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
+
+    bad = p;
+    bad.pinch.scroll_rel_ratio = 0.0;
+    TPP_CHECK(!tpp_params_validate(&bad));
 }
 
 static double run_pointer_sweep(tpp_accel_profile_t profile, double speed_mm_s) {
@@ -2488,7 +2513,9 @@ static void test_deadband_config_and_firmware_compensation(void) {
     feed(&m, t0 + hold_t + 8000000ULL, t0 + hold_t + 8000000ULL, s, 2);
     TPP_CHECK(tpp_model_scroll_active(&m));
 
-    /* 4. Explicit target_mm == 0.0 disables hold (unlocks at holdoff_s even at 0.0 mm). */
+    /* 4. Explicit target_mm == 0.0 unlocks stationary when pinch is disabled, and waits for
+     *    first non-zero parallel motion when pinch is enabled so stationary landings can pinch.
+     */
     tpp_model_init(&m, 111.42, 73.0, true, NULL);
     tpp_model_set_firmware_deadband_mm(&m, 0.40);
     tpp_model_set_deadbands(&m, 0.0, 0.0, 0.0);
@@ -2498,12 +2525,317 @@ static void test_deadband_config_and_firmware_compensation(void) {
     s[0].state = TPP_CONTACT_TOUCHING;
     s[1].state = TPP_CONTACT_TOUCHING;
     feed(&m, t0 + hold_t, t0 + hold_t, s, 2);
+    TPP_CHECK(!tpp_model_scroll_active(&m));
+    s[0].y_mm += 0.02;
+    s[1].y_mm += 0.02;
+    feed(&m, t0 + hold_t + 8000000ULL, t0 + hold_t + 8000000ULL, s, 2);
     TPP_CHECK(tpp_model_scroll_active(&m));
+
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_firmware_deadband_mm(&m, 0.40);
+    tpp_model_set_deadbands(&m, 0.0, 0.0, 0.0);
+    tpp_model_set_pinch_enabled(&m, false);
+    s[0] = tpp_make_contact(26, TPP_CONTACT_MAKE_TOUCH, 45.0, 30.0, 0.0);
+    s[1] = tpp_make_contact(27, TPP_CONTACT_MAKE_TOUCH, 63.0, 30.0, 0.0);
+    feed(&m, t0, t0, s, 2);
+    s[0].state = TPP_CONTACT_TOUCHING;
+    s[1].state = TPP_CONTACT_TOUCHING;
+    feed(&m, t0 + hold_t, t0 + hold_t, s, 2);
+    TPP_CHECK(tpp_model_scroll_active(&m));
+}
+
+static void test_pinch_classification_rotation_and_stability(void) {
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t0 = 1000000000ULL;
+    tpp_model_t m;
+    tpp_model_output_t out;
+
+    /* 1. Symmetric pinch-out unlocks cleanly at scale = 1.0, then zooms, rotates clockwise,
+     *    pans (+x right, +y down), survives slot-order swap, survives > 100 ms pause,
+     *    and holds rotation at 0.0 when fingers close below 0.5 * min_span_mm.
+     */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_contact_t cs[2] = {
+        tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 45.0, 36.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 65.0, 36.0, 0.6),
+    };
+    out = feed(&m, t0, t0, cs, 2);
+    TPP_CHECK_EQ_I64(out.pinch_fingers, 0);
+
+    /* Expand from 20 mm to 22.4 mm after holdoff -> unlocks pinch at scale = 1.0, zero scroll. */
+    cs[0].state = TPP_CONTACT_TOUCHING;
+    cs[1].state = TPP_CONTACT_TOUCHING;
+    cs[0].x_mm = 43.8;
+    cs[1].x_mm = 66.2;
+    out = feed(&m, t0 + 3ULL * dt, t0 + 3ULL * dt, cs, 2);
+    TPP_CHECK_EQ_I64(out.pinch_fingers, 2);
+    TPP_CHECK_NEAR(out.pinch_scale, 1.0, 1e-9);
+    TPP_CHECK_NEAR(out.pinch_dx_mm, 0.0, 1e-9);
+    TPP_CHECK_NEAR(out.pinch_dy_mm, 0.0, 1e-9);
+    TPP_CHECK_NEAR(out.pinch_rotation_deg, 0.0, 1e-9);
+    TPP_CHECK(!tpp_model_scroll_active(&m));
+    TPP_CHECK(tpp_model_pinch_active(&m));
+
+    /* Expand further to 44.8 mm (2x begin distance) while translating (+2 mm right, +3 mm up -> dy = -3). */
+    cs[0].x_mm = 34.6;
+    cs[0].y_mm = 39.0;
+    cs[1].x_mm = 79.4;
+    cs[1].y_mm = 39.0;
+    out = feed(&m, t0 + 4ULL * dt, t0 + 4ULL * dt, cs, 2);
+    TPP_CHECK_EQ_I64(out.pinch_fingers, 2);
+    TPP_CHECK_NEAR(out.pinch_scale, 2.0, 1e-6);
+    TPP_CHECK_NEAR(out.pinch_dx_mm, 2.0, 1e-6);
+    TPP_CHECK_NEAR(out.pinch_dy_mm, -3.0, 1e-6);
+    TPP_CHECK_NEAR(out.pinch_rotation_deg, 0.0, 1e-6);
+
+    /* Transition into 90-degree clockwise rotation (right finger moves down, left moves up)
+     * with reversed contact array order to verify slot-swap invariance.
+     */
+    tpp_contact_t swapped[2] = {
+        tpp_make_contact(2, TPP_CONTACT_TOUCHING, 57.0, 39.0 - 22.4, 0.6),
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 57.0, 39.0 + 22.4, 0.6),
+    };
+    out = feed(&m, t0 + 5ULL * dt, t0 + 5ULL * dt, swapped, 2);
+    TPP_CHECK_EQ_I64(out.pinch_fingers, 2);
+    TPP_CHECK_NEAR(out.pinch_scale, 2.0, 1e-6);
+    TPP_CHECK_NEAR(out.pinch_rotation_deg, 90.0, 1e-5);
+
+    /* Pause > 100 ms mid-pinch: scale must stay intact rather than resetting. */
+    out = feed(&m, t0 + 5ULL * dt + 200000000ULL, t0 + 5ULL * dt + 200000000ULL, swapped, 2);
+    TPP_CHECK_EQ_I64(out.pinch_fingers, 2);
+    TPP_CHECK_NEAR(out.pinch_scale, 2.0, 1e-6);
+    TPP_CHECK_NEAR(out.pinch_rotation_deg, 0.0, 1e-9);
+
+    /* Pinch fingers nearly coincident (< 2.5 mm): scale stays positive and rotation holds 0.0. */
+    swapped[0].x_mm = 57.0 + 0.5;
+    swapped[0].y_mm = 39.0;
+    swapped[1].x_mm = 57.0 - 0.5;
+    swapped[1].y_mm = 39.0;
+    out = feed(&m, t0 + 5ULL * dt + 208000000ULL, t0 + 5ULL * dt + 208000000ULL, swapped, 2);
+    TPP_CHECK_EQ_I64(out.pinch_fingers, 2);
+    TPP_CHECK(out.pinch_scale > 0.0 && out.pinch_scale < 0.1);
+    TPP_CHECK_NEAR(out.pinch_rotation_deg, 0.0, 1e-9);
+
+    /* 2. Thumb-anchored radial pinch with PixArt 0.40 mm deadband (effective scroll threshold 1.22 mm):
+     *    centroid moves 1.25 mm when index moves 2.5 mm radially, yet pinch must win over scroll.
+     */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_firmware_deadband_mm(&m, 0.40);
+    tpp_contact_t ta[2] = {
+        tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 45.0, 30.0, 0.6),
+        tpp_make_contact(11, TPP_CONTACT_MAKE_TOUCH, 65.0, 30.0, 0.6),
+    };
+    feed(&m, t0, t0, ta, 2);
+    ta[0].state = TPP_CONTACT_TOUCHING;
+    ta[1].state = TPP_CONTACT_TOUCHING;
+    for (int k = 1; k <= 6; k++) {
+        ta[1].x_mm = 65.0 + 0.45 * (double)k; /* reaches +2.70 mm radially while thumb stays at 45.0 */
+        out = feed(&m, t0 + (uint64_t)(k + 2) * dt, t0 + (uint64_t)(k + 2) * dt, ta, 2);
+        TPP_CHECK(!tpp_model_scroll_active(&m));
+    }
+    TPP_CHECK(tpp_model_pinch_active(&m));
+    TPP_CHECK_EQ_I64(out.pinch_fingers, 2);
+
+    /* 3. Pure rotation unlocks once both rotate_deg (>= 8 deg) and rotate_arc_mm (>= 2.2 mm) pass,
+     *    while close-finger jitter (10 mm span, 1 mm tangent = 5.7 deg and 1.0 mm arc) stays held.
+     */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_contact_t close_rot[2] = {
+        tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 50.0, 36.0, 0.6),
+        tpp_make_contact(21, TPP_CONTACT_MAKE_TOUCH, 60.0, 36.0, 0.6),
+    };
+    feed(&m, t0, t0, close_rot, 2);
+    close_rot[0].state = TPP_CONTACT_TOUCHING;
+    close_rot[1].state = TPP_CONTACT_TOUCHING;
+    close_rot[1].y_mm = 35.0; /* 1 mm tangent -> 5.7 deg, 1.0 mm arc -> must not unlock */
+    out = feed(&m, t0 + 3ULL * dt, t0 + 3ULL * dt, close_rot, 2);
+    TPP_CHECK(!tpp_model_pinch_active(&m));
+    TPP_CHECK(!tpp_model_scroll_active(&m));
+
+    /* Constant-distance 15-degree clockwise twist on a 25 mm span (arc ~6.5 mm) unlocks pinch. */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    const double r = 12.5;
+    tpp_contact_t rot[2] = {
+        tpp_make_contact(22, TPP_CONTACT_MAKE_TOUCH, 55.0 - r, 36.0, 0.6),
+        tpp_make_contact(23, TPP_CONTACT_MAKE_TOUCH, 55.0 + r, 36.0, 0.6),
+    };
+    feed(&m, t0, t0, rot, 2);
+    rot[0].state = TPP_CONTACT_TOUCHING;
+    rot[1].state = TPP_CONTACT_TOUCHING;
+    double a1 = -15.0 * (3.14159265358979323846 / 180.0); /* clockwise in +y-up */
+    rot[0].x_mm = 55.0 - r * cos(a1);
+    rot[0].y_mm = 36.0 - r * sin(a1);
+    rot[1].x_mm = 55.0 + r * cos(a1);
+    rot[1].y_mm = 36.0 + r * sin(a1);
+    out = feed(&m, t0 + 3ULL * dt, t0 + 3ULL * dt, rot, 2);
+    TPP_CHECK(tpp_model_pinch_active(&m));
+    TPP_CHECK_NEAR(out.pinch_scale, 1.0, 1e-6);
+
+    double a2 = -25.0 * (3.14159265358979323846 / 180.0);
+    rot[0].x_mm = 55.0 - r * cos(a2);
+    rot[0].y_mm = 36.0 - r * sin(a2);
+    rot[1].x_mm = 55.0 + r * cos(a2);
+    rot[1].y_mm = 36.0 + r * sin(a2);
+    out = feed(&m, t0 + 4ULL * dt, t0 + 4ULL * dt, rot, 2);
+    TPP_CHECK_NEAR(out.pinch_rotation_deg, 10.0, 1e-4);
+
+    /* 4. Parallel / fast-flick / lagging-finger scrolls unlock scroll with zero false pinch,
+     *    even when splay reaches >= 2.0 mm during a fast flick or one finger lags vertically.
+     */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_firmware_deadband_mm(&m, 0.40);
+    tpp_contact_t sc[2] = {
+        tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 45.0, 30.0, 0.6),
+        tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 65.0, 30.0, 0.6),
+    };
+    feed(&m, t0, t0, sc, 2);
+    sc[0].state = TPP_CONTACT_TOUCHING;
+    sc[1].state = TPP_CONTACT_TOUCHING;
+    sc[0].y_mm = 31.10; /* +1.10 mm */
+    sc[1].y_mm = 31.50; /* +1.50 mm -> trans=1.30 >= 1.22, rel=0.40 <= 1.5 * 1.30 */
+    out = feed(&m, t0 + 3ULL * dt, t0 + 3ULL * dt, sc, 2);
+    TPP_CHECK(tpp_model_scroll_active(&m));
+    TPP_CHECK(!tpp_model_pinch_active(&m));
+
+    /* Fast parallel flick with 2.4 mm finger splay (trans=10.5 mm >> rel=2.4 mm): scroll wins. */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_contact_t flick[2] = {
+        tpp_make_contact(32, TPP_CONTACT_MAKE_TOUCH, 45.0, 20.0, 0.6),
+        tpp_make_contact(33, TPP_CONTACT_MAKE_TOUCH, 65.0, 20.0, 0.6),
+    };
+    feed(&m, t0, t0, flick, 2);
+    flick[0].state = TPP_CONTACT_TOUCHING;
+    flick[1].state = TPP_CONTACT_TOUCHING;
+    flick[0].x_mm = 43.8;
+    flick[0].y_mm = 30.5;
+    flick[1].x_mm = 66.2;
+    flick[1].y_mm = 30.5;
+    out = feed(&m, t0 + 3ULL * dt, t0 + 3ULL * dt, flick, 2);
+    TPP_CHECK(tpp_model_scroll_active(&m));
+    TPP_CHECK(!tpp_model_pinch_active(&m));
+
+    /* Same-direction lagging vertical slide (dp0=(0,+0.5), dp1=(0,+4.8), dot > 0): no false rotate. */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_contact_t lag[2] = {
+        tpp_make_contact(34, TPP_CONTACT_MAKE_TOUCH, 45.0, 20.0, 0.6),
+        tpp_make_contact(35, TPP_CONTACT_MAKE_TOUCH, 63.0, 20.0, 0.6),
+    };
+    feed(&m, t0, t0, lag, 2);
+    lag[0].state = TPP_CONTACT_TOUCHING;
+    lag[1].state = TPP_CONTACT_TOUCHING;
+    lag[0].y_mm = 20.5;
+    lag[1].y_mm = 24.8;
+    out = feed(&m, t0 + 3ULL * dt, t0 + 3ULL * dt, lag, 2);
+    TPP_CHECK(!tpp_model_pinch_active(&m));
+}
+
+static void test_pinch_span_guard_scroll_methods_and_lockout(void) {
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t0 = 2000000000ULL;
+    tpp_model_t m;
+    tpp_model_output_t out;
+
+    /* 1. Active pinch spreading past scroll_max_span_mm (65 mm -> 86 mm) stays active,
+     *    and 2-to-1 lift locks out the remaining finger with zero pointer jump or momentum.
+     */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_contact_t cs[2] = {
+        tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 40.0, 36.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 60.0, 36.0, 0.6),
+    };
+    feed(&m, t0, t0, cs, 2);
+    cs[0].state = TPP_CONTACT_TOUCHING;
+    cs[1].state = TPP_CONTACT_TOUCHING;
+    cs[0].x_mm = 38.5;
+    cs[1].x_mm = 61.5; /* span 23 mm -> unlocks pinch */
+    feed(&m, t0 + 3ULL * dt, t0 + 3ULL * dt, cs, 2);
+    TPP_CHECK(tpp_model_pinch_active(&m));
+
+    cs[0].x_mm = 13.0;
+    cs[1].x_mm = 99.0; /* span 86 mm > 65 mm */
+    out = feed(&m, t0 + 4ULL * dt, t0 + 4ULL * dt, cs, 2);
+    TPP_CHECK_EQ_I64(out.pinch_fingers, 2);
+    TPP_CHECK(out.pinch_scale > 3.5);
+
+    /* Lift one finger, move the other rapidly -> locked out (zero pointer motion, zero momentum). */
+    for (int k = 1; k <= 4; k++) {
+        tpp_contact_t one = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 13.0 + 3.0 * k, 36.0, 0.6);
+        out = feed(&m, t0 + (uint64_t)(4 + k) * dt, t0 + (uint64_t)(4 + k) * dt, &one, 1);
+        TPP_CHECK_EQ_I64(out.pinch_fingers, 0);
+        TPP_CHECK_NEAR(out.ptr_dx_pt, 0.0, 1e-9);
+        TPP_CHECK(!out.in_momentum);
+    }
+
+    /* 2. Interior wide touchdown (75 mm, between 65 mm and 80 mm): pinch-in works,
+     *    but parallel scroll is refused so scroll_max_span_mm = 65 mm stays strict.
+     */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_contact_t wide_scroll[2] = {
+        tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 18.0, 36.0, 0.6),
+        tpp_make_contact(11, TPP_CONTACT_MAKE_TOUCH, 93.0, 36.0, 0.6), /* 75 mm, both interior */
+    };
+    feed(&m, t0, t0, wide_scroll, 2);
+    wide_scroll[0].state = TPP_CONTACT_TOUCHING;
+    wide_scroll[1].state = TPP_CONTACT_TOUCHING;
+    for (int k = 1; k <= 6; k++) {
+        wide_scroll[0].y_mm = 36.0 + 1.5 * k;
+        wide_scroll[1].y_mm = 36.0 + 1.5 * k;
+        out = feed(&m, t0 + (uint64_t)(k + 2) * dt, t0 + (uint64_t)(k + 2) * dt, wide_scroll, 2);
+        TPP_CHECK(!tpp_model_scroll_active(&m));
+        TPP_CHECK(!tpp_model_pinch_active(&m));
+    }
+
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_contact_t wide_pinch[2] = {
+        tpp_make_contact(12, TPP_CONTACT_MAKE_TOUCH, 18.0, 36.0, 0.6),
+        tpp_make_contact(13, TPP_CONTACT_MAKE_TOUCH, 93.0, 36.0, 0.6), /* 75 mm */
+    };
+    feed(&m, t0, t0, wide_pinch, 2);
+    wide_pinch[0].state = TPP_CONTACT_TOUCHING;
+    wide_pinch[1].state = TPP_CONTACT_TOUCHING;
+    wide_pinch[0].x_mm = 20.0;
+    wide_pinch[1].x_mm = 91.0; /* delta_d = 4 mm */
+    out = feed(&m, t0 + 3ULL * dt, t0 + 3ULL * dt, wide_pinch, 2);
+    TPP_CHECK(tpp_model_pinch_active(&m));
+    TPP_CHECK_EQ_I64(out.pinch_fingers, 2);
+
+    /* 3. Side-margin palm + finger at 75 mm still rejects the edge contact and tracks pointer. */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    double palm_ptr_dx = 0.0;
+    for (int k = 0; k < 10; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t palm_pair[2] = {
+            tpp_make_contact(20, st, 6.0, 36.0, 0.7), /* inside 12 mm side palm margin */
+            tpp_make_contact(21, st, 81.0 + 1.2 * k, 36.0, 0.6),
+        };
+        out = feed(&m, t0 + (uint64_t)k * dt, t0 + (uint64_t)k * dt, palm_pair, 2);
+        TPP_CHECK(!tpp_model_pinch_active(&m));
+        palm_ptr_dx += fabs(out.ptr_dx_pt);
+    }
+    TPP_CHECK(palm_ptr_dx > 10.0);
+
+    /* 4. Pinch still works when scroll_method == TPP_SCROLL_NONE. */
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_scroll_method(&m, TPP_SCROLL_NONE);
+    tpp_contact_t ns[2] = {
+        tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 45.0, 36.0, 0.6),
+        tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 65.0, 36.0, 0.6),
+    };
+    feed(&m, t0, t0, ns, 2);
+    ns[0].state = TPP_CONTACT_TOUCHING;
+    ns[1].state = TPP_CONTACT_TOUCHING;
+    ns[0].x_mm = 43.0;
+    ns[1].x_mm = 67.0;
+    out = feed(&m, t0 + 3ULL * dt, t0 + 3ULL * dt, ns, 2);
+    TPP_CHECK(tpp_model_pinch_active(&m));
+    TPP_CHECK(!tpp_model_scroll_active(&m));
 }
 
 int main(void) {
     TPP_RUN_TEST(test_params_validate);
     TPP_RUN_TEST(test_deadband_config_and_firmware_compensation);
+    TPP_RUN_TEST(test_pinch_classification_rotation_and_stability);
+    TPP_RUN_TEST(test_pinch_span_guard_scroll_methods_and_lockout);
     TPP_RUN_TEST(test_contact_palm_and_inward_escape);
     TPP_RUN_TEST(test_physical_ellipse_pressure_and_fw_palm_rejection);
     TPP_RUN_TEST(test_scroll_lockout_and_reentry);

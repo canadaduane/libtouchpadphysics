@@ -31,6 +31,12 @@ typedef struct {
     double pressure;
 } tpp_telemetry_cache_entry_t;
 
+typedef enum {
+    TPP_ACTIVE_GESTURE_NONE = 0,
+    TPP_ACTIVE_GESTURE_SWIPE,
+    TPP_ACTIVE_GESTURE_PINCH
+} tpp_active_gesture_kind_t;
+
 struct tpp_engine {
     tpp_device_info_t dev;
     tpp_config_t cfg;
@@ -40,7 +46,9 @@ struct tpp_engine {
 
     int32_t last_n_contacts;
     int32_t prev_fed_n_contacts;
+    tpp_active_gesture_kind_t active_gesture_kind;
     int32_t active_gesture_fingers;
+    double last_pinch_scale;
 
     uint32_t modifiers;
     bool has_last_key;
@@ -188,7 +196,7 @@ static bool has_active_interaction(const tpp_engine_t *engine) {
     return tpp_tap_click_is_dragging(&engine->tap_click) ||
            tpp_model_scroll_active(&engine->model) ||
            tpp_model_pointer_tracking(&engine->model) ||
-           (engine->active_gesture_fingers >= 3);
+           (engine->active_gesture_kind != TPP_ACTIVE_GESTURE_NONE);
 }
 
 static void batch_init(tpp_event_batch_t *out) {
@@ -369,6 +377,72 @@ static void batch_emit_gesture_swipe_end(tpp_event_batch_t *out,
     batch_push(out, &event);
 }
 
+static void batch_emit_gesture_pinch_begin(tpp_event_batch_t *out, int32_t fingers) {
+    if (!out || fingers < 2) return;
+    tpp_event_t event;
+    memset(&event, 0, sizeof(event));
+    event.type = TPP_EVENT_GESTURE_PINCH_BEGIN;
+    event.data.gesture_pinch_begin.fingers = fingers;
+    batch_push(out, &event);
+}
+
+static void batch_emit_gesture_pinch_update(tpp_event_batch_t *out,
+                                            int32_t fingers,
+                                            double dx_mm,
+                                            double dy_mm,
+                                            double scale,
+                                            double rotation_deg) {
+    if (!out || fingers < 2) return;
+    if (out->count > 0) {
+        tpp_event_t *tail = &out->events[out->count - 1];
+        if (tail->type == TPP_EVENT_GESTURE_PINCH_UPDATE &&
+            tail->data.gesture_pinch_update.fingers == fingers) {
+            tail->data.gesture_pinch_update.dx_mm += dx_mm;
+            tail->data.gesture_pinch_update.dy_mm += dy_mm;
+            tail->data.gesture_pinch_update.scale = scale;
+            tail->data.gesture_pinch_update.rotation_deg += rotation_deg;
+            return;
+        }
+    }
+    tpp_event_t event;
+    memset(&event, 0, sizeof(event));
+    event.type = TPP_EVENT_GESTURE_PINCH_UPDATE;
+    event.data.gesture_pinch_update.dx_mm = dx_mm;
+    event.data.gesture_pinch_update.dy_mm = dy_mm;
+    event.data.gesture_pinch_update.scale = scale;
+    event.data.gesture_pinch_update.rotation_deg = rotation_deg;
+    event.data.gesture_pinch_update.fingers = fingers;
+    batch_push(out, &event);
+}
+
+static void batch_emit_gesture_pinch_end(tpp_event_batch_t *out,
+                                         int32_t fingers,
+                                         bool cancelled) {
+    if (!out || fingers < 2) return;
+    tpp_event_t event;
+    memset(&event, 0, sizeof(event));
+    event.type = TPP_EVENT_GESTURE_PINCH_END;
+    event.data.gesture_pinch_end.fingers = fingers;
+    event.data.gesture_pinch_end.cancelled = cancelled;
+    batch_push(out, &event);
+}
+
+static void end_active_gesture(tpp_engine_t *engine, bool cancelled, tpp_event_batch_t *out) {
+    switch (engine->active_gesture_kind) {
+    case TPP_ACTIVE_GESTURE_NONE:
+        return;
+    case TPP_ACTIVE_GESTURE_SWIPE:
+        batch_emit_gesture_swipe_end(out, engine->active_gesture_fingers, cancelled);
+        break;
+    case TPP_ACTIVE_GESTURE_PINCH:
+        batch_emit_gesture_pinch_end(out, engine->active_gesture_fingers, cancelled);
+        break;
+    }
+    engine->active_gesture_kind = TPP_ACTIVE_GESTURE_NONE;
+    engine->active_gesture_fingers = 0;
+    engine->last_pinch_scale = 0.0;
+}
+
 static void record_and_emit_scroll(tpp_engine_t *engine,
                                    double model_dx_pt,
                                    double model_dy_pt,
@@ -417,15 +491,21 @@ static void cancel_momentum_external(tpp_engine_t *engine, tpp_event_batch_t *ou
     }
 }
 
+static void cancel_pinch_external(tpp_engine_t *engine, tpp_event_batch_t *out) {
+    tpp_model_cancel_pinch(&engine->model);
+    if (engine->active_gesture_kind == TPP_ACTIVE_GESTURE_PINCH) {
+        end_active_gesture(engine, true, out);
+    }
+}
+
 static void update_gesture_actions(tpp_engine_t *engine,
                                    const tpp_model_output_t *model_out,
                                    tpp_event_batch_t *out) {
     if (model_out->gesture_fingers >= 3) {
-        if (engine->active_gesture_fingers == 0) {
-            engine->active_gesture_fingers = model_out->gesture_fingers;
-            batch_emit_gesture_swipe_begin(out, model_out->gesture_fingers);
-        } else if (engine->active_gesture_fingers != model_out->gesture_fingers) {
-            batch_emit_gesture_swipe_end(out, engine->active_gesture_fingers, false);
+        if (engine->active_gesture_kind != TPP_ACTIVE_GESTURE_SWIPE ||
+            engine->active_gesture_fingers != model_out->gesture_fingers) {
+            end_active_gesture(engine, false, out);
+            engine->active_gesture_kind = TPP_ACTIVE_GESTURE_SWIPE;
             engine->active_gesture_fingers = model_out->gesture_fingers;
             batch_emit_gesture_swipe_begin(out, model_out->gesture_fingers);
         }
@@ -433,9 +513,28 @@ static void update_gesture_actions(tpp_engine_t *engine,
                                         model_out->gesture_fingers,
                                         model_out->gesture_dx_mm,
                                         model_out->gesture_dy_mm);
-    } else if (engine->active_gesture_fingers >= 3) {
-        batch_emit_gesture_swipe_end(out, engine->active_gesture_fingers, false);
-        engine->active_gesture_fingers = 0;
+    } else if (model_out->pinch_fingers >= 2) {
+        if (engine->active_gesture_kind != TPP_ACTIVE_GESTURE_PINCH ||
+            engine->active_gesture_fingers != model_out->pinch_fingers) {
+            end_active_gesture(engine, false, out);
+            engine->active_gesture_kind = TPP_ACTIVE_GESTURE_PINCH;
+            engine->active_gesture_fingers = model_out->pinch_fingers;
+            engine->last_pinch_scale = 1.0;
+            batch_emit_gesture_pinch_begin(out, model_out->pinch_fingers);
+        } else if (model_out->pinch_dx_mm != 0.0 ||
+                   model_out->pinch_dy_mm != 0.0 ||
+                   model_out->pinch_rotation_deg != 0.0 ||
+                   model_out->pinch_scale != engine->last_pinch_scale) {
+            engine->last_pinch_scale = model_out->pinch_scale;
+            batch_emit_gesture_pinch_update(out,
+                                            model_out->pinch_fingers,
+                                            model_out->pinch_dx_mm,
+                                            model_out->pinch_dy_mm,
+                                            model_out->pinch_scale,
+                                            model_out->pinch_rotation_deg);
+        }
+    } else if (engine->active_gesture_kind != TPP_ACTIVE_GESTURE_NONE) {
+        end_active_gesture(engine, false, out);
     }
 }
 
@@ -516,6 +615,7 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
     tpp_tap_frame_ctx_t tap_ctx = {
         .eligible_fingers = engine->model.eligible_fingers,
         .scroll_active = tpp_model_scroll_active(&engine->model),
+        .pinch_active = tpp_model_pinch_active(&engine->model),
         .had_momentum_before = had_momentum_before,
         .momentum_cancelled = momentum_caught,
         .palm_locked_ids = palm_locked_ids,
@@ -653,6 +753,7 @@ static tpp_multifinger_drag_event_t sync_model_config(tpp_engine_t *engine) {
     tpp_model_set_natural_scroll(&engine->model, engine->cfg.natural_scroll);
     tpp_model_set_accel_profile(&engine->model, (tpp_accel_profile_t)engine->cfg.accel_profile);
     tpp_model_set_scroll_method(&engine->model, (tpp_scroll_method_t)engine->cfg.scroll_method);
+    tpp_model_set_pinch_enabled(&engine->model, engine->cfg.pinch_enabled);
     tpp_model_set_bottom_button_areas(&engine->model,
         engine->dev.is_clickpad && engine->cfg.click_method == TPP_CLICK_METHOD_BUTTON_AREAS);
     return tpp_model_set_multifinger_drag(&engine->model,
@@ -686,6 +787,7 @@ void tpp_config_default(tpp_config_t *cfg) {
     cfg->disable_while_typing = true;
     cfg->left_handed = false;
     cfg->middle_button_emulation = false;
+    cfg->pinch_enabled = true;
 }
 
 bool tpp_config_validate(const tpp_config_t *cfg) {
@@ -773,6 +875,9 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
     if (!engine->cfg.momentum_enabled) {
         cancel_momentum_external(engine, out);
     }
+    if (!engine->cfg.pinch_enabled) {
+        cancel_pinch_external(engine, out);
+    }
 
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
     int n_btns = tpp_tap_click_on_config_change(&engine->tap_click,
@@ -815,9 +920,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
 
     emit_and_clear_scroll_stop(engine, out, TPP_SCROLL_STOP_CANCELLED);
 
-    if (engine->active_gesture_fingers >= 3) {
-        batch_emit_gesture_swipe_end(out, engine->active_gesture_fingers, true);
-    }
+    end_active_gesture(engine, true, out);
 
     tpp_params_t saved_params = engine->model.params;
     tpp_model_init(&engine->model,
@@ -832,7 +935,6 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
 
     engine->last_n_contacts = 0;
     engine->prev_fed_n_contacts = 0;
-    engine->active_gesture_fingers = 0;
     engine->modifiers = TPP_MOD_NONE;
     engine->has_last_key = false;
     engine->last_key_ns = 0;
@@ -890,10 +992,12 @@ bool tpp_push_button(tpp_engine_t *engine,
 
     bool known_phys_press = pressed && is_known_phys_btn(phys_btn_code);
     if (known_phys_press) {
-        /* Lock out an ARMED multifinger drag before flushing contacts so a clickfinger press
-         * with same-frame movement cannot emit a stray BTN_LEFT ahead of BTN_MIDDLE.
+        /* Lock out an ARMED multifinger drag and cancel any active/held pinch before flushing
+         * contacts so a clickfinger press with same-frame movement cannot emit a stray BTN_LEFT
+         * or a spurious PINCH_BEGIN+PINCH_END flicker ahead of the physical button press.
          */
         tpp_model_cancel_multifinger_drag_if_armed(&engine->model);
+        cancel_pinch_external(engine, out);
     }
 
     /* Flush the latest pushed contact frame so clickfinger and button-area routing see live fingers. */
@@ -911,6 +1015,7 @@ bool tpp_push_button(tpp_engine_t *engine,
          * hand off BTN_LEFT with zero duplicate press or release it ahead of RIGHT/MIDDLE.
          */
         tpp_model_cancel_multifinger_drag(&engine->model, engine_has_contacts(engine));
+        cancel_pinch_external(engine, out);
     }
 
     tpp_contact_t button_contacts[TPP_MAX_CONTACTS];

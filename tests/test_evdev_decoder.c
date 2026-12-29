@@ -40,7 +40,7 @@ _Static_assert(offsetof(tpp_config_t, momentum_enabled) == 99, "tpp_config_t.mom
 _Static_assert(offsetof(tpp_config_t, disable_while_typing) == 100, "tpp_config_t.disable_while_typing");
 _Static_assert(offsetof(tpp_config_t, left_handed) == 101, "tpp_config_t.left_handed");
 _Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 102, "tpp_config_t.middle_button_emulation");
-_Static_assert(offsetof(tpp_config_t, reserved) == 103, "tpp_config_t.reserved");
+_Static_assert(offsetof(tpp_config_t, pinch_enabled) == 103, "tpp_config_t.pinch_enabled");
 
 _Static_assert(sizeof(tpp_contact_t) == 72, "tpp_contact_t size");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id");
@@ -106,13 +106,25 @@ _Static_assert(offsetof(tpp_event_gesture_swipe_update_t, fingers) == 16, "tpp_e
 _Static_assert(offsetof(tpp_event_gesture_swipe_end_t, fingers) == 0, "tpp_event_gesture_swipe_end_t.fingers");
 _Static_assert(offsetof(tpp_event_gesture_swipe_end_t, cancelled) == 4, "tpp_event_gesture_swipe_end_t.cancelled");
 
-_Static_assert(sizeof(tpp_event_data_t) == 24, "tpp_event_data_t size");
-_Static_assert(sizeof(tpp_event_t) == 32, "tpp_event_t size");
+_Static_assert(offsetof(tpp_event_gesture_pinch_begin_t, fingers) == 0, "tpp_event_gesture_pinch_begin_t.fingers");
+
+_Static_assert(sizeof(tpp_event_gesture_pinch_update_t) == 40, "tpp_event_gesture_pinch_update_t size");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, dx_mm) == 0, "tpp_event_gesture_pinch_update_t.dx_mm");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, dy_mm) == 8, "tpp_event_gesture_pinch_update_t.dy_mm");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, scale) == 16, "tpp_event_gesture_pinch_update_t.scale");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, rotation_deg) == 24, "tpp_event_gesture_pinch_update_t.rotation_deg");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, fingers) == 32, "tpp_event_gesture_pinch_update_t.fingers");
+
+_Static_assert(offsetof(tpp_event_gesture_pinch_end_t, fingers) == 0, "tpp_event_gesture_pinch_end_t.fingers");
+_Static_assert(offsetof(tpp_event_gesture_pinch_end_t, cancelled) == 4, "tpp_event_gesture_pinch_end_t.cancelled");
+
+_Static_assert(sizeof(tpp_event_data_t) == 40, "tpp_event_data_t size");
+_Static_assert(sizeof(tpp_event_t) == 48, "tpp_event_t size");
 _Static_assert(offsetof(tpp_event_t, type) == 0, "tpp_event_t.type");
 _Static_assert(offsetof(tpp_event_t, reserved) == 4, "tpp_event_t.reserved");
 _Static_assert(offsetof(tpp_event_t, data) == 8, "tpp_event_t.data");
 
-_Static_assert(sizeof(tpp_event_batch_t) == 520, "tpp_event_batch_t size");
+_Static_assert(sizeof(tpp_event_batch_t) == 776, "tpp_event_batch_t size");
 _Static_assert(offsetof(tpp_event_batch_t, count) == 0, "tpp_event_batch_t.count");
 _Static_assert(offsetof(tpp_event_batch_t, overflow) == 4, "tpp_event_batch_t.overflow");
 _Static_assert(offsetof(tpp_event_batch_t, need_vsync_tick) == 5, "tpp_event_batch_t.need_vsync_tick");

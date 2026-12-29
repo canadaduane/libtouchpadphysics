@@ -209,6 +209,7 @@ pub struct Config {
     pub disable_while_typing: bool,
     pub left_handed: bool,
     pub middle_button_emulation: bool,
+    pub pinch_enabled: bool,
 }
 
 impl Config {
@@ -257,7 +258,7 @@ impl From<Config> for sys::tpp_config_t {
             disable_while_typing: c.disable_while_typing,
             left_handed: c.left_handed,
             middle_button_emulation: c.middle_button_emulation,
-            reserved: [0; 1],
+            pinch_enabled: c.pinch_enabled,
         }
     }
 }
@@ -287,6 +288,7 @@ impl From<sys::tpp_config_t> for Config {
             disable_while_typing: c.disable_while_typing,
             left_handed: c.left_handed,
             middle_button_emulation: c.middle_button_emulation,
+            pinch_enabled: c.pinch_enabled,
         }
     }
 }
@@ -721,7 +723,8 @@ impl BitAnd for Modifiers {
 }
 
 /// Output event emitted by [`Engine`] in Wayland logical pixels (`+x` right, `+y` down), except
-/// [`Event::GestureSwipeUpdate`], which reports physical centroid deltas in millimeters.
+/// [`Event::GestureSwipeUpdate`] and [`Event::GesturePinchUpdate`], which report physical
+/// centroid deltas in millimeters.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum Event {
     PointerMotion {
@@ -752,6 +755,20 @@ pub enum Event {
         fingers: i32,
     },
     GestureSwipeEnd {
+        fingers: i32,
+        cancelled: bool,
+    },
+    GesturePinchBegin {
+        fingers: i32,
+    },
+    GesturePinchUpdate {
+        dx_mm: f64,
+        dy_mm: f64,
+        scale: f64,
+        rotation_deg: f64,
+        fingers: i32,
+    },
+    GesturePinchEnd {
         fingers: i32,
         cancelled: bool,
     },
@@ -805,6 +822,27 @@ impl Event {
                 sys::TPP_EVENT_GESTURE_SWIPE_END => {
                     let g = ev.data.gesture_swipe_end;
                     Some(Self::GestureSwipeEnd {
+                        fingers: g.fingers,
+                        cancelled: g.cancelled,
+                    })
+                }
+                sys::TPP_EVENT_GESTURE_PINCH_BEGIN => {
+                    let g = ev.data.gesture_pinch_begin;
+                    Some(Self::GesturePinchBegin { fingers: g.fingers })
+                }
+                sys::TPP_EVENT_GESTURE_PINCH_UPDATE => {
+                    let g = ev.data.gesture_pinch_update;
+                    Some(Self::GesturePinchUpdate {
+                        dx_mm: g.dx_mm,
+                        dy_mm: g.dy_mm,
+                        scale: g.scale,
+                        rotation_deg: g.rotation_deg,
+                        fingers: g.fingers,
+                    })
+                }
+                sys::TPP_EVENT_GESTURE_PINCH_END => {
+                    let g = ev.data.gesture_pinch_end;
+                    Some(Self::GesturePinchEnd {
                         fingers: g.fingers,
                         cancelled: g.cancelled,
                     })
@@ -1211,8 +1249,10 @@ mod tests {
             multifinger_drag: MultifingerDrag::ThreeFingers,
             left_handed: true,
             middle_button_emulation: true,
+            pinch_enabled: false,
             ..default_cfg
         };
+        assert!(default_cfg.pinch_enabled);
         assert!(valid_cfg.is_valid());
         let roundtrip_cfg: Config = sys::tpp_config_t::from(valid_cfg).into();
         assert_eq!(roundtrip_cfg, valid_cfg);
@@ -1356,7 +1396,7 @@ mod tests {
         assert_eq!(mods.bits(), sys::TPP_MOD_SHIFT | sys::TPP_MOD_CTRL);
 
         let mut raw = sys::tpp_event_batch_t {
-            count: 2,
+            count: 5,
             overflow: true,
             need_vsync_tick: true,
             reserved: 0,
@@ -1385,13 +1425,43 @@ mod tests {
                 },
             },
         };
+        raw.events[2] = sys::tpp_event_t {
+            type_: sys::TPP_EVENT_GESTURE_PINCH_BEGIN,
+            reserved: 0,
+            data: sys::tpp_event_data_t {
+                gesture_pinch_begin: sys::tpp_event_gesture_pinch_begin_t { fingers: 2 },
+            },
+        };
+        raw.events[3] = sys::tpp_event_t {
+            type_: sys::TPP_EVENT_GESTURE_PINCH_UPDATE,
+            reserved: 0,
+            data: sys::tpp_event_data_t {
+                gesture_pinch_update: sys::tpp_event_gesture_pinch_update_t {
+                    dx_mm: 1.5,
+                    dy_mm: -0.5,
+                    scale: 1.25,
+                    rotation_deg: 12.0,
+                    fingers: 2,
+                },
+            },
+        };
+        raw.events[4] = sys::tpp_event_t {
+            type_: sys::TPP_EVENT_GESTURE_PINCH_END,
+            reserved: 0,
+            data: sys::tpp_event_data_t {
+                gesture_pinch_end: sys::tpp_event_gesture_pinch_end_t {
+                    fingers: 2,
+                    cancelled: true,
+                },
+            },
+        };
 
         let batch = EventBatch::from(raw);
         let copied = batch;
         assert_eq!(copied, batch);
         assert!(batch.overflow);
         assert!(batch.need_vsync_tick);
-        assert_eq!(batch.len(), 2);
+        assert_eq!(batch.len(), 5);
         assert!(!batch.is_empty());
         assert_eq!(
             batch.as_ref(),
@@ -1401,20 +1471,50 @@ mod tests {
                     code: BTN_LEFT,
                     pressed: true,
                 },
+                Event::GesturePinchBegin { fingers: 2 },
+                Event::GesturePinchUpdate {
+                    dx_mm: 1.5,
+                    dy_mm: -0.5,
+                    scale: 1.25,
+                    rotation_deg: 12.0,
+                    fingers: 2,
+                },
+                Event::GesturePinchEnd {
+                    fingers: 2,
+                    cancelled: true,
+                },
             ]
         );
-        assert_eq!(batch.iter().count(), 2);
-        assert_eq!((&batch).into_iter().count(), 2);
+        assert_eq!(batch.iter().count(), 5);
+        assert_eq!((&batch).into_iter().count(), 5);
 
         let mut iter = batch.into_iter();
-        assert_eq!(iter.len(), 2);
+        assert_eq!(iter.len(), 5);
         assert_eq!(iter.next(), Some(Event::PointerMotion { dx: 3.0, dy: -2.0 }));
-        assert_eq!(iter.len(), 1);
+        assert_eq!(iter.len(), 4);
         assert_eq!(
             iter.next(),
             Some(Event::Button {
                 code: BTN_LEFT,
                 pressed: true,
+            })
+        );
+        assert_eq!(iter.next(), Some(Event::GesturePinchBegin { fingers: 2 }));
+        assert_eq!(
+            iter.next(),
+            Some(Event::GesturePinchUpdate {
+                dx_mm: 1.5,
+                dy_mm: -0.5,
+                scale: 1.25,
+                rotation_deg: 12.0,
+                fingers: 2,
+            })
+        );
+        assert_eq!(
+            iter.next(),
+            Some(Event::GesturePinchEnd {
+                fingers: 2,
+                cancelled: true,
             })
         );
         assert_eq!(iter.len(), 0);

@@ -35,14 +35,14 @@ typedef enum {
     TPP_ROLE_THUMB,
     TPP_ROLE_EDGE_SCROLL,
     TPP_ROLE_ACTIVE,
-    TPP_ROLE_SCROLL_LOCKED_OUT
+    TPP_ROLE_TWO_FINGER_LOCKED_OUT
 } tpp_contact_role_t;
 
 /* State machine 2: Top-level interaction mode. */
 typedef enum {
     TPP_MODE_IDLE = 0,
     TPP_MODE_POINTER,
-    TPP_MODE_SCROLL,
+    TPP_MODE_TWO_FINGER,
     TPP_MODE_EDGE_SCROLL,
     TPP_MODE_GESTURE,
     TPP_MODE_MULTIFINGER_DRAG
@@ -56,14 +56,16 @@ typedef enum {
     TPP_PTR_TRACKING
 } tpp_ptr_state_t;
 
-/* State machine 4: Scroll and inertial momentum lifecycle. */
+/* State machine 4: Two-finger hold/scroll/pinch, edge scroll, and inertial momentum lifecycle. */
 typedef enum {
     TPP_SCROLL_IDLE = 0,
     TPP_SCROLL_HOLD_TWO_FINGER_NORMAL,
     TPP_SCROLL_HOLD_TWO_FINGER_BEZEL,
+    TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY,
     TPP_SCROLL_HOLD_EDGE,
     TPP_SCROLL_ACTIVE_TWO_FINGER,
     TPP_SCROLL_ACTIVE_EDGE,
+    TPP_SCROLL_ACTIVE_PINCH,
     TPP_SCROLL_MOMENTUM_RAMP,
     TPP_SCROLL_MOMENTUM_COAST
 } tpp_scroll_state_t;
@@ -109,6 +111,11 @@ typedef struct {
     int32_t gesture_fingers;     /* >= 3 when a 3+ finger gesture is active, else 0 */
     double gesture_dx_mm;        /* 1:1 centroid delta in mm for 3+ finger gestures */
     double gesture_dy_mm;
+    int32_t pinch_fingers;       /* >= 2 when a 2-finger pinch gesture is active, else 0 */
+    double pinch_dx_mm;          /* 1:1 centroid delta in mm (+x right) */
+    double pinch_dy_mm;          /* 1:1 centroid delta in mm (+y down) */
+    double pinch_scale;          /* cumulative scale relative to pinch begin (> 0.0) */
+    double pinch_rotation_deg;   /* incremental clockwise angle delta in degrees */
     int32_t scroll_phase;        /* tpp_model_phase_t value */
     int32_t momentum_phase;      /* tpp_model_phase_t value */
     int32_t multifinger_drag_event; /* tpp_multifinger_drag_event_t value */
@@ -178,12 +185,23 @@ typedef struct {
     uint64_t prev_hw_ns;
     tpp_vec2_t anchor_mm;
     tpp_vec2_t prev_centroid_mm;
+    tpp_vec2_t anchor_p0_mm;
+    tpp_vec2_t anchor_p1_mm;
+    double anchor_dist_mm;
+    double anchor_angle_rad;
     double speed_ema_mm_s;
     tpp_vec2_t launch_vel_stage1;
     tpp_vec2_t launch_vel_stage2;
     tpp_vec2_t launch_vel_slow;
     tpp_vec2_t remainder_pt;
 } tpp_scroll_active_t;
+
+typedef struct {
+    int32_t contact_ids[2];
+    double begin_dist_mm;
+    double prev_angle_rad;
+    tpp_vec2_t prev_centroid_mm;
+} tpp_pinch_active_t;
 
 typedef struct {
     bool saw_full_lift;
@@ -199,6 +217,7 @@ typedef struct {
     tpp_scroll_cancel_memory_t cancel_memory;
     union {
         tpp_scroll_active_t active;
+        tpp_pinch_active_t pinch;
         tpp_scroll_momentum_t momentum;
     };
 } tpp_scroll_fsm_t;
@@ -251,6 +270,7 @@ typedef struct {
     double scroll_natural_sign;
     tpp_accel_profile_t accel_profile;
     tpp_scroll_method_t scroll_method;
+    bool pinch_enabled;
     tpp_multifinger_drag_t multifinger_drag_mode;
     double multifinger_drag_timeout_s;
     bool bottom_button_areas;
@@ -284,6 +304,7 @@ void tpp_model_set_deadbands(tpp_model_t *model,
 void tpp_model_set_natural_scroll(tpp_model_t *model, bool natural_scroll);
 void tpp_model_set_accel_profile(tpp_model_t *model, tpp_accel_profile_t profile);
 void tpp_model_set_scroll_method(tpp_model_t *model, tpp_scroll_method_t method);
+void tpp_model_set_pinch_enabled(tpp_model_t *model, bool enabled);
 void tpp_model_set_bottom_button_areas(tpp_model_t *model, bool enabled);
 tpp_multifinger_drag_event_t tpp_model_set_multifinger_drag(tpp_model_t *model,
                                                             tpp_multifinger_drag_t mode,
@@ -302,10 +323,12 @@ void tpp_model_notify_click(tpp_model_t *model, uint64_t t_ns, bool pressed);
 void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_output_t *out);
 tpp_multifinger_drag_event_t tpp_model_step_multifinger_drag(tpp_model_t *model, uint64_t now_ns);
 void tpp_model_cancel_scroll(tpp_model_t *model);
+void tpp_model_cancel_pinch(tpp_model_t *model);
 void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out);
 void tpp_model_cancel_multifinger_drag(tpp_model_t *model, bool has_contacts);
 void tpp_model_cancel_multifinger_drag_if_armed(tpp_model_t *model);
 bool tpp_model_scroll_active(const tpp_model_t *model);
+bool tpp_model_pinch_active(const tpp_model_t *model);
 bool tpp_model_in_momentum(const tpp_model_t *model);
 bool tpp_model_multifinger_drag_needs_tick(const tpp_model_t *model);
 bool tpp_model_pointer_tracking(const tpp_model_t *model);

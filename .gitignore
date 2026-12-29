@@ -3,6 +3,7 @@
 
 # Meson / C build artifacts
 build/
+build-san/
 builddir/
 *.o
 *.a

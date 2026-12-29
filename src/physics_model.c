@@ -8,7 +8,9 @@
 #define TPP_MACOS_PAD_HEIGHT_MM              96.0
 #define TPP_MODEL_MIN_DT_S                   0.001
 #define TPP_MODEL_MAX_DT_S                   0.1
+#define TPP_MODEL_PI                         3.14159265358979323846
 #define TPP_MODEL_TWO_PI                     6.28318530717958647692
+#define TPP_MODEL_RAD_TO_DEG                 (180.0 / TPP_MODEL_PI)
 #define TPP_MODEL_SMOOTH_HALF_BOX_STEPS      0.5
 #define TPP_MODEL_SMOOTH_SPEED_EMA_S         0.050
 #define TPP_MODEL_SMOOTH_V_DECAY_TAU_S       0.055
@@ -345,6 +347,13 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->momentum.curve.troot = 2.12;
     params->momentum.curve.max_gain = 60.0;
 
+    params->pinch.min_span_mm = 5.0;
+    params->pinch.max_touchdown_span_mm = 80.0;
+    params->pinch.distance_mm = 2.0;
+    params->pinch.rotate_deg = 12.0;
+    params->pinch.rotate_arc_mm = 3.5;
+    params->pinch.scroll_rel_ratio = 1.5;
+
     params->telemetry.tap_verify_ceiling_s = 0.080;
     params->telemetry.palm_verify_max_travel_mm = 4.0;
     params->telemetry.palm_verify_deadline_s = 0.500;
@@ -433,6 +442,16 @@ bool tpp_params_validate(const tpp_params_t *params) {
         return false;
     }
 
+    const tpp_pinch_params_t *pinch = &params->pinch;
+    if (!is_pos(pinch->min_span_mm) ||
+        !is_nonneg(pinch->max_touchdown_span_mm) ||
+        !is_pos(pinch->distance_mm) ||
+        !is_pos(pinch->rotate_deg) ||
+        !is_pos(pinch->rotate_arc_mm) ||
+        !is_pos(pinch->scroll_rel_ratio)) {
+        return false;
+    }
+
     const tpp_telemetry_params_t *telemetry = &params->telemetry;
     if (!is_nonneg(telemetry->tap_verify_ceiling_s) ||
         !is_nonneg(telemetry->palm_verify_max_travel_mm) ||
@@ -464,6 +483,7 @@ void tpp_model_init(tpp_model_t *model,
     model->scroll_touchdown_mm = TPP_DEFAULT_SCROLL_TOUCHDOWN_MM;
     model->reversal_cushion_mm = TPP_DEFAULT_REVERSAL_CUSHION_MM;
     model->scroll_natural_sign = natural_scroll ? 1.0 : -1.0;
+    model->pinch_enabled = true;
     if (params) {
         model->params = *params;
     } else {
@@ -549,6 +569,11 @@ void tpp_model_set_accel_profile(tpp_model_t *model, tpp_accel_profile_t profile
 void tpp_model_set_scroll_method(tpp_model_t *model, tpp_scroll_method_t method) {
     if (!model) return;
     model->scroll_method = method;
+}
+
+void tpp_model_set_pinch_enabled(tpp_model_t *model, bool enabled) {
+    if (!model) return;
+    model->pinch_enabled = enabled;
 }
 
 void tpp_model_set_bottom_button_areas(tpp_model_t *model, bool enabled) {
@@ -740,7 +765,7 @@ static bool is_in_top_or_side_bezel(const tpp_pad_geometry_t *geom,
 static bool role_is_routing_eligible(tpp_contact_role_t role) {
     switch (role) {
     case TPP_ROLE_ACTIVE:
-    case TPP_ROLE_SCROLL_LOCKED_OUT:
+    case TPP_ROLE_TWO_FINGER_LOCKED_OUT:
     case TPP_ROLE_EDGE_SCROLL:
         return true;
     case TPP_ROLE_ABSENT:
@@ -756,7 +781,7 @@ static bool role_is_routing_eligible(tpp_contact_role_t role) {
 static bool role_is_tap_eligible(tpp_contact_role_t role) {
     switch (role) {
     case TPP_ROLE_ACTIVE:
-    case TPP_ROLE_SCROLL_LOCKED_OUT:
+    case TPP_ROLE_TWO_FINGER_LOCKED_OUT:
         return true;
     case TPP_ROLE_ABSENT:
     case TPP_ROLE_PRE_TOUCH:
@@ -779,7 +804,7 @@ static bool role_is_not_palm_locked(tpp_contact_role_t role) {
     case TPP_ROLE_THUMB:
     case TPP_ROLE_EDGE_SCROLL:
     case TPP_ROLE_ACTIVE:
-    case TPP_ROLE_SCROLL_LOCKED_OUT:
+    case TPP_ROLE_TWO_FINGER_LOCKED_OUT:
         return true;
     }
     return false;
@@ -1006,7 +1031,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         for (int a = 0; a < n_touch; a++) {
             const tpp_touch_gather_t *ctx = &touch_ctx[a];
             if (ctx->palm_locked || !ctx->in_bottom_strip) continue;
-            if (ctx->prev_role == TPP_ROLE_SCROLL_LOCKED_OUT) continue;
+            if (ctx->prev_role == TPP_ROLE_TWO_FINGER_LOCKED_OUT) continue;
             if (ctx->touch_y_mm > strip_h) continue;
             bool softbutton_thumb =
                 bottom_button_areas &&
@@ -1085,8 +1110,8 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
                 slot.role = TPP_ROLE_PALM_LOCKED;
                 break;
 
-            case TPP_ROLE_SCROLL_LOCKED_OUT:
-                slot.role = TPP_ROLE_SCROLL_LOCKED_OUT;
+            case TPP_ROLE_TWO_FINGER_LOCKED_OUT:
+                slot.role = TPP_ROLE_TWO_FINGER_LOCKED_OUT;
                 break;
 
             case TPP_ROLE_ABSENT:
@@ -1154,9 +1179,9 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         slot.touch_y_mm = (prev_i >= 0) ? tracker->slots[prev_i].touch_y_mm : contact->y_mm;
         slot.entry_vy_mm_s = (prev_i >= 0) ? tracker->slots[prev_i].entry_vy_mm_s : 0.0;
 
-        /* Keep palm lock, scroll lockout, and resting-thumb lock across brief hover bounces. */
+        /* Keep palm lock, two-finger lockout, and resting-thumb lock across brief hover bounces. */
         if (prev_role == TPP_ROLE_PALM_LOCKED ||
-            prev_role == TPP_ROLE_SCROLL_LOCKED_OUT ||
+            prev_role == TPP_ROLE_TWO_FINGER_LOCKED_OUT ||
             prev_role == TPP_ROLE_THUMB) {
             slot.role = prev_role;
         } else {
@@ -1169,27 +1194,27 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
     *n_eligible_out = n_eligible;
 }
 
-static void contact_tracker_mark_scroll_lockout(tpp_contact_tracker_t *tracker,
-                                                int32_t id0,
-                                                int32_t id1) {
+static void contact_tracker_mark_two_finger_lockout(tpp_contact_tracker_t *tracker,
+                                                    int32_t id0,
+                                                    int32_t id1) {
     for (int i = 0; i < tracker->count; i++) {
         if ((tracker->slots[i].id == id0 || tracker->slots[i].id == id1) &&
             tracker->slots[i].role == TPP_ROLE_ACTIVE) {
-            tracker->slots[i].role = TPP_ROLE_SCROLL_LOCKED_OUT;
+            tracker->slots[i].role = TPP_ROLE_TWO_FINGER_LOCKED_OUT;
         }
     }
 }
 
-static void contact_tracker_clear_scroll_lockout(tpp_contact_tracker_t *tracker,
-                                                 tpp_tracked_contact_t *eligible,
-                                                 int n_eligible) {
+static void contact_tracker_clear_two_finger_lockout(tpp_contact_tracker_t *tracker,
+                                                     tpp_tracked_contact_t *eligible,
+                                                     int n_eligible) {
     for (int i = 0; i < tracker->count; i++) {
-        if (tracker->slots[i].role == TPP_ROLE_SCROLL_LOCKED_OUT) {
+        if (tracker->slots[i].role == TPP_ROLE_TWO_FINGER_LOCKED_OUT) {
             tracker->slots[i].role = TPP_ROLE_ACTIVE;
         }
     }
     for (int i = 0; i < n_eligible; i++) {
-        if (eligible[i].role == TPP_ROLE_SCROLL_LOCKED_OUT) {
+        if (eligible[i].role == TPP_ROLE_TWO_FINGER_LOCKED_OUT) {
             eligible[i].role = TPP_ROLE_ACTIVE;
         }
     }
@@ -1250,7 +1275,10 @@ static void drop_unpaired_edge_scroll(tpp_tracked_contact_t *eligible, int *n_el
 
 static tpp_mode_t route_mode(const tpp_pad_geometry_t *geom,
                              const tpp_palm_params_t *palm,
+                             const tpp_pinch_params_t *pinch_params,
                              tpp_scroll_method_t scroll_method,
+                             bool pinch_enabled,
+                             bool pinch_active,
                              tpp_multifinger_drag_state_t multifinger_drag_state,
                              tpp_tracked_contact_t *eligible,
                              int *n_eligible) {
@@ -1258,11 +1286,24 @@ static tpp_mode_t route_mode(const tpp_pad_geometry_t *geom,
         return TPP_MODE_MULTIFINGER_DRAG;
     }
 
-    /* Drop the edge-closer contact when two touches exceed scroll_max_span_mm. */
-    if (*n_eligible == 2 && palm->scroll_max_span_mm > 0.0) {
+    /* Drop the edge-closer contact when two touches exceed the active touchdown span limit.
+     * Active pinch bypasses the guard so wide zoom-in gestures reaching pad edges never abort.
+     */
+    if (*n_eligible == 2 && !pinch_active && palm->scroll_max_span_mm > 0.0) {
         double span = hypot(eligible[0].contact.x_mm - eligible[1].contact.x_mm,
                             eligible[0].contact.y_mm - eligible[1].contact.y_mm);
-        if (span > palm->scroll_max_span_mm) {
+        double max_span = palm->scroll_max_span_mm;
+        if (pinch_enabled && pinch_params->max_touchdown_span_mm > max_span) {
+            double strip_h = tpp_bottom_strip_height_mm(geom->height_mm);
+            bool c0_interior = !is_in_side_palm_margin(geom, palm, &eligible[0].contact) &&
+                               !(strip_h > 0.0 && eligible[0].contact.y_mm <= strip_h);
+            bool c1_interior = !is_in_side_palm_margin(geom, palm, &eligible[1].contact) &&
+                               !(strip_h > 0.0 && eligible[1].contact.y_mm <= strip_h);
+            if (c0_interior && c1_interior) {
+                max_span = pinch_params->max_touchdown_span_mm;
+            }
+        }
+        if (span > max_span) {
             double edge_dist_0 = edge_distance_mm(geom, &eligible[0].contact);
             double edge_dist_1 = edge_distance_mm(geom, &eligible[1].contact);
             if (edge_dist_1 > edge_dist_0) eligible[0] = eligible[1];
@@ -1272,7 +1313,7 @@ static tpp_mode_t route_mode(const tpp_pad_geometry_t *geom,
 
     if (*n_eligible == 0) return TPP_MODE_IDLE;
     if (*n_eligible == 1) {
-        if (eligible[0].role == TPP_ROLE_SCROLL_LOCKED_OUT) return TPP_MODE_IDLE;
+        if (eligible[0].role == TPP_ROLE_TWO_FINGER_LOCKED_OUT) return TPP_MODE_IDLE;
         switch (scroll_method) {
         case TPP_SCROLL_EDGE:
             return (eligible[0].role == TPP_ROLE_EDGE_SCROLL)
@@ -1284,12 +1325,8 @@ static tpp_mode_t route_mode(const tpp_pad_geometry_t *geom,
         return TPP_MODE_POINTER;
     }
     if (*n_eligible == 2) {
-        switch (scroll_method) {
-        case TPP_SCROLL_TWO_FINGER:
-            return TPP_MODE_SCROLL;
-        case TPP_SCROLL_EDGE:
-        case TPP_SCROLL_NONE:
-            return TPP_MODE_IDLE;
+        if (scroll_method == TPP_SCROLL_TWO_FINGER || pinch_enabled) {
+            return TPP_MODE_TWO_FINGER;
         }
         return TPP_MODE_IDLE;
     }
@@ -1459,20 +1496,8 @@ typedef struct {
     tpp_vec2_t raw_vel_mm_s;
 } tpp_scroll_release_t;
 
-static bool scroll_state_is_holding(tpp_scroll_state_t state) {
-    switch (state) {
-    case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
-    case TPP_SCROLL_HOLD_TWO_FINGER_BEZEL:
-    case TPP_SCROLL_HOLD_EDGE:
-        return true;
-    case TPP_SCROLL_IDLE:
-    case TPP_SCROLL_ACTIVE_TWO_FINGER:
-    case TPP_SCROLL_ACTIVE_EDGE:
-    case TPP_SCROLL_MOMENTUM_RAMP:
-    case TPP_SCROLL_MOMENTUM_COAST:
-        return false;
-    }
-    return false;
+static bool scroll_state_is_pinch_active(tpp_scroll_state_t state) {
+    return state == TPP_SCROLL_ACTIVE_PINCH;
 }
 
 static bool scroll_state_is_active(tpp_scroll_state_t state) {
@@ -1483,7 +1508,9 @@ static bool scroll_state_is_active(tpp_scroll_state_t state) {
     case TPP_SCROLL_IDLE:
     case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
     case TPP_SCROLL_HOLD_TWO_FINGER_BEZEL:
+    case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY:
     case TPP_SCROLL_HOLD_EDGE:
+    case TPP_SCROLL_ACTIVE_PINCH:
     case TPP_SCROLL_MOMENTUM_RAMP:
     case TPP_SCROLL_MOMENTUM_COAST:
         return false;
@@ -1499,9 +1526,11 @@ static bool scroll_state_is_momentum(tpp_scroll_state_t state) {
     case TPP_SCROLL_IDLE:
     case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
     case TPP_SCROLL_HOLD_TWO_FINGER_BEZEL:
+    case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY:
     case TPP_SCROLL_HOLD_EDGE:
     case TPP_SCROLL_ACTIVE_TWO_FINGER:
     case TPP_SCROLL_ACTIVE_EDGE:
+    case TPP_SCROLL_ACTIVE_PINCH:
         return false;
     }
     return false;
@@ -1570,7 +1599,9 @@ static bool find_break_touch_point(tpp_scroll_state_t state,
     case TPP_SCROLL_IDLE:
     case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
     case TPP_SCROLL_HOLD_TWO_FINGER_BEZEL:
+    case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY:
     case TPP_SCROLL_HOLD_EDGE:
+    case TPP_SCROLL_ACTIVE_PINCH:
     case TPP_SCROLL_MOMENTUM_RAMP:
     case TPP_SCROLL_MOMENTUM_COAST:
         return false;
@@ -1594,6 +1625,11 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_pa
     case TPP_SCROLL_IDLE:
     case TPP_SCROLL_MOMENTUM_RAMP:
     case TPP_SCROLL_MOMENTUM_COAST:
+        return release;
+
+    case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY:
+    case TPP_SCROLL_ACTIVE_PINCH:
+        scroll_fsm_reset_to_idle(scroll);
         return release;
 
     case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
@@ -1736,22 +1772,291 @@ static void scroll_try_unlock(const tpp_effective_deadbands_t *deadband,
     }
 }
 
-static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
-                                  const tpp_momentum_params_t *mom_params,
-                                  const tpp_effective_deadbands_t *deadband,
-                                  double natural_sign,
-                                  tpp_scroll_fsm_t *scroll,
-                                  tpp_scroll_state_t hold_state,
-                                  tpp_scroll_state_t active_state,
-                                  uint64_t hw_t_ns,
-                                  int32_t id0,
-                                  int32_t id1,
-                                  tpp_vec2_t centroid,
-                                  double min_size,
-                                  double hold_s,
-                                  bool force_hold,
-                                  const tpp_vec2_t *cancel_dir,
-                                  tpp_model_output_t *out) {
+static double wrap_angle_pi(double rad) {
+    while (rad > TPP_MODEL_PI) rad -= TPP_MODEL_TWO_PI;
+    while (rad <= -TPP_MODEL_PI) rad += TPP_MODEL_TWO_PI;
+    return rad;
+}
+
+static bool resolve_pair_order(const int32_t ids[2],
+                               const tpp_tracked_contact_t *c0,
+                               const tpp_tracked_contact_t *c1,
+                               tpp_vec2_t *p0_out,
+                               tpp_vec2_t *p1_out) {
+    if (c0->contact.id == ids[0] && c1->contact.id == ids[1]) {
+        p0_out->x = c0->contact.x_mm;
+        p0_out->y = c0->contact.y_mm;
+        p1_out->x = c1->contact.x_mm;
+        p1_out->y = c1->contact.y_mm;
+        return true;
+    }
+    if (c0->contact.id == ids[1] && c1->contact.id == ids[0]) {
+        p0_out->x = c1->contact.x_mm;
+        p0_out->y = c1->contact.y_mm;
+        p1_out->x = c0->contact.x_mm;
+        p1_out->y = c0->contact.y_mm;
+        return true;
+    }
+    return false;
+}
+
+static void pinch_init_hold_anchors(tpp_scroll_active_t *active,
+                                    const tpp_tracked_contact_t *c0,
+                                    const tpp_tracked_contact_t *c1) {
+    active->anchor_p0_mm.x = c0->contact.x_mm;
+    active->anchor_p0_mm.y = c0->contact.y_mm;
+    active->anchor_p1_mm.x = c1->contact.x_mm;
+    active->anchor_p1_mm.y = c1->contact.y_mm;
+    double vx = active->anchor_p1_mm.x - active->anchor_p0_mm.x;
+    double vy = active->anchor_p1_mm.y - active->anchor_p0_mm.y;
+    active->anchor_dist_mm = hypot(vx, vy);
+    active->anchor_angle_rad = atan2(vy, vx);
+}
+
+typedef enum {
+    TPP_TWO_FINGER_DECISION_HOLD = 0,
+    TPP_TWO_FINGER_DECISION_SCROLL,
+    TPP_TWO_FINGER_DECISION_PINCH
+} tpp_two_finger_decision_t;
+
+static tpp_two_finger_decision_t classify_two_finger_hold(
+    const tpp_scroll_active_t *active,
+    const tpp_effective_deadbands_t *deadband,
+    const tpp_pinch_params_t *pinch_params,
+    bool scroll_allowed,
+    bool pinch_allowed,
+    uint64_t hw_t_ns,
+    tpp_vec2_t p0,
+    tpp_vec2_t p1) {
+    if (tpp_ns_diff_s(hw_t_ns, active->touchdown_hw_ns) < active->hold_s) {
+        return TPP_TWO_FINGER_DECISION_HOLD;
+    }
+
+    double dp0x = p0.x - active->anchor_p0_mm.x;
+    double dp0y = p0.y - active->anchor_p0_mm.y;
+    double dp1x = p1.x - active->anchor_p1_mm.x;
+    double dp1y = p1.y - active->anchor_p1_mm.y;
+    double trans_mm = 0.5 * hypot(dp0x + dp1x, dp0y + dp1y);
+    double rel_mm = hypot(dp1x - dp0x, dp1y - dp0y);
+
+    if (pinch_allowed &&
+        (!scroll_allowed || rel_mm > pinch_params->scroll_rel_ratio * trans_mm)) {
+        double vx = p1.x - p0.x;
+        double vy = p1.y - p0.y;
+        double dist_mm = hypot(vx, vy);
+        if (active->anchor_dist_mm >= pinch_params->min_span_mm &&
+            dist_mm >= pinch_params->min_span_mm) {
+            double delta_d_mm = fabs(dist_mm - active->anchor_dist_mm);
+            double dtheta_rad = wrap_angle_pi(atan2(vy, vx) - active->anchor_angle_rad);
+            double abs_dtheta_deg = fabs(dtheta_rad) * TPP_MODEL_RAD_TO_DEG;
+            double arc_mm = 0.5 * (active->anchor_dist_mm + dist_mm) * fabs(dtheta_rad);
+            double dot = dp0x * dp1x + dp0y * dp1y;
+            bool radial_trigger = (delta_d_mm >= pinch_params->distance_mm);
+            bool rotate_trigger = (abs_dtheta_deg >= pinch_params->rotate_deg &&
+                                   arc_mm >= pinch_params->rotate_arc_mm &&
+                                   (!scroll_allowed || dot <= 0.0));
+            if (radial_trigger || rotate_trigger) {
+                return TPP_TWO_FINGER_DECISION_PINCH;
+            }
+        }
+    }
+
+    if (scroll_allowed) {
+        bool moved_enough = (deadband->scroll_touchdown_mm > 0.0)
+            ? (trans_mm >= deadband->scroll_touchdown_mm)
+            : (pinch_allowed ? (trans_mm > 0.0) : true);
+        bool coherent = !pinch_allowed ||
+                        (rel_mm <= pinch_params->scroll_rel_ratio * trans_mm);
+        if (moved_enough && coherent) {
+            return TPP_TWO_FINGER_DECISION_SCROLL;
+        }
+    }
+
+    return TPP_TWO_FINGER_DECISION_HOLD;
+}
+
+static void pinch_enter_active(tpp_scroll_fsm_t *scroll,
+                               tpp_vec2_t p0,
+                               tpp_vec2_t p1,
+                               tpp_model_output_t *out) {
+    /* Copy pair IDs out before overwriting the shared scroll->active/pinch union. */
+    int32_t id0 = scroll->active.contact_ids[0];
+    int32_t id1 = scroll->active.contact_ids[1];
+    double vx = p1.x - p0.x;
+    double vy = p1.y - p0.y;
+    double dist_mm = hypot(vx, vy);
+    tpp_vec2_t centroid = { 0.5 * (p0.x + p1.x), 0.5 * (p0.y + p1.y) };
+
+    memset(&scroll->pinch, 0, sizeof(scroll->pinch));
+    scroll->state = TPP_SCROLL_ACTIVE_PINCH;
+    scroll->pinch.contact_ids[0] = id0;
+    scroll->pinch.contact_ids[1] = id1;
+    scroll->pinch.begin_dist_mm = dist_mm;
+    scroll->pinch.prev_angle_rad = atan2(vy, vx);
+    scroll->pinch.prev_centroid_mm = centroid;
+
+    out->scroll_phase = TPP_MODEL_PHASE_NONE;
+    out->pinch_fingers = 2;
+    out->pinch_scale = 1.0;
+}
+
+static void pinch_step_active(const tpp_pinch_params_t *pinch_params,
+                              tpp_scroll_fsm_t *scroll,
+                              const tpp_tracked_contact_t *c0,
+                              const tpp_tracked_contact_t *c1,
+                              tpp_model_output_t *out) {
+    tpp_vec2_t p0;
+    tpp_vec2_t p1;
+    if (!resolve_pair_order(scroll->pinch.contact_ids, c0, c1, &p0, &p1)) {
+        /* End current pinch cleanly so engine emits PINCH_END and next frame re-classifies. */
+        scroll_fsm_reset_to_idle(scroll);
+        return;
+    }
+
+    tpp_vec2_t centroid = { 0.5 * (p0.x + p1.x), 0.5 * (p0.y + p1.y) };
+    double vx = p1.x - p0.x;
+    double vy = p1.y - p0.y;
+    double dist_mm = hypot(vx, vy);
+    double safe_dist = (dist_mm > 1e-3) ? dist_mm : 1e-3;
+    double scale = safe_dist / scroll->pinch.begin_dist_mm;
+    double rotation_deg = 0.0;
+    if (dist_mm >= 0.5 * pinch_params->min_span_mm) {
+        double angle = atan2(vy, vx);
+        double dtheta_rad = wrap_angle_pi(angle - scroll->pinch.prev_angle_rad);
+        rotation_deg = -dtheta_rad * TPP_MODEL_RAD_TO_DEG;
+        scroll->pinch.prev_angle_rad = angle;
+    }
+
+    out->pinch_fingers = 2;
+    out->pinch_dx_mm = centroid.x - scroll->pinch.prev_centroid_mm.x;
+    out->pinch_dy_mm = -(centroid.y - scroll->pinch.prev_centroid_mm.y);
+    out->pinch_scale = scale;
+    out->pinch_rotation_deg = rotation_deg;
+
+    scroll->pinch.prev_centroid_mm = centroid;
+}
+
+static void scroll_active_track_point(const tpp_scroll_params_t *scroll_params,
+                                      const tpp_momentum_params_t *mom_params,
+                                      const tpp_effective_deadbands_t *deadband,
+                                      double natural_sign,
+                                      tpp_scroll_active_t *active,
+                                      double dt_s,
+                                      tpp_vec2_t centroid,
+                                      double min_size,
+                                      tpp_model_output_t *out) {
+    if (dt_s > TPP_MODEL_MAX_DT_S) {
+        scroll_active_reset_velocity(active);
+        active->anchor_mm = centroid;
+        out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
+        return;
+    }
+
+    double raw_dx = centroid.x - active->prev_centroid_mm.x;
+    double raw_dy = centroid.y - active->prev_centroid_mm.y;
+    double raw_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
+    tpp_vec2_t inst_vel = {
+        (raw_dx * natural_sign) / dt_s,
+        (-raw_dy * natural_sign) / dt_s
+    };
+
+    update_speed_ema(&active->has_speed, &active->speed_ema_mm_s,
+                     raw_speed_mm_s, dt_s, scroll_params->speed_ema_s);
+
+    tpp_vec2_t step =
+        apply_axis_deadband(centroid, &active->anchor_mm,
+                            deadband->reversal_cushion_mm);
+    double signed_dx_mm = step.x * natural_sign;
+    double signed_dy_mm = -step.y * natural_sign;
+
+    double launch_speed_mm_s =
+        hypot(active->launch_vel_stage2.x, active->launch_vel_stage2.y);
+    double inst_speed_mm_s = hypot(inst_vel.x, inst_vel.y);
+    double vel_dot = inst_vel.x * active->launch_vel_stage2.x +
+                     inst_vel.y * active->launch_vel_stage2.y;
+    bool peeling = (scroll_params->peel_min_size > 0.0 &&
+                    min_size > 0.0 &&
+                    min_size < scroll_params->peel_min_size &&
+                    launch_speed_mm_s >= mom_params->min_raw_mm_s &&
+                    (vel_dot < 0.0 ||
+                     inst_speed_mm_s <
+                         TPP_MODEL_PEEL_SPEED_DROP_RATIO * launch_speed_mm_s));
+    if (!peeling) {
+        zoh_2pole_vec2(&active->launch_vel_stage1, &active->launch_vel_stage2,
+                       inst_vel, dt_s, mom_params->launch_ema_s);
+        if (mom_params->launch_slow_ema_s > 1e-6) {
+            active->launch_vel_slow.x =
+                zoh_1pole(active->launch_vel_slow.x, inst_vel.x,
+                          dt_s, mom_params->launch_slow_ema_s);
+            active->launch_vel_slow.y =
+                zoh_1pole(active->launch_vel_slow.y, inst_vel.y,
+                          dt_s, mom_params->launch_slow_ema_s);
+        }
+    }
+
+    double gain = eval_scroll_gain(scroll_params, active->speed_ema_mm_s);
+    tpp_vec2_t delta_pt = { signed_dx_mm * gain, signed_dy_mm * gain };
+    tpp_vec2_t emitted = emit_scroll_delta(scroll_params->quantize_integers,
+                                           &active->remainder_pt,
+                                           delta_pt);
+    out->scroll_dx_pt = emitted.x;
+    out->scroll_dy_pt = emitted.y;
+    out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
+}
+
+static void scroll_hold_update_velocity(const tpp_scroll_params_t *scroll_params,
+                                        const tpp_momentum_params_t *mom_params,
+                                        double natural_sign,
+                                        tpp_scroll_active_t *active,
+                                        double dt_s,
+                                        tpp_vec2_t centroid) {
+    if (dt_s > TPP_MODEL_MAX_DT_S) {
+        scroll_active_reset_velocity(active);
+        return;
+    }
+    double raw_dx = centroid.x - active->prev_centroid_mm.x;
+    double raw_dy = centroid.y - active->prev_centroid_mm.y;
+    double raw_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
+    tpp_vec2_t inst_vel = {
+        (raw_dx * natural_sign) / dt_s,
+        (-raw_dy * natural_sign) / dt_s
+    };
+    update_speed_ema(&active->has_speed, &active->speed_ema_mm_s,
+                     raw_speed_mm_s, dt_s, scroll_params->speed_ema_s);
+    if (mom_params->launch_slow_ema_s > 1e-6) {
+        active->launch_vel_slow.x = zoh_1pole(active->launch_vel_slow.x, inst_vel.x,
+                                              dt_s, mom_params->launch_slow_ema_s);
+        active->launch_vel_slow.y = zoh_1pole(active->launch_vel_slow.y, inst_vel.y,
+                                              dt_s, mom_params->launch_slow_ema_s);
+    }
+}
+
+static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
+                                const tpp_palm_params_t *palm,
+                                const tpp_scroll_params_t *scroll_params,
+                                const tpp_momentum_params_t *mom_params,
+                                const tpp_pinch_params_t *pinch_params,
+                                const tpp_effective_deadbands_t *deadband,
+                                tpp_scroll_method_t scroll_method,
+                                bool pinch_enabled,
+                                double natural_sign,
+                                tpp_scroll_fsm_t *scroll,
+                                uint64_t hw_t_ns,
+                                const tpp_tracked_contact_t *c0,
+                                const tpp_tracked_contact_t *c1,
+                                const tpp_vec2_t *cancel_dir,
+                                tpp_model_output_t *out) {
+    if (scroll->state == TPP_SCROLL_ACTIVE_PINCH) {
+        pinch_step_active(pinch_params, scroll, c0, c1, out);
+        return;
+    }
+
+    tpp_vec2_t centroid = {
+        0.5 * (c0->contact.x_mm + c1->contact.x_mm),
+        0.5 * (c0->contact.y_mm + c1->contact.y_mm)
+    };
+    double min_size = (c0->contact.size < c1->contact.size) ? c0->contact.size : c1->contact.size;
+
     switch (scroll->state) {
     case TPP_SCROLL_MOMENTUM_RAMP:
     case TPP_SCROLL_MOMENTUM_COAST:
@@ -1759,21 +2064,35 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
         return;
 
     case TPP_SCROLL_IDLE: {
-        bool needs_hold =
-            (deadband->scroll_touchdown_mm > 0.0 || scroll_params->holdoff_s > 0.0 || force_hold);
+        double span = hypot(c1->contact.x_mm - c0->contact.x_mm,
+                            c1->contact.y_mm - c0->contact.y_mm);
+        bool pinch_only = (scroll_method != TPP_SCROLL_TWO_FINGER) ||
+                          (palm->scroll_max_span_mm > 0.0 && span > palm->scroll_max_span_mm);
+        bool in_bezel = classify_bezel_quarantine(geom, scroll_params, c0, c1);
+        double hold_s = in_bezel ? scroll_params->bezel_holdoff_s : scroll_params->holdoff_s;
+        bool needs_hold = pinch_only ||
+                          pinch_enabled ||
+                          deadband->scroll_touchdown_mm > 0.0 ||
+                          scroll_params->holdoff_s > 0.0 ||
+                          in_bezel;
         memset(&scroll->active, 0, sizeof(scroll->active));
-        scroll->active.contact_ids[0] = id0;
-        scroll->active.contact_ids[1] = id1;
+        scroll->active.contact_ids[0] = c0->contact.id;
+        scroll->active.contact_ids[1] = c1->contact.id;
         scroll->active.touchdown_hw_ns = hw_t_ns;
         scroll->active.hold_s = hold_s;
         scroll->active.anchor_mm = centroid;
         scroll->active.prev_hw_ns = hw_t_ns;
         scroll->active.prev_centroid_mm = centroid;
+        pinch_init_hold_anchors(&scroll->active, c0, c1);
         if (!needs_hold) {
-            scroll->state = active_state;
+            scroll->state = TPP_SCROLL_ACTIVE_TWO_FINGER;
             out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
+        } else if (pinch_only) {
+            scroll->state = TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY;
+            out->scroll_phase = TPP_MODEL_PHASE_NONE;
         } else {
-            scroll->state = hold_state;
+            scroll->state = in_bezel ? TPP_SCROLL_HOLD_TWO_FINGER_BEZEL
+                                     : TPP_SCROLL_HOLD_TWO_FINGER_NORMAL;
             out->scroll_phase = TPP_MODEL_PHASE_MAY_BEGIN;
         }
         return;
@@ -1781,130 +2100,77 @@ static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
 
     case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
     case TPP_SCROLL_HOLD_TWO_FINGER_BEZEL:
-    case TPP_SCROLL_HOLD_EDGE:
-    case TPP_SCROLL_ACTIVE_TWO_FINGER:
-    case TPP_SCROLL_ACTIVE_EDGE:
-        break;
-    }
-
-    tpp_scroll_active_t *active = &scroll->active;
-    bool is_active = scroll_state_is_active(scroll->state);
-
-    if (!same_contact_pair(active->contact_ids, id0, id1)) {
-        active->contact_ids[0] = id0;
-        active->contact_ids[1] = id1;
-        active->anchor_mm = centroid;
-        out->scroll_phase = is_active ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
-    } else {
-        double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
-        if (dt_s < TPP_MODEL_MIN_DT_S) {
-            out->scroll_phase = is_active ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
+    case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY: {
+        tpp_scroll_active_t *active = &scroll->active;
+        bool scroll_allowed = (scroll->state != TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY);
+        tpp_vec2_t p0;
+        tpp_vec2_t p1;
+        if (!resolve_pair_order(active->contact_ids, c0, c1, &p0, &p1)) {
+            active->contact_ids[0] = c0->contact.id;
+            active->contact_ids[1] = c1->contact.id;
+            active->touchdown_hw_ns = hw_t_ns;
+            active->anchor_mm = centroid;
+            pinch_init_hold_anchors(active, c0, c1);
+            scroll_active_reset_velocity(active);
+            active->prev_hw_ns = hw_t_ns;
+            active->prev_centroid_mm = centroid;
+            out->scroll_phase = scroll_allowed ? TPP_MODEL_PHASE_MAY_BEGIN : TPP_MODEL_PHASE_NONE;
             return;
         }
 
-        if (dt_s > TPP_MODEL_MAX_DT_S) {
-            scroll_active_reset_velocity(active);
-            if (!is_active) {
-                scroll_try_unlock(deadband, natural_sign, scroll, active_state,
-                                  hw_t_ns, centroid, cancel_dir, out);
-            } else {
-                active->anchor_mm = centroid;
-                out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
-            }
-        } else {
-            double raw_dx = centroid.x - active->prev_centroid_mm.x;
-            double raw_dy = centroid.y - active->prev_centroid_mm.y;
-            double raw_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
-            tpp_vec2_t inst_vel = {
-                (raw_dx * natural_sign) / dt_s,
-                (-raw_dy * natural_sign) / dt_s
-            };
-
-            update_speed_ema(&active->has_speed, &active->speed_ema_mm_s,
-                             raw_speed_mm_s, dt_s, scroll_params->speed_ema_s);
-
-            if (!is_active) {
-                if (mom_params->launch_slow_ema_s > 1e-6) {
-                    active->launch_vel_slow.x = zoh_1pole(active->launch_vel_slow.x, inst_vel.x,
-                                                          dt_s, mom_params->launch_slow_ema_s);
-                    active->launch_vel_slow.y = zoh_1pole(active->launch_vel_slow.y, inst_vel.y,
-                                                          dt_s, mom_params->launch_slow_ema_s);
-                }
-                scroll_try_unlock(deadband, natural_sign, scroll, active_state,
-                                  hw_t_ns, centroid, cancel_dir, out);
-            } else {
-                tpp_vec2_t step =
-                    apply_axis_deadband(centroid, &active->anchor_mm,
-                                        deadband->reversal_cushion_mm);
-                double signed_dx_mm = step.x * natural_sign;
-                double signed_dy_mm = -step.y * natural_sign;
-
-                double launch_speed_mm_s =
-                    hypot(active->launch_vel_stage2.x, active->launch_vel_stage2.y);
-                double inst_speed_mm_s = hypot(inst_vel.x, inst_vel.y);
-                double vel_dot = inst_vel.x * active->launch_vel_stage2.x +
-                                 inst_vel.y * active->launch_vel_stage2.y;
-                bool peeling = (scroll_params->peel_min_size > 0.0 &&
-                                min_size > 0.0 &&
-                                min_size < scroll_params->peel_min_size &&
-                                launch_speed_mm_s >= mom_params->min_raw_mm_s &&
-                                (vel_dot < 0.0 ||
-                                 inst_speed_mm_s <
-                                     TPP_MODEL_PEEL_SPEED_DROP_RATIO * launch_speed_mm_s));
-                if (!peeling) {
-                    zoh_2pole_vec2(&active->launch_vel_stage1, &active->launch_vel_stage2,
-                                   inst_vel, dt_s, mom_params->launch_ema_s);
-                    if (mom_params->launch_slow_ema_s > 1e-6) {
-                        active->launch_vel_slow.x =
-                            zoh_1pole(active->launch_vel_slow.x, inst_vel.x,
-                                      dt_s, mom_params->launch_slow_ema_s);
-                        active->launch_vel_slow.y =
-                            zoh_1pole(active->launch_vel_slow.y, inst_vel.y,
-                                      dt_s, mom_params->launch_slow_ema_s);
-                    }
-                }
-
-                double gain = eval_scroll_gain(scroll_params, active->speed_ema_mm_s);
-                tpp_vec2_t delta_pt = { signed_dx_mm * gain, signed_dy_mm * gain };
-                tpp_vec2_t emitted = emit_scroll_delta(scroll_params->quantize_integers,
-                                                       &active->remainder_pt,
-                                                       delta_pt);
-                out->scroll_dx_pt = emitted.x;
-                out->scroll_dy_pt = emitted.y;
-                out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
-            }
+        double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
+        if (scroll_allowed && dt_s < TPP_MODEL_MIN_DT_S) {
+            out->scroll_phase = TPP_MODEL_PHASE_MAY_BEGIN;
+            return;
         }
+        if (scroll_allowed) {
+            scroll_hold_update_velocity(scroll_params, mom_params, natural_sign,
+                                        active, dt_s, centroid);
+        }
+
+        tpp_two_finger_decision_t decision = classify_two_finger_hold(
+            active, deadband, pinch_params, scroll_allowed, pinch_enabled, hw_t_ns, p0, p1);
+        if (decision == TPP_TWO_FINGER_DECISION_PINCH) {
+            pinch_enter_active(scroll, p0, p1, out);
+            return;
+        }
+        if (decision == TPP_TWO_FINGER_DECISION_SCROLL) {
+            scroll_fsm_unlock(deadband->reversal_cushion_mm, natural_sign, scroll,
+                              TPP_SCROLL_ACTIVE_TWO_FINGER, centroid, cancel_dir, out);
+        } else {
+            out->scroll_phase = scroll_allowed ? TPP_MODEL_PHASE_MAY_BEGIN : TPP_MODEL_PHASE_NONE;
+        }
+        active->prev_hw_ns = hw_t_ns;
+        active->prev_centroid_mm = centroid;
+        return;
     }
 
-    active->prev_hw_ns = hw_t_ns;
-    active->prev_centroid_mm = centroid;
-}
+    case TPP_SCROLL_ACTIVE_TWO_FINGER: {
+        tpp_scroll_active_t *active = &scroll->active;
+        if (!same_contact_pair(active->contact_ids, c0->contact.id, c1->contact.id)) {
+            active->contact_ids[0] = c0->contact.id;
+            active->contact_ids[1] = c1->contact.id;
+            active->anchor_mm = centroid;
+            out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
+        } else {
+            double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
+            if (dt_s < TPP_MODEL_MIN_DT_S) {
+                out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
+                return;
+            }
+            scroll_active_track_point(scroll_params, mom_params, deadband, natural_sign,
+                                      active, dt_s, centroid, min_size, out);
+        }
+        active->prev_hw_ns = hw_t_ns;
+        active->prev_centroid_mm = centroid;
+        return;
+    }
 
-static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
-                            const tpp_scroll_params_t *scroll_params,
-                            const tpp_momentum_params_t *mom_params,
-                            const tpp_effective_deadbands_t *deadband,
-                            double natural_sign,
-                            tpp_scroll_fsm_t *scroll,
-                            uint64_t hw_t_ns,
-                            const tpp_tracked_contact_t *c0,
-                            const tpp_tracked_contact_t *c1,
-                            const tpp_vec2_t *cancel_dir,
-                            tpp_model_output_t *out) {
-    tpp_vec2_t centroid = {
-        0.5 * (c0->contact.x_mm + c1->contact.x_mm),
-        0.5 * (c0->contact.y_mm + c1->contact.y_mm)
-    };
-    double min_size = (c0->contact.size < c1->contact.size) ? c0->contact.size : c1->contact.size;
-    bool in_bezel = (scroll->state == TPP_SCROLL_IDLE) &&
-                    classify_bezel_quarantine(geom, scroll_params, c0, c1);
-    tpp_scroll_state_t hold_state =
-        in_bezel ? TPP_SCROLL_HOLD_TWO_FINGER_BEZEL : TPP_SCROLL_HOLD_TWO_FINGER_NORMAL;
-    double hold_s = in_bezel ? scroll_params->bezel_holdoff_s : scroll_params->holdoff_s;
-    scroll_fsm_step_point(scroll_params, mom_params, deadband, natural_sign, scroll,
-                          hold_state, TPP_SCROLL_ACTIVE_TWO_FINGER, hw_t_ns,
-                          c0->contact.id, c1->contact.id, centroid, min_size,
-                          hold_s, in_bezel, cancel_dir, out);
+    case TPP_SCROLL_HOLD_EDGE:
+    case TPP_SCROLL_ACTIVE_EDGE:
+    case TPP_SCROLL_ACTIVE_PINCH:
+        return;
+    }
 }
 
 static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
@@ -1917,10 +2183,70 @@ static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
                                  const tpp_vec2_t *cancel_dir,
                                  tpp_model_output_t *out) {
     tpp_vec2_t point = { 0.0, c0->contact.y_mm };
-    scroll_fsm_step_point(scroll_params, mom_params, deadband, natural_sign, scroll,
-                          TPP_SCROLL_HOLD_EDGE, TPP_SCROLL_ACTIVE_EDGE, hw_t_ns,
-                          c0->contact.id, c0->contact.id, point, c0->contact.size,
-                          scroll_params->holdoff_s, false, cancel_dir, out);
+
+    switch (scroll->state) {
+    case TPP_SCROLL_MOMENTUM_RAMP:
+    case TPP_SCROLL_MOMENTUM_COAST:
+        return;
+
+    case TPP_SCROLL_IDLE: {
+        bool needs_hold = (deadband->scroll_touchdown_mm > 0.0 || scroll_params->holdoff_s > 0.0);
+        memset(&scroll->active, 0, sizeof(scroll->active));
+        scroll->active.contact_ids[0] = c0->contact.id;
+        scroll->active.contact_ids[1] = c0->contact.id;
+        scroll->active.touchdown_hw_ns = hw_t_ns;
+        scroll->active.hold_s = scroll_params->holdoff_s;
+        scroll->active.anchor_mm = point;
+        scroll->active.prev_hw_ns = hw_t_ns;
+        scroll->active.prev_centroid_mm = point;
+        if (!needs_hold) {
+            scroll->state = TPP_SCROLL_ACTIVE_EDGE;
+            out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
+        } else {
+            scroll->state = TPP_SCROLL_HOLD_EDGE;
+            out->scroll_phase = TPP_MODEL_PHASE_MAY_BEGIN;
+        }
+        return;
+    }
+
+    case TPP_SCROLL_HOLD_EDGE:
+    case TPP_SCROLL_ACTIVE_EDGE:
+        break;
+
+    case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
+    case TPP_SCROLL_HOLD_TWO_FINGER_BEZEL:
+    case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY:
+    case TPP_SCROLL_ACTIVE_TWO_FINGER:
+    case TPP_SCROLL_ACTIVE_PINCH:
+        return;
+    }
+
+    tpp_scroll_active_t *active = &scroll->active;
+    bool is_active = (scroll->state == TPP_SCROLL_ACTIVE_EDGE);
+    if (!same_contact_pair(active->contact_ids, c0->contact.id, c0->contact.id)) {
+        active->contact_ids[0] = c0->contact.id;
+        active->contact_ids[1] = c0->contact.id;
+        active->anchor_mm = point;
+        out->scroll_phase = is_active ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
+    } else {
+        double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
+        if (dt_s < TPP_MODEL_MIN_DT_S) {
+            out->scroll_phase = is_active ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
+            return;
+        }
+        if (!is_active) {
+            scroll_hold_update_velocity(scroll_params, mom_params, natural_sign,
+                                        active, dt_s, point);
+            scroll_try_unlock(deadband, natural_sign, scroll, TPP_SCROLL_ACTIVE_EDGE,
+                              hw_t_ns, point, cancel_dir, out);
+        } else {
+            scroll_active_track_point(scroll_params, mom_params, deadband, natural_sign,
+                                      active, dt_s, point, c0->contact.size, out);
+        }
+    }
+
+    active->prev_hw_ns = hw_t_ns;
+    active->prev_centroid_mm = point;
 }
 
 /* ============================================================================
@@ -2103,7 +2429,7 @@ static tpp_multifinger_drag_event_t multifinger_drag_fsm_transition(
         if (tpp_ns_diff_s(hw_t_ns, drag->armed.armed_hw_ns) >= TPP_MODEL_MULTIFINGER_DRAG_HOLDOFF_S &&
             hypot(centroid.x - drag->armed.anchor_mm.x, centroid.y - drag->armed.anchor_mm.y) >=
                 TPP_MODEL_MULTIFINGER_DRAG_START_MM) {
-            contact_tracker_clear_scroll_lockout(&model->contacts, eligible, n_eligible);
+            contact_tracker_clear_two_finger_lockout(&model->contacts, eligible, n_eligible);
             multifinger_drag_enter_active(model, hw_t_ns, eligible, n_eligible, centroid);
             return TPP_MULTIFINGER_DRAG_EVENT_BEGIN;
         }
@@ -2129,7 +2455,7 @@ static tpp_multifinger_drag_event_t multifinger_drag_fsm_transition(
         }
         if (multifinger_drag_debounce_expired(model, t_ns) ||
             multifinger_drag_window_moved(&drag->debounce, eligible, n_eligible, centroid)) {
-            contact_tracker_clear_scroll_lockout(&model->contacts, eligible, n_eligible);
+            contact_tracker_clear_two_finger_lockout(&model->contacts, eligible, n_eligible);
             multifinger_drag_set_state(model, TPP_MULTIFINGER_DRAG_STATE_IDLE);
             return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
         }
@@ -2147,7 +2473,7 @@ static tpp_multifinger_drag_event_t multifinger_drag_fsm_transition(
             return TPP_MULTIFINGER_DRAG_EVENT_NONE;
         }
         if (n_eligible == required_fingers) {
-            contact_tracker_clear_scroll_lockout(&model->contacts, eligible, n_eligible);
+            contact_tracker_clear_two_finger_lockout(&model->contacts, eligible, n_eligible);
             multifinger_drag_enter_active(model, hw_t_ns, eligible, n_eligible, centroid);
             return TPP_MULTIFINGER_DRAG_EVENT_NONE;
         }
@@ -2169,7 +2495,7 @@ static tpp_multifinger_drag_event_t multifinger_drag_fsm_transition(
             return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
         }
         if (n_eligible == required_fingers) {
-            contact_tracker_clear_scroll_lockout(&model->contacts, eligible, n_eligible);
+            contact_tracker_clear_two_finger_lockout(&model->contacts, eligible, n_eligible);
             multifinger_drag_enter_active(model, hw_t_ns, eligible, n_eligible, centroid);
             return TPP_MULTIFINGER_DRAG_EVENT_NONE;
         }
@@ -2350,7 +2676,9 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
     memset(out, 0, sizeof(*out));
 
     bool scroll_active = scroll_state_is_active(model->scroll.state);
-    bool allow_new_resting_thumb = !multifinger_drag_is_holding(model->multifinger_drag.state);
+    bool pinch_active = scroll_state_is_pinch_active(model->scroll.state);
+    bool allow_new_resting_thumb = !multifinger_drag_is_holding(model->multifinger_drag.state) &&
+                                   !pinch_active;
     tpp_tracked_contact_t eligible[TPP_MAX_CONTACTS];
     int n_eligible = 0;
     contact_tracker_update(&model->geometry, &model->params.palm, &model->params.smooth,
@@ -2361,10 +2689,12 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
     drop_unpaired_edge_scroll(eligible, &n_eligible);
 
     out->multifinger_drag_event = (int32_t)multifinger_drag_fsm_transition(
-        model, t_ns, hw_t_ns, scroll_active, eligible, n_eligible);
+        model, t_ns, hw_t_ns, scroll_active || pinch_active, eligible, n_eligible);
 
     tpp_mode_t next_mode = route_mode(&model->geometry, &model->params.palm,
-                                      model->scroll_method, model->multifinger_drag.state,
+                                      &model->params.pinch, model->scroll_method,
+                                      model->pinch_enabled, pinch_active,
+                                      model->multifinger_drag.state,
                                       eligible, &n_eligible);
     model->eligible_fingers = n_eligible;
 
@@ -2373,7 +2703,8 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
 
     tpp_effective_deadbands_t eff_deadband = resolve_effective_deadbands(model);
 
-    bool was_scroll_mode = (model->mode == TPP_MODE_SCROLL || model->mode == TPP_MODE_EDGE_SCROLL);
+    bool was_scroll_mode = (model->mode == TPP_MODE_TWO_FINGER ||
+                            model->mode == TPP_MODE_EDGE_SCROLL);
     if (was_scroll_mode && next_mode != model->mode) {
         tpp_scroll_release_t release =
             scroll_fsm_exit(&model->params.scroll, &model->params.momentum,
@@ -2414,12 +2745,16 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                              &eligible[0].contact, second_landing, out);
             break;
         }
-        case TPP_MODE_SCROLL:
-            contact_tracker_mark_scroll_lockout(&model->contacts,
-                                                eligible[0].contact.id, eligible[1].contact.id);
-            scroll_fsm_step(&model->geometry, &model->params.scroll, &model->params.momentum,
-                            &eff_deadband, model->scroll_natural_sign, &model->scroll, hw_t_ns,
-                            &eligible[0], &eligible[1], cancel_dir, out);
+        case TPP_MODE_TWO_FINGER:
+            contact_tracker_mark_two_finger_lockout(&model->contacts,
+                                                    eligible[0].contact.id,
+                                                    eligible[1].contact.id);
+            two_finger_fsm_step(&model->geometry, &model->params.palm,
+                                &model->params.scroll, &model->params.momentum,
+                                &model->params.pinch, &eff_deadband,
+                                model->scroll_method, model->pinch_enabled,
+                                model->scroll_natural_sign, &model->scroll, hw_t_ns,
+                                &eligible[0], &eligible[1], cancel_dir, out);
             break;
         case TPP_MODE_EDGE_SCROLL:
             edge_scroll_fsm_step(&model->params.scroll, &model->params.momentum,
@@ -2560,12 +2895,51 @@ void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_outp
 
 void tpp_model_cancel_scroll(tpp_model_t *model) {
     if (!model) return;
-    if (scroll_state_is_holding(model->scroll.state) ||
-        scroll_state_is_active(model->scroll.state)) {
+    switch (model->scroll.state) {
+    case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
+    case TPP_SCROLL_HOLD_TWO_FINGER_BEZEL:
+        if (model->scroll_method != TPP_SCROLL_TWO_FINGER && model->pinch_enabled) {
+            model->scroll.state = TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY;
+            return;
+        }
         scroll_fsm_reset_to_idle(&model->scroll);
+        break;
+    case TPP_SCROLL_HOLD_EDGE:
+    case TPP_SCROLL_ACTIVE_TWO_FINGER:
+    case TPP_SCROLL_ACTIVE_EDGE:
+        scroll_fsm_reset_to_idle(&model->scroll);
+        break;
+    case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY:
+    case TPP_SCROLL_ACTIVE_PINCH:
+    case TPP_SCROLL_IDLE:
+    case TPP_SCROLL_MOMENTUM_RAMP:
+    case TPP_SCROLL_MOMENTUM_COAST:
+        return;
     }
-    if (model->mode == TPP_MODE_SCROLL || model->mode == TPP_MODE_EDGE_SCROLL) {
+    if (model->mode == TPP_MODE_TWO_FINGER || model->mode == TPP_MODE_EDGE_SCROLL) {
         model->mode = TPP_MODE_IDLE;
+    }
+}
+
+void tpp_model_cancel_pinch(tpp_model_t *model) {
+    if (!model) return;
+    switch (model->scroll.state) {
+    case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY:
+    case TPP_SCROLL_ACTIVE_PINCH:
+        scroll_fsm_reset_to_idle(&model->scroll);
+        if (model->mode == TPP_MODE_TWO_FINGER) {
+            model->mode = TPP_MODE_IDLE;
+        }
+        break;
+    case TPP_SCROLL_IDLE:
+    case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
+    case TPP_SCROLL_HOLD_TWO_FINGER_BEZEL:
+    case TPP_SCROLL_HOLD_EDGE:
+    case TPP_SCROLL_ACTIVE_TWO_FINGER:
+    case TPP_SCROLL_ACTIVE_EDGE:
+    case TPP_SCROLL_MOMENTUM_RAMP:
+    case TPP_SCROLL_MOMENTUM_COAST:
+        break;
     }
 }
 
@@ -2591,7 +2965,7 @@ tpp_multifinger_drag_event_t tpp_model_step_multifinger_drag(tpp_model_t *model,
 
     case TPP_MULTIFINGER_DRAG_STATE_LIFT_DEBOUNCE:
         if (multifinger_drag_debounce_expired(model, now_ns)) {
-            contact_tracker_clear_scroll_lockout(&model->contacts, NULL, 0);
+            contact_tracker_clear_two_finger_lockout(&model->contacts, NULL, 0);
             multifinger_drag_set_state(model, TPP_MULTIFINGER_DRAG_STATE_IDLE);
             return TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH;
         }
@@ -2658,6 +3032,10 @@ tpp_multifinger_drag_event_t tpp_model_set_multifinger_drag(tpp_model_t *model,
 
 bool tpp_model_scroll_active(const tpp_model_t *model) {
     return (model != NULL && scroll_state_is_active(model->scroll.state));
+}
+
+bool tpp_model_pinch_active(const tpp_model_t *model) {
+    return (model != NULL && scroll_state_is_pinch_active(model->scroll.state));
 }
 
 bool tpp_model_in_momentum(const tpp_model_t *model) {

@@ -99,6 +99,16 @@ typedef struct {
     tpp_curve_t curve;
 } tpp_momentum_params_t;
 
+/* Two-finger pinch and rotation unlock thresholds and wide-span touchdown cap. */
+typedef struct {
+    double min_span_mm;
+    double max_touchdown_span_mm;
+    double distance_mm;
+    double rotate_deg;
+    double rotate_arc_mm;
+    double scroll_rel_ratio;
+} tpp_pinch_params_t;
+
 /* Async hardware telemetry demand and tap-verification timing ceilings. */
 typedef struct {
     double tap_verify_ceiling_s;      /* max grace wait from touchdown when tap_drag == false (default 0.080; 0 disables) */
@@ -116,6 +126,7 @@ typedef struct {
     tpp_pointer_params_t ptr;
     tpp_scroll_params_t scroll;
     tpp_momentum_params_t momentum;
+    tpp_pinch_params_t pinch;
     tpp_telemetry_params_t telemetry;
 } tpp_params_t;
 

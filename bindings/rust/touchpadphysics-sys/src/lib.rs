@@ -68,6 +68,9 @@ pub const TPP_EVENT_SCROLL_STOP: u32 = 4;
 pub const TPP_EVENT_GESTURE_SWIPE_BEGIN: u32 = 5;
 pub const TPP_EVENT_GESTURE_SWIPE_UPDATE: u32 = 6;
 pub const TPP_EVENT_GESTURE_SWIPE_END: u32 = 7;
+pub const TPP_EVENT_GESTURE_PINCH_BEGIN: u32 = 8;
+pub const TPP_EVENT_GESTURE_PINCH_UPDATE: u32 = 9;
+pub const TPP_EVENT_GESTURE_PINCH_END: u32 = 10;
 
 pub const TPP_SCROLL_STOP_NATURAL: u32 = 0;
 pub const TPP_SCROLL_STOP_TOUCH_CAUGHT: u32 = 1;
@@ -149,7 +152,7 @@ pub struct tpp_config_t {
     pub disable_while_typing: bool,
     pub left_handed: bool,
     pub middle_button_emulation: bool,
-    pub reserved: [u8; 1],
+    pub pinch_enabled: bool,
 }
 
 #[repr(C)]
@@ -254,6 +257,29 @@ pub struct tpp_event_gesture_swipe_end_t {
 }
 
 #[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_event_gesture_pinch_begin_t {
+    pub fingers: i32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_event_gesture_pinch_update_t {
+    pub dx_mm: f64,
+    pub dy_mm: f64,
+    pub scale: f64,
+    pub rotation_deg: f64,
+    pub fingers: i32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_event_gesture_pinch_end_t {
+    pub fingers: i32,
+    pub cancelled: bool,
+}
+
+#[repr(C)]
 #[derive(Copy, Clone)]
 pub union tpp_event_data_t {
     pub pointer_motion: tpp_event_pointer_motion_t,
@@ -263,6 +289,9 @@ pub union tpp_event_data_t {
     pub gesture_swipe_begin: tpp_event_gesture_swipe_begin_t,
     pub gesture_swipe_update: tpp_event_gesture_swipe_update_t,
     pub gesture_swipe_end: tpp_event_gesture_swipe_end_t,
+    pub gesture_pinch_begin: tpp_event_gesture_pinch_begin_t,
+    pub gesture_pinch_update: tpp_event_gesture_pinch_update_t,
+    pub gesture_pinch_end: tpp_event_gesture_pinch_end_t,
 }
 
 #[repr(C)]
@@ -498,7 +527,7 @@ mod tests {
         assert_eq!(offset_of!(tpp_config_t, disable_while_typing), 100);
         assert_eq!(offset_of!(tpp_config_t, left_handed), 101);
         assert_eq!(offset_of!(tpp_config_t, middle_button_emulation), 102);
-        assert_eq!(offset_of!(tpp_config_t, reserved), 103);
+        assert_eq!(offset_of!(tpp_config_t, pinch_enabled), 103);
 
         assert_eq!(size_of::<tpp_contact_t>(), 72);
         assert_eq!(offset_of!(tpp_contact_t, id), 0);
@@ -540,13 +569,25 @@ mod tests {
         assert_eq!(offset_of!(tpp_event_gesture_swipe_end_t, fingers), 0);
         assert_eq!(offset_of!(tpp_event_gesture_swipe_end_t, cancelled), 4);
 
-        assert_eq!(size_of::<tpp_event_data_t>(), 24);
-        assert_eq!(size_of::<tpp_event_t>(), 32);
+        assert_eq!(offset_of!(tpp_event_gesture_pinch_begin_t, fingers), 0);
+
+        assert_eq!(size_of::<tpp_event_gesture_pinch_update_t>(), 40);
+        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, dx_mm), 0);
+        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, dy_mm), 8);
+        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, scale), 16);
+        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, rotation_deg), 24);
+        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, fingers), 32);
+
+        assert_eq!(offset_of!(tpp_event_gesture_pinch_end_t, fingers), 0);
+        assert_eq!(offset_of!(tpp_event_gesture_pinch_end_t, cancelled), 4);
+
+        assert_eq!(size_of::<tpp_event_data_t>(), 40);
+        assert_eq!(size_of::<tpp_event_t>(), 48);
         assert_eq!(offset_of!(tpp_event_t, type_), 0);
         assert_eq!(offset_of!(tpp_event_t, reserved), 4);
         assert_eq!(offset_of!(tpp_event_t, data), 8);
 
-        assert_eq!(size_of::<tpp_event_batch_t>(), 520);
+        assert_eq!(size_of::<tpp_event_batch_t>(), 776);
         assert_eq!(offset_of!(tpp_event_batch_t, count), 0);
         assert_eq!(offset_of!(tpp_event_batch_t, overflow), 4);
         assert_eq!(offset_of!(tpp_event_batch_t, need_vsync_tick), 5);

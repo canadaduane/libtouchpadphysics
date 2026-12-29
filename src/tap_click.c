@@ -481,7 +481,8 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                       ctx->momentum_cancelled ||
                       phys_held ||
                       tap_middle_emu_waiting(tap) ||
-                      ctx->scroll_active;
+                      ctx->scroll_active ||
+                      ctx->pinch_active;
 
     int n_out = 0;
 

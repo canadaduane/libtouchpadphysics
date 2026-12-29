@@ -3141,9 +3141,185 @@ static void test_async_palm_telemetry_cancels_short_tap_and_manages_demand(void)
     tpp_engine_destroy(eng);
 }
 
+static void test_pinch_lifecycle_coalescing_and_cancellation(void) {
+    const uint64_t dt = 8000000ULL;
+    const uint64_t t0 = 1000000000ULL;
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    TPP_CHECK(cfg.pinch_enabled);
+
+    tpp_engine_t *eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    /* 1. Touchdown and expand past 2.0 mm -> PINCH_BEGIN(2), no redundant update on begin frame. */
+    tpp_contact_t cs[2] = {
+        tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 45.0, 36.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 65.0, 36.0, 0.6),
+    };
+    tpp_push_contacts(eng, t0, t0, cs, 2);
+    tpp_event_batch_t b = tick_vsync_at(eng, t0 + 16000000ULL);
+    TPP_CHECK_EQ_I64(batch_find_event(&b, TPP_EVENT_GESTURE_PINCH_BEGIN), -1);
+
+    cs[0].state = TPP_CONTACT_TOUCHING;
+    cs[1].state = TPP_CONTACT_TOUCHING;
+    cs[0].x_mm = 43.5;
+    cs[1].x_mm = 66.5; /* span 23 mm -> unlocks pinch */
+    tpp_push_contacts(eng, t0 + 3ULL * dt, t0 + 3ULL * dt, cs, 2);
+    b = tick_vsync_at(eng, t0 + 3ULL * dt + 16000000ULL);
+    int begin_idx = batch_find_event(&b, TPP_EVENT_GESTURE_PINCH_BEGIN);
+    TPP_REQUIRE(begin_idx >= 0);
+    TPP_CHECK_EQ_I64(b.events[begin_idx].data.gesture_pinch_begin.fingers, 2);
+    TPP_CHECK_EQ_I64(batch_find_event(&b, TPP_EVENT_GESTURE_PINCH_UPDATE), -1);
+
+    /* Two movement frames coalesced in one VSync tick sum dx/dy/rotation and keep latest scale. */
+    cs[0].x_mm = 42.5;
+    cs[0].y_mm = 37.0;
+    cs[1].x_mm = 68.5;
+    cs[1].y_mm = 37.0; /* centroid dx=+0.5, dy=-1.0, span=26 */
+    tpp_push_contacts(eng, t0 + 4ULL * dt, t0 + 4ULL * dt, cs, 2);
+    cs[0].x_mm = 41.5;
+    cs[0].y_mm = 39.0;
+    cs[1].x_mm = 70.5;
+    cs[1].y_mm = 39.0; /* centroid dx=+0.5 (total +1.0), dy=-2.0 (total -3.0), span=29 */
+    tpp_push_contacts(eng, t0 + 5ULL * dt, t0 + 5ULL * dt, cs, 2);
+    b = tick_vsync_at(eng, t0 + 5ULL * dt + 16000000ULL);
+    int upd_idx = batch_find_event(&b, TPP_EVENT_GESTURE_PINCH_UPDATE);
+    TPP_REQUIRE(upd_idx >= 0);
+    TPP_CHECK_NEAR(b.events[upd_idx].data.gesture_pinch_update.dx_mm, 1.0, 0.05);
+    TPP_CHECK_NEAR(b.events[upd_idx].data.gesture_pinch_update.dy_mm, -3.0, 0.05);
+    TPP_CHECK_NEAR(b.events[upd_idx].data.gesture_pinch_update.scale, 29.0 / 23.0, 0.02);
+
+    /* Stationary frame while active emits no redundant PINCH_UPDATE, and DWT does not kill it. */
+    tpp_notify_typing_activity(eng, t0 + 6ULL * dt);
+    tpp_push_contacts(eng, t0 + 6ULL * dt, t0 + 6ULL * dt, cs, 2);
+    b = tick_vsync_at(eng, t0 + 6ULL * dt + 16000000ULL);
+    TPP_CHECK_EQ_I64(batch_find_event(&b, TPP_EVENT_GESTURE_PINCH_UPDATE), -1);
+    TPP_CHECK_EQ_I64(batch_find_event(&b, TPP_EVENT_GESTURE_PINCH_END), -1);
+
+    /* 2-to-3 transition emits PINCH_END(cancelled=false) strictly before SWIPE_BEGIN(3). */
+    tpp_contact_t cs3[3] = {
+        cs[0],
+        cs[1],
+        tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 56.0, 50.0, 0.6),
+    };
+    tpp_push_contacts(eng, t0 + 7ULL * dt, t0 + 7ULL * dt, cs3, 3);
+    b = tick_vsync_at(eng, t0 + 7ULL * dt + 16000000ULL);
+    int pinch_end_idx = batch_find_event(&b, TPP_EVENT_GESTURE_PINCH_END);
+    int swipe_begin_idx = batch_find_event(&b, TPP_EVENT_GESTURE_SWIPE_BEGIN);
+    TPP_REQUIRE(pinch_end_idx >= 0);
+    TPP_REQUIRE(swipe_begin_idx >= 0);
+    TPP_CHECK(pinch_end_idx < swipe_begin_idx);
+    TPP_CHECK(!b.events[pinch_end_idx].data.gesture_pinch_end.cancelled);
+
+    /* Lift all to clear. */
+    uint64_t t1 = t0 + 20ULL * dt;
+    tpp_push_contacts(eng, t1, t1, NULL, 0);
+    tick_vsync_at(eng, t1 + 16000000ULL);
+
+    /* 2. Quick pinch disqualifies 2-finger tap (no BTN_RIGHT) and cancels on config disable. */
+    uint64_t t2 = t1 + 200000000ULL;
+    tpp_contact_t qp[2] = {
+        tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 45.0, 36.0, 0.6),
+        tpp_make_contact(11, TPP_CONTACT_MAKE_TOUCH, 65.0, 36.0, 0.6),
+    };
+    tpp_push_contacts(eng, t2, t2, qp, 2);
+    tick_vsync_at(eng, t2 + 16000000ULL);
+    qp[0].state = TPP_CONTACT_TOUCHING;
+    qp[1].state = TPP_CONTACT_TOUCHING;
+    qp[0].x_mm = 43.8;
+    qp[1].x_mm = 66.2;
+    tpp_push_contacts(eng, t2 + 3ULL * dt, t2 + 3ULL * dt, qp, 2);
+    b = tick_vsync_at(eng, t2 + 3ULL * dt + 16000000ULL);
+    TPP_REQUIRE(batch_find_event(&b, TPP_EVENT_GESTURE_PINCH_BEGIN) >= 0);
+
+    /* Lift within tap window -> PINCH_END(cancelled=false), zero BTN_RIGHT. */
+    tpp_push_contacts(eng, t2 + 5ULL * dt, t2 + 5ULL * dt, NULL, 0);
+    b = tick_vsync_at(eng, t2 + 5ULL * dt + 16000000ULL);
+    TPP_REQUIRE(batch_find_event(&b, TPP_EVENT_GESTURE_PINCH_END) >= 0);
+    TPP_CHECK_EQ_I64(batch_find_event(&b, TPP_EVENT_BUTTON), -1);
+    b = tick_vsync_at(eng, t2 + 300000000ULL);
+    TPP_CHECK_EQ_I64(batch_find_event(&b, TPP_EVENT_BUTTON), -1);
+
+    /* 3. Mid-pinch cancellation on physical click, config disable, and reset. */
+    uint64_t t3 = t2 + 500000000ULL;
+    tpp_contact_t c3[2] = {
+        tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 45.0, 36.0, 0.6),
+        tpp_make_contact(21, TPP_CONTACT_MAKE_TOUCH, 65.0, 36.0, 0.6),
+    };
+    tpp_push_contacts(eng, t3, t3, c3, 2);
+    tick_vsync_at(eng, t3 + 16000000ULL);
+    c3[0].state = TPP_CONTACT_TOUCHING;
+    c3[1].state = TPP_CONTACT_TOUCHING;
+    c3[0].x_mm = 43.0;
+    c3[1].x_mm = 67.0;
+    tpp_push_contacts(eng, t3 + 3ULL * dt, t3 + 3ULL * dt, c3, 2);
+    tick_vsync_at(eng, t3 + 3ULL * dt + 16000000ULL);
+
+    tpp_event_batch_t click_b = push_btn_at(eng, t3 + 4ULL * dt, TPP_BTN_LEFT, true);
+    int clk_end = batch_find_event(&click_b, TPP_EVENT_GESTURE_PINCH_END);
+    int clk_btn = batch_find_event(&click_b, TPP_EVENT_BUTTON);
+    TPP_REQUIRE(clk_end >= 0);
+    TPP_REQUIRE(clk_btn >= 0);
+    TPP_CHECK(clk_end < clk_btn);
+    TPP_CHECK(click_b.events[clk_end].data.gesture_pinch_end.cancelled);
+    push_btn_at(eng, t3 + 5ULL * dt, TPP_BTN_LEFT, false);
+    tpp_push_contacts(eng, t3 + 6ULL * dt, t3 + 6ULL * dt, NULL, 0);
+    tick_vsync_at(eng, t3 + 6ULL * dt + 16000000ULL);
+
+    /* Config disable cancels active pinch with cancelled = true. */
+    uint64_t t4 = t3 + 200000000ULL;
+    tpp_contact_t c4[2] = {
+        tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 45.0, 36.0, 0.6),
+        tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 65.0, 36.0, 0.6),
+    };
+    tpp_push_contacts(eng, t4, t4, c4, 2);
+    tick_vsync_at(eng, t4 + 16000000ULL);
+    c4[0].state = TPP_CONTACT_TOUCHING;
+    c4[1].state = TPP_CONTACT_TOUCHING;
+    c4[0].x_mm = 43.0;
+    c4[1].x_mm = 67.0;
+    tpp_push_contacts(eng, t4 + 3ULL * dt, t4 + 3ULL * dt, c4, 2);
+    tick_vsync_at(eng, t4 + 3ULL * dt + 16000000ULL);
+
+    cfg.pinch_enabled = false;
+    tpp_event_batch_t dis_b;
+    tpp_engine_set_config(eng, &cfg, &dis_b);
+    int dis_end = batch_find_event(&dis_b, TPP_EVENT_GESTURE_PINCH_END);
+    TPP_REQUIRE(dis_end >= 0);
+    TPP_CHECK(dis_b.events[dis_end].data.gesture_pinch_end.cancelled);
+
+    /* Re-enable, start pinch, and verify tpp_engine_reset() cancels with cancelled = true. */
+    tpp_push_contacts(eng, t4 + 5ULL * dt, t4 + 5ULL * dt, NULL, 0);
+    tick_vsync_at(eng, t4 + 5ULL * dt + 16000000ULL);
+    cfg.pinch_enabled = true;
+    tpp_engine_set_config(eng, &cfg, NULL);
+    uint64_t t5 = t4 + 200000000ULL;
+    tpp_contact_t c5[2] = {
+        tpp_make_contact(40, TPP_CONTACT_MAKE_TOUCH, 45.0, 36.0, 0.6),
+        tpp_make_contact(41, TPP_CONTACT_MAKE_TOUCH, 65.0, 36.0, 0.6),
+    };
+    tpp_push_contacts(eng, t5, t5, c5, 2);
+    tick_vsync_at(eng, t5 + 16000000ULL);
+    c5[0].state = TPP_CONTACT_TOUCHING;
+    c5[1].state = TPP_CONTACT_TOUCHING;
+    c5[0].x_mm = 43.0;
+    c5[1].x_mm = 67.0;
+    tpp_push_contacts(eng, t5 + 3ULL * dt, t5 + 3ULL * dt, c5, 2);
+    tick_vsync_at(eng, t5 + 3ULL * dt + 16000000ULL);
+
+    tpp_event_batch_t rst_b;
+    tpp_engine_reset(eng, &rst_b);
+    int rst_end = batch_find_event(&rst_b, TPP_EVENT_GESTURE_PINCH_END);
+    TPP_REQUIRE(rst_end >= 0);
+    TPP_CHECK(rst_b.events[rst_end].data.gesture_pinch_end.cancelled);
+
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
+    TPP_RUN_TEST(test_pinch_lifecycle_coalescing_and_cancellation);
     TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);
     TPP_RUN_TEST(test_flat_accel_scroll_methods_and_resting_thumb);
     TPP_RUN_TEST(test_edge_scroll_and_thumb_interaction_contracts);

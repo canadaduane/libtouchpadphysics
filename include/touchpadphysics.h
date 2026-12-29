@@ -111,7 +111,7 @@ typedef struct {
     bool disable_while_typing;       /* default true */
     bool left_handed;                /* default false; swaps physical/softbutton left and right (not taps or clickfinger) */
     bool middle_button_emulation;    /* default false; 50 ms L+R chord on 2-button pads, or 2-zone L+R on BUTTON_AREAS clickpads */
-    uint8_t reserved[1];             /* always 0 */
+    bool pinch_enabled;              /* default true; enables 2-finger pinch and rotation gestures */
 } tpp_config_t;
 
 typedef enum {
@@ -193,7 +193,10 @@ typedef enum {
     TPP_EVENT_SCROLL_STOP = 4,
     TPP_EVENT_GESTURE_SWIPE_BEGIN = 5,
     TPP_EVENT_GESTURE_SWIPE_UPDATE = 6,
-    TPP_EVENT_GESTURE_SWIPE_END = 7
+    TPP_EVENT_GESTURE_SWIPE_END = 7,
+    TPP_EVENT_GESTURE_PINCH_BEGIN = 8,
+    TPP_EVENT_GESTURE_PINCH_UPDATE = 9,
+    TPP_EVENT_GESTURE_PINCH_END = 10
 } tpp_event_type_t;
 
 typedef enum {
@@ -248,6 +251,23 @@ typedef struct {
     bool cancelled;                   /* true on reset or interruption */
 } tpp_event_gesture_swipe_end_t;
 
+typedef struct {
+    int32_t fingers;                  /* >= 2 */
+} tpp_event_gesture_pinch_begin_t;
+
+typedef struct {
+    double dx_mm;                     /* physical centroid delta in mm (+x right) */
+    double dy_mm;                     /* physical centroid delta in mm (+y down) */
+    double scale;                     /* cumulative scale relative to pinch begin (> 0.0, starts at 1.0) */
+    double rotation_deg;              /* incremental clockwise angle delta in degrees */
+    int32_t fingers;                  /* >= 2 */
+} tpp_event_gesture_pinch_update_t;
+
+typedef struct {
+    int32_t fingers;                  /* retained active finger count (>= 2) */
+    bool cancelled;                   /* true on reset, config disable, or physical click */
+} tpp_event_gesture_pinch_end_t;
+
 typedef union {
     tpp_event_pointer_motion_t pointer_motion;
     tpp_event_button_t button;
@@ -256,6 +276,9 @@ typedef union {
     tpp_event_gesture_swipe_begin_t gesture_swipe_begin;
     tpp_event_gesture_swipe_update_t gesture_swipe_update;
     tpp_event_gesture_swipe_end_t gesture_swipe_end;
+    tpp_event_gesture_pinch_begin_t gesture_pinch_begin;
+    tpp_event_gesture_pinch_update_t gesture_pinch_update;
+    tpp_event_gesture_pinch_end_t gesture_pinch_end;
 } tpp_event_data_t;
 
 typedef struct {
@@ -270,6 +293,8 @@ typedef struct {
  * - scroll: Wayland logical pixels (+x right, +y down) for WL_POINTER_AXIS_SOURCE_FINGER;
  *   setting natural_scroll = false negates both scroll axes.
  * - gesture_swipe_update: 1:1 physical centroid delta in mm (+x right, +y down).
+ * - gesture_pinch_update: 1:1 physical centroid delta in mm (+x right, +y down),
+ *   cumulative scale relative to pinch begin (> 0.0), and incremental clockwise rotation in degrees.
  */
 typedef struct {
     uint32_t count;                   /* populated entries in events[0..count-1] */
@@ -289,6 +314,7 @@ _Static_assert(sizeof(tpp_device_info_t) == 48, "tpp_device_info_t size mismatch
 _Static_assert(offsetof(tpp_config_t, pointer_touchdown_mm) == 48, "tpp_config_t.pointer_touchdown_mm offset mismatch");
 _Static_assert(offsetof(tpp_config_t, scroll_touchdown_mm) == 56, "tpp_config_t.scroll_touchdown_mm offset mismatch");
 _Static_assert(offsetof(tpp_config_t, reversal_cushion_mm) == 64, "tpp_config_t.reversal_cushion_mm offset mismatch");
+_Static_assert(offsetof(tpp_config_t, pinch_enabled) == 103, "tpp_config_t.pinch_enabled offset mismatch");
 _Static_assert(sizeof(tpp_config_t) == 104, "tpp_config_t size mismatch");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id offset mismatch");
 _Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state offset mismatch");
@@ -303,9 +329,9 @@ _Static_assert(offsetof(tpp_contact_t, orientation_rad) == 56, "tpp_contact_t.or
 _Static_assert(offsetof(tpp_contact_t, pressure) == 64, "tpp_contact_t.pressure offset mismatch");
 _Static_assert(sizeof(tpp_contact_t) == 72, "tpp_contact_t size mismatch");
 _Static_assert(offsetof(tpp_event_t, data) == 8, "tpp_event_t.data offset mismatch");
-_Static_assert(sizeof(tpp_event_t) == 32, "tpp_event_t size mismatch");
+_Static_assert(sizeof(tpp_event_t) == 48, "tpp_event_t size mismatch");
 _Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events offset mismatch");
-_Static_assert(sizeof(tpp_event_batch_t) == 520, "tpp_event_batch_t size mismatch");
+_Static_assert(sizeof(tpp_event_batch_t) == 776, "tpp_event_batch_t size mismatch");
 _Static_assert(offsetof(tpp_telemetry_target_t, contact_id) == 0, "tpp_telemetry_target_t.contact_id offset mismatch");
 _Static_assert(offsetof(tpp_telemetry_target_t, reason) == 4, "tpp_telemetry_target_t.reason offset mismatch");
 _Static_assert(offsetof(tpp_telemetry_target_t, wanted_flags) == 8, "tpp_telemetry_target_t.wanted_flags offset mismatch");
@@ -358,8 +384,8 @@ TPP_API void tpp_engine_destroy(tpp_engine_t *eng);
 /* Update runtime configuration without resetting active contacts.
  * Ignores cfg if NULL or if tpp_config_validate(cfg) is false, preserving the prior valid config.
  * Emits cleanup events into out if changing scroll_method or multifinger_drag or disabling
- * momentum or tap-drag stops an active interaction (switching to TPP_SCROLL_NONE also cancels
- * coasting momentum).
+ * momentum, tap-drag, or pinch stops an active interaction (switching to TPP_SCROLL_NONE also
+ * cancels coasting momentum).
  * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
 TPP_API bool tpp_engine_set_config(tpp_engine_t *eng,

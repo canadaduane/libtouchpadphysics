@@ -48,6 +48,7 @@ typedef enum {
 typedef struct {
     int eligible_fingers;
     bool scroll_active;
+    bool pinch_active;
     bool had_momentum_before;
     bool momentum_cancelled;
     const int32_t *palm_locked_ids;
