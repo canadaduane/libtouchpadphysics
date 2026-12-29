@@ -51,7 +51,7 @@ libtouchpadphysics/
       touchpadphysics-hardware/   # Optional safe Rust companion crate compiling hardware/ assists
   tests/
     tpp_test.h                    # Minimal dependency-free C11 test macros and contact helper
-    test_evdev_decoder.c          # Slot tracking, Y-flip, SYN_DROPPED resync, ABI layout asserts
+    test_evdev_decoder.c          # Slot tracking, Y-flip, SYN_DROPPED resync, Linux probe capability parsing
     test_physics_model.c          # FSMs 1 to 5 unit tests and synthetic 40 to 240 Hz / VRR invariance
     test_resampler.c              # VSync lookback resampling, ring recovery, max_out, zero/same-ts transitions
     test_tap_click.c              # Standalone button arbiter, verify window, tap-and-drag, drag-lock, click methods, middle-button emu
