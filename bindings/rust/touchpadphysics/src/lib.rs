@@ -22,7 +22,7 @@ pub const DEFAULT_LOOKBACK_NS: u64 = sys::TPP_DEFAULT_LOOKBACK_NS;
 ///
 /// Both `width_mm` and `height_mm` must be finite and greater than zero. Setting `lookback_ns`
 /// to `0` applies [`DEFAULT_LOOKBACK_NS`]. `x_counts` and `y_counts` hold the logical axis spans
-/// (`max - min`) for coarse-sensor scroll smoothing; `0` disables smoothing on that axis.
+/// (`max - min`) for coarse-sensor quantization smoothing; `0` disables smoothing on that axis.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct DeviceInfo {
     pub width_mm: f64,

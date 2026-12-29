@@ -90,16 +90,16 @@ evdev SYN_REPORT (40 to 240 Hz, ev_time_ns)
         ▼
 Display VSync tick (60 to 240 Hz / VRR, target_present_ns)
   ├─> FSM 1: Contact tracker (edge palm rejection, oversized palm lock, resting-thumb suppression,
-  │          right-edge scroll zone, scroll lockout)
+  │          right-edge scroll zone, scroll lockout, per-contact quantization-box smoothing on
+  │          coarse sensors (> 0.025 mm/count))
   ├─> FSM 2: Mode router (IDLE / POINTER / SCROLL / EDGE_SCROLL / 3+ GESTURE / MULTIFINGER_DRAG,
   │          two-finger span check)
   ├─> FSM 3: Single-finger pointer (touchdown breakout, click stability lock, landing-bloom
   │          re-anchor, ±0.1875 mm direction-reversal cushion, adaptive 3-segment curve or flat gain)
   ├─> FSM 4: Scroll & inertial momentum (mutually exclusive hold, active, and momentum states;
   │          two-finger 2D or single-finger right-edge vertical; 1.62 mm start threshold,
-  │          bezel holdoff, slow-scroll jitter smoothing on coarse sensors (> 0.025 mm/count),
-  │          ±0.1875 mm direction-reversal cushion, slow-scroll floor, launch-speed averaging;
-  │          50 ms launch transition, tau = 0.204 s exponential coast, deceleration cap,
+  │          bezel holdoff, ±0.1875 mm direction-reversal cushion, slow-scroll floor, launch-speed
+  │          averaging; 50 ms launch transition, tau = 0.204 s exponential coast, deceleration cap,
   │          <= 2 ms sub-stepped integration, touch/modifier/focus cancel)
   ├─> FSM 5: Multi-finger drag (3-finger or 4-finger drag; 20 ms / 1.8 mm arming holdoff,
   │          3->2 continuity without span collapse, 40 ms lift debounce, clutching wait-release
@@ -151,7 +151,7 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 
 | Type | Role and key invariants |
 | --- | --- |
-| `tpp_device_info_t` | Pad dimensions (`width_mm`, `height_mm > 0`), optional `lookback_ns` (`0` uses `8.5 ms`), `is_clickpad`, and logical axis spans (`x_counts`, `y_counts`; `0` disables slow-scroll jitter smoothing on that axis; `40` bytes). Zero-initialize (`= {0}`) before setting required fields. |
+| `tpp_device_info_t` | Pad dimensions (`width_mm`, `height_mm > 0`), optional `lookback_ns` (`0` uses `8.5 ms`), `is_clickpad`, and logical axis spans (`x_counts`, `y_counts`; `0` disables coarse-sensor quantization smoothing on that axis; `40` bytes). Zero-initialize (`= {0}`) before setting required fields. |
 | `tpp_config_t` | Runtime user settings (`80` bytes; validated by `tpp_config_validate()`). Grouped below by domain. |
 | `tpp_contact_t` / `tpp_contact_state_t` / `tpp_contact_flags_t` | One multitouch contact (`id`, `state`, `flags`, `x_mm`, `y_mm`, `size`, `major_mm`, `minor_mm`, `orientation_rad`, `pressure`; `72` bytes). Presence flags (`HAS_SIZE`, `HAS_ELLIPSE`, `HAS_ORIENTATION`, `HAS_PRESSURE`, `FW_PALM`) mark which fields carry real measurements without fake sentinels. Emit `TPP_CONTACT_MAKE_TOUCH` on first touch frame, then `TPP_CONTACT_TOUCHING`. |
 | `tpp_telemetry_demand_t` / `tpp_contact_telemetry_t` | Pure temporal contract between the zero-syscall core and optional async hardware assist drivers (`488` bytes and `48` bytes). Demand targets carry host monotonic `touchdown_ns` and `deadline_ns` ceilings; telemetry items deliver `major_mm`, `minor_mm`, `orientation_rad`, and calibrated `pressure`. |
@@ -190,7 +190,7 @@ Every mutating function taking `tpp_event_batch_t *out` accepts `out == NULL` (s
 
 ### Advanced physics tuning ([include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h))
 
-Callers that tune low-level physics parameters or run conformance checks can include [include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h), which defines `tpp_curve_t`, five parameter sub-structs (`tpp_palm_params_t`, `tpp_pointer_params_t`, `tpp_scroll_params_t`, `tpp_momentum_params_t`, `tpp_telemetry_params_t`), `tpp_params_t`, and explicit `sizeof`-checked, validated accessors:
+Callers that tune low-level physics parameters or run conformance checks can include [include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h), which defines `tpp_curve_t`, six parameter sub-structs (`tpp_palm_params_t`, `tpp_smooth_params_t`, `tpp_pointer_params_t`, `tpp_scroll_params_t`, `tpp_momentum_params_t`, `tpp_telemetry_params_t`), `tpp_params_t`, and explicit `sizeof`-checked, validated accessors:
 * `bool tpp_params_default(tpp_params_t *params, size_t params_size)`
 * `bool tpp_params_validate(const tpp_params_t *params)`
 * `bool tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out, size_t out_size)`
