@@ -190,14 +190,16 @@ static double eval_scroll_gain(const tpp_scroll_params_t *scroll_params, double 
 static double momentum_decel_pt_s2(const tpp_momentum_params_t *mom_params, double speed_pt_s) {
     double tau_s = mom_params->tau_s;
     if (mom_params->tau_tail_s > 0.0 &&
-        mom_params->tau_v_hi_pt_s > mom_params->tau_v_lo_pt_s) {
-        double blend = smoothstep(mom_params->tau_v_lo_pt_s, mom_params->tau_v_hi_pt_s, speed_pt_s);
+        mom_params->tau_speed_hi_pt_s > mom_params->tau_speed_lo_pt_s) {
+        double blend = smoothstep(mom_params->tau_speed_lo_pt_s,
+                                  mom_params->tau_speed_hi_pt_s,
+                                  speed_pt_s);
         tau_s = mom_params->tau_tail_s + blend * (tau_s - mom_params->tau_tail_s);
     }
     if (!(tau_s >= 1e-4)) tau_s = 1e-4;
     double decel = speed_pt_s / tau_s;
-    if (mom_params->decel_max > 0.0 && decel > mom_params->decel_max) {
-        decel = mom_params->decel_max;
+    if (mom_params->decel_max_pt_s2 > 0.0 && decel > mom_params->decel_max_pt_s2) {
+        decel = mom_params->decel_max_pt_s2;
     }
     return decel;
 }
@@ -210,11 +212,12 @@ static double momentum_ramp_scale(const tpp_momentum_params_t *mom_params,
     }
     double progress = clamp_d(elapsed_s / mom_params->ramp_s, 0.0, 1.0);
     double start_scale = mom_params->ramp_start;
-    if (mom_params->ramp_v_slope > 0.0 && launch_speed_pt_s > mom_params->ramp_v_knee_pt_s) {
-        start_scale += mom_params->ramp_v_slope *
-                       (launch_speed_pt_s - mom_params->ramp_v_knee_pt_s);
-        if (mom_params->ramp_s0_max > 0.0 && start_scale > mom_params->ramp_s0_max) {
-            start_scale = mom_params->ramp_s0_max;
+    if (mom_params->ramp_speed_slope > 0.0 &&
+        launch_speed_pt_s > mom_params->ramp_speed_knee_pt_s) {
+        start_scale += mom_params->ramp_speed_slope *
+                       (launch_speed_pt_s - mom_params->ramp_speed_knee_pt_s);
+        if (mom_params->ramp_start_max > 0.0 && start_scale > mom_params->ramp_start_max) {
+            start_scale = mom_params->ramp_start_max;
         }
     }
     return start_scale + (1.0 - start_scale) * progress;
@@ -275,8 +278,8 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->smooth.cutoff_slope = 0.35;
 
     params->ptr.touchdown_fast_mm = 0.25;
-    params->ptr.touchdown_v_lo = 15.0;
-    params->ptr.touchdown_v_hi = 80.0;
+    params->ptr.touchdown_speed_lo_mm_s = 15.0;
+    params->ptr.touchdown_speed_hi_mm_s = 80.0;
     params->ptr.holdoff_s = 0.014;
     params->ptr.click_breakout_mm = 2.2;
     params->ptr.click_ramp_s = 0.24;
@@ -299,7 +302,7 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->scroll.bezel_swipe_y_mm = 1.4;
     params->scroll.bezel_swipe_orig_mm = 1.35;
     params->scroll.bezel_swipe_dt_s = 0.014;
-    params->scroll.bezel_swipe_v_mm_s = 21.0;
+    params->scroll.bezel_swipe_speed_mm_s = 21.0;
     params->scroll.bezel_holdoff_s = 0.122;
     params->scroll.break_min_size = 0.115;
     params->scroll.peel_min_size = 0.18;
@@ -329,14 +332,14 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->momentum.max_speed_pt_s = 28000.0;
     params->momentum.ramp_s = 0.050;
     params->momentum.ramp_start = 0.72;
-    params->momentum.ramp_v_knee_pt_s = 4000.0;
-    params->momentum.ramp_v_slope = 0.00010;
-    params->momentum.ramp_s0_max = 1.60;
+    params->momentum.ramp_speed_knee_pt_s = 4000.0;
+    params->momentum.ramp_speed_slope = 0.00010;
+    params->momentum.ramp_start_max = 1.60;
     params->momentum.tau_s = 0.204;
     params->momentum.tau_tail_s = 0.134;
-    params->momentum.tau_v_lo_pt_s = 55.0;
-    params->momentum.tau_v_hi_pt_s = 260.0;
-    params->momentum.decel_max = 19500.0;
+    params->momentum.tau_speed_lo_pt_s = 55.0;
+    params->momentum.tau_speed_hi_pt_s = 260.0;
+    params->momentum.decel_max_pt_s2 = 19500.0;
     params->momentum.stop_pt_s = 11.0;
     params->momentum.curve.x_scale = 0.255;
     params->momentum.curve.out_dpi = 99.0;
@@ -360,8 +363,8 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     return true;
 }
 
-bool tpp_params_validate(const tpp_params_t *params) {
-    if (!params) return false;
+bool tpp_params_validate(const tpp_params_t *params, size_t params_size) {
+    if (!params || params_size != sizeof(tpp_params_t)) return false;
 
     const tpp_palm_params_t *palm = &params->palm;
     if (!is_nonneg(palm->edge_x_mm) ||
@@ -382,9 +385,9 @@ bool tpp_params_validate(const tpp_params_t *params) {
 
     const tpp_pointer_params_t *ptr = &params->ptr;
     if (!is_nonneg(ptr->touchdown_fast_mm) ||
-        !is_nonneg(ptr->touchdown_v_lo) ||
-        !is_nonneg(ptr->touchdown_v_hi) ||
-        ptr->touchdown_v_hi < ptr->touchdown_v_lo ||
+        !is_nonneg(ptr->touchdown_speed_lo_mm_s) ||
+        !is_nonneg(ptr->touchdown_speed_hi_mm_s) ||
+        ptr->touchdown_speed_hi_mm_s < ptr->touchdown_speed_lo_mm_s ||
         !is_nonneg(ptr->holdoff_s) ||
         !is_nonneg(ptr->click_breakout_mm) ||
         !is_nonneg(ptr->click_ramp_s) ||
@@ -403,7 +406,7 @@ bool tpp_params_validate(const tpp_params_t *params) {
         !is_nonneg(scroll->bezel_swipe_y_mm) ||
         !is_nonneg(scroll->bezel_swipe_orig_mm) ||
         !is_nonneg(scroll->bezel_swipe_dt_s) ||
-        !is_nonneg(scroll->bezel_swipe_v_mm_s) ||
+        !is_nonneg(scroll->bezel_swipe_speed_mm_s) ||
         !is_nonneg(scroll->bezel_holdoff_s) ||
         !is_nonneg(scroll->break_min_size) ||
         !is_nonneg(scroll->peel_min_size) ||
@@ -428,15 +431,16 @@ bool tpp_params_validate(const tpp_params_t *params) {
         !is_pos(momentum->max_speed_pt_s) ||
         !is_nonneg(momentum->ramp_s) ||
         !is_nonneg(momentum->ramp_start) ||
-        !is_nonneg(momentum->ramp_v_knee_pt_s) ||
-        !is_nonneg(momentum->ramp_v_slope) ||
-        !is_nonneg(momentum->ramp_s0_max) ||
+        !is_nonneg(momentum->ramp_speed_knee_pt_s) ||
+        !is_nonneg(momentum->ramp_speed_slope) ||
+        !is_nonneg(momentum->ramp_start_max) ||
+        (momentum->ramp_start_max > 0.0 && momentum->ramp_start_max < momentum->ramp_start) ||
         !is_pos(momentum->tau_s) ||
         !is_nonneg(momentum->tau_tail_s) ||
-        !is_nonneg(momentum->tau_v_lo_pt_s) ||
-        !is_nonneg(momentum->tau_v_hi_pt_s) ||
-        momentum->tau_v_hi_pt_s < momentum->tau_v_lo_pt_s ||
-        !is_nonneg(momentum->decel_max) ||
+        !is_nonneg(momentum->tau_speed_lo_pt_s) ||
+        !is_nonneg(momentum->tau_speed_hi_pt_s) ||
+        momentum->tau_speed_hi_pt_s < momentum->tau_speed_lo_pt_s ||
+        !is_nonneg(momentum->decel_max_pt_s2) ||
         !is_nonneg(momentum->stop_pt_s) ||
         !validate_curve(&momentum->curve)) {
         return false;
@@ -1469,9 +1473,10 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
                 inst_speed_mm_s < ptr_params->bloom_max_mm_s) {
                 ptr->track.anchor_mm = pos;
             } else {
-                double speed_span = ptr_params->touchdown_v_hi - ptr_params->touchdown_v_lo;
+                double speed_span =
+                    ptr_params->touchdown_speed_hi_mm_s - ptr_params->touchdown_speed_lo_mm_s;
                 double speed_blend = (speed_span > 1e-6)
-                    ? clamp_d((inst_speed_mm_s - ptr_params->touchdown_v_lo) / speed_span,
+                    ? clamp_d((inst_speed_mm_s - ptr_params->touchdown_speed_lo_mm_s) / speed_span,
                               0.0, 1.0)
                     : 0.0;
                 double touchdown_radius_mm = deadband->ptr_touchdown_mm +
@@ -1714,10 +1719,10 @@ static bool classify_bezel_quarantine(const tpp_pad_geometry_t *geom,
         max_birth_y_mm - scroll_params->bezel_swipe_dt_s *
         ((avg_entry_vy_mm_s > 0.0) ? avg_entry_vy_mm_s : 0.0);
 
-    return (scroll_params->bezel_swipe_v_mm_s > 0.0 &&
+    return (scroll_params->bezel_swipe_speed_mm_s > 0.0 &&
             min_birth_y_mm <= scroll_params->bezel_swipe_y_mm &&
             projected_origin_y_mm <= scroll_params->bezel_swipe_orig_mm &&
-            max_entry_vy_mm_s >= scroll_params->bezel_swipe_v_mm_s);
+            max_entry_vy_mm_s >= scroll_params->bezel_swipe_speed_mm_s);
 }
 
 static bool same_contact_pair(const int32_t a[2], int32_t id0, int32_t id1) {

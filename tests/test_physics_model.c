@@ -867,13 +867,13 @@ static double run_peel_flick(bool add_tail_frame, double tail_size, double tail_
     return out_lift.momentum_speed_pt_s;
 }
 
-static void run_decel_cap_coast(double decel_max,
+static void run_decel_cap_coast(double decel_max_pt_s2,
                                 double *launch_v_out,
                                 double *speed_after_window_out,
                                 double *coast_dist_out) {
     tpp_params_t params;
     TPP_CHECK(tpp_params_default(&params, sizeof(params)));
-    params.momentum.decel_max = decel_max;
+    params.momentum.decel_max_pt_s2 = decel_max_pt_s2;
 
     tpp_model_t m;
     tpp_model_init(&m, 156.0, 96.0, true, &params);
@@ -961,10 +961,10 @@ static void test_momentum_axis_lock_peel_and_caps(void) {
     TPP_CHECK(out_fast_lift.momentum_speed_pt_s <= default_params.momentum.max_speed_pt_s + 1e-9);
     TPP_CHECK_NEAR(out_fast_lift.momentum_speed_pt_s, default_params.momentum.max_speed_pt_s, 1e-6);
 
-    /* Deceleration cap: lower decel_max slows initial speed drop and extends coast distance. */
+    /* Deceleration cap: lower decel_max_pt_s2 slows initial speed drop and extends coast distance. */
     double launch_default = 0.0, speed_default = 0.0, dist_default = 0.0;
     double launch_capped = 0.0, speed_capped = 0.0, dist_capped = 0.0;
-    run_decel_cap_coast(default_params.momentum.decel_max,
+    run_decel_cap_coast(default_params.momentum.decel_max_pt_s2,
                         &launch_default, &speed_default, &dist_default);
     run_decel_cap_coast(5000.0,
                         &launch_capped, &speed_capped, &dist_capped);
@@ -1090,120 +1090,127 @@ static void test_params_validate(void) {
 
     TPP_CHECK(tpp_params_default(&p, sizeof(p)));
     TPP_CHECK(!p.scroll.quantize_integers);
-    TPP_CHECK(tpp_params_validate(&p));
-    TPP_CHECK(!tpp_params_validate(NULL));
+    TPP_CHECK(tpp_params_validate(&p, sizeof(p)));
+    TPP_CHECK(!tpp_params_validate(NULL, sizeof(p)));
+    TPP_CHECK(!tpp_params_validate(&p, 0));
+    TPP_CHECK(!tpp_params_validate(&p, sizeof(p) - 1));
 
     /* Disable sentinels are valid. */
     tpp_params_t ok = p;
     ok.momentum.tau_tail_s = 0.0;
-    ok.momentum.decel_max = 0.0;
+    ok.momentum.decel_max_pt_s2 = 0.0;
+    ok.momentum.ramp_start_max = 0.0;
     ok.momentum.stop_pt_s = 0.0;
     ok.palm.edge_x_mm = 0.0;
     ok.smooth.min_step_mm = 0.0;
     ok.smooth.min_cutoff_hz = 0.0;
     ok.smooth.cutoff_slope = 0.0;
-    TPP_CHECK(tpp_params_validate(&ok));
+    TPP_CHECK(tpp_params_validate(&ok, sizeof(ok)));
 
     /* NaN / Inf rejected. */
     tpp_params_t bad = p;
     bad.palm.edge_x_mm = NAN;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.ptr.click_breakout_mm = INFINITY;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     /* Strictly positive bounds. */
     bad = p;
     bad.momentum.tau_s = 0.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.momentum.tau_s = -0.1;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.momentum.max_speed_pt_s = 0.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     /* Curve bounds. */
     bad = p;
     bad.ptr.curve.x_scale = 0.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.scroll.curve.out_dpi = -1.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.momentum.curve.lin = -0.1;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.ptr.curve.troot = bad.ptr.curve.tlin - 0.1;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.ptr.curve.max_gain = ((bad.ptr.curve.out_dpi / 25.4) * bad.ptr.curve.lin) - 0.01;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
-    /* Inverted velocity / time ranges and negative margins. */
+    /* Inverted speed / time / cap ranges and negative margins. */
     bad = p;
-    bad.ptr.touchdown_v_hi = bad.ptr.touchdown_v_lo - 1.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    bad.ptr.touchdown_speed_hi_mm_s = bad.ptr.touchdown_speed_lo_mm_s - 1.0;
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.momentum.launch_slow_t_hi_s = bad.momentum.launch_slow_t_lo_s - 0.01;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
-    bad.momentum.tau_v_hi_pt_s = bad.momentum.tau_v_lo_pt_s - 1.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    bad.momentum.tau_speed_hi_pt_s = bad.momentum.tau_speed_lo_pt_s - 1.0;
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
+
+    bad = p;
+    bad.momentum.ramp_start_max = bad.momentum.ramp_start - 0.05;
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.scroll.holdoff_s = -0.001;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     /* Per-contact quantization smoothing parameters must be finite and non-negative. */
     const double invalid_vals[3] = { -0.001, NAN, INFINITY };
     for (int i = 0; i < 3; i++) {
         bad = p;
         bad.smooth.min_step_mm = invalid_vals[i];
-        TPP_CHECK(!tpp_params_validate(&bad));
+        TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
         bad = p;
         bad.smooth.min_cutoff_hz = invalid_vals[i];
-        TPP_CHECK(!tpp_params_validate(&bad));
+        TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
         bad = p;
         bad.smooth.cutoff_slope = invalid_vals[i];
-        TPP_CHECK(!tpp_params_validate(&bad));
+        TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
     }
 
     /* Pinch parameters require positive thresholds and non-negative max_touchdown_span_mm. */
     bad = p;
     bad.pinch.min_span_mm = 0.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.pinch.max_touchdown_span_mm = -1.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.pinch.distance_mm = 0.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.pinch.rotate_deg = 0.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.pinch.rotate_arc_mm = 0.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     bad = p;
     bad.pinch.scroll_rel_ratio = 0.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 }
 
 static double run_pointer_sweep(tpp_accel_profile_t profile, double speed_mm_s) {
@@ -2350,10 +2357,10 @@ static void test_physical_ellipse_pressure_and_fw_palm_rejection(void) {
 
     tpp_params_t bad = p;
     bad.palm.max_major_mm = -1.0;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
     bad = p;
     bad.palm.min_pressure = NAN;
-    TPP_CHECK(!tpp_params_validate(&bad));
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 
     /* 1. FW_PALM locks out regardless of normal size or ellipse. */
     tpp_model_t m;
@@ -2473,7 +2480,7 @@ static void test_deadband_config_and_firmware_compensation(void) {
     p = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 50.0, 35.0, 0.0);
     feed(&m, t0, t0, &p, 1);
     p.state = TPP_CONTACT_TOUCHING;
-    p.x_mm = 50.18; /* 0.18 mm in 2 ms => 90 mm/s (> touchdown_v_hi), > 0.15 mm but < 0.25 mm */
+    p.x_mm = 50.18; /* 0.18 mm in 2 ms => 90 mm/s (> touchdown_speed_hi_mm_s), > 0.15 mm but < 0.25 mm */
     feed(&m, t0 + 16000000ULL, t0 + 16000000ULL, &p, 1);
     p.x_mm = 50.20; /* still < 0.25 mm, >= 0.15 mm, high speed in last step */
     feed(&m, t0 + 18000000ULL, t0 + 18000000ULL, &p, 1);

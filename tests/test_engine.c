@@ -1594,12 +1594,15 @@ static void test_tuning_params_validation_and_isolation(void) {
 
     TPP_CHECK(tpp_engine_get_params(eng, &p, sizeof(p)));
     TPP_CHECK(!p.scroll.quantize_integers);
+    TPP_CHECK(tpp_params_validate(&p, sizeof(p)));
+    TPP_CHECK(!tpp_params_validate(&p, 0));
+    TPP_CHECK(!tpp_params_validate(&p, sizeof(p) - 1));
 
     /* Apply a valid custom tuning change (including 0.0 disable sentinels). */
     tpp_params_t tuned = p;
     tuned.ptr.click_breakout_mm = 2.5;
     tuned.momentum.tau_tail_s = 0.0;
-    tuned.momentum.decel_max = 0.0;
+    tuned.momentum.decel_max_pt_s2 = 0.0;
     TPP_CHECK(!tpp_engine_set_params(eng, &tuned, 0));
     TPP_CHECK(!tpp_engine_set_params(eng, &tuned, sizeof(tuned) - 1));
     TPP_CHECK(tpp_engine_set_params(eng, &tuned, sizeof(tuned)));
@@ -1608,7 +1611,7 @@ static void test_tuning_params_validation_and_isolation(void) {
     TPP_CHECK(tpp_engine_get_params(eng, &readback, sizeof(readback)));
     TPP_CHECK_NEAR(readback.ptr.click_breakout_mm, 2.5, 1e-9);
     TPP_CHECK_NEAR(readback.momentum.tau_tail_s, 0.0, 1e-9);
-    TPP_CHECK_NEAR(readback.momentum.decel_max, 0.0, 1e-9);
+    TPP_CHECK_NEAR(readback.momentum.decel_max_pt_s2, 0.0, 1e-9);
 
     /* 2. Invalid params fail atomically without mutating live params. */
     tpp_params_t bad = tuned;

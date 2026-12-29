@@ -915,8 +915,7 @@ bool tpp_engine_get_params(const tpp_engine_t *engine,
 bool tpp_engine_set_params(tpp_engine_t *engine,
                            const tpp_params_t *params,
                            size_t params_size) {
-    if (!engine || !params || params_size != sizeof(tpp_params_t)) return false;
-    if (!tpp_params_validate(params)) return false;
+    if (!engine || !tpp_params_validate(params, params_size)) return false;
     engine->model.params = *params;
     refresh_verify_window(engine);
     return true;
