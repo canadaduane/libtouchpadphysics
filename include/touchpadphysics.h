@@ -132,6 +132,11 @@ typedef enum {
     TPP_CONTACT_FW_PALM         = 1U << 4  /* firmware explicitly classified this contact as a palm */
 } tpp_contact_flags_t;
 
+/* Valid tpp_contact_flags_t bits accepted on tpp_contact_telemetry_t (HAS_SIZE is ignored). */
+#define TPP_CONTACT_TELEMETRY_FLAGS_MASK \
+    (TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_ORIENTATION | \
+     TPP_CONTACT_HAS_PRESSURE | TPP_CONTACT_FW_PALM)
+
 typedef struct {
     int32_t id;                  /* unique per finger touch until lift-off */
     uint32_t state;              /* tpp_contact_state_t value; emit MAKE_TOUCH on first touch frame, then TOUCHING */
@@ -170,7 +175,7 @@ typedef struct {
 
 typedef struct {
     int32_t contact_id;          /* matches tpp_contact_t.id */
-    uint32_t flags;              /* bitmask of tpp_contact_flags_t */
+    uint32_t flags;              /* bitmask of TPP_CONTACT_TELEMETRY_FLAGS_MASK (HAS_SIZE is ignored) */
     uint64_t sample_time_ns;     /* host CLOCK_MONOTONIC sensor capture timestamp */
     double major_mm;             /* contact ellipse major axis in mm (valid if HAS_ELLIPSE) */
     double minor_mm;             /* contact ellipse minor axis in mm (valid if HAS_ELLIPSE) */

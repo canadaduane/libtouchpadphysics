@@ -3183,6 +3183,49 @@ static void test_async_palm_telemetry_cancels_short_tap_and_manages_demand(void)
     tpp_engine_telemetry_demand(eng, &demand);
     TPP_CHECK_EQ_U64(demand.count, 0);
 
+    /* 4. Malformed telemetry (HAS_SIZE or non-finite/non-positive metrics) is stripped on ingress
+     *    without prematurely verifying a pending tap or blocking valid follow-up palm cancellation.
+     */
+    tpp_engine_reset(eng, NULL);
+    TPP_REQUIRE(tpp_params_default(&params, sizeof(params)));
+    TPP_REQUIRE(tpp_engine_set_params(eng, &params, sizeof(params)));
+    tpp_engine_set_telemetry_latency(eng, 52000000ULL, 12000000ULL);
+    uint64_t t5 = 7000000000ULL;
+    tpp_contact_t graze_bad = tpp_make_contact(9001, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t5, t5, &graze_bad, 1);
+    tpp_push_contacts(eng, t5 + 22000000ULL, t5 + 22000000ULL, NULL, 0);
+    b = tick_vsync_at(eng, t5 + 40000000ULL);
+    TPP_CHECK_EQ_U64(b.count, 0); /* Held in VERIFY_WAIT */
+    TPP_CHECK(tpp_need_vsync_tick(eng));
+
+    tpp_contact_telemetry_t malformed[4] = {
+        { .contact_id = 9001, .flags = TPP_CONTACT_HAS_SIZE, .sample_time_ns = t5 + 42000000ULL },
+        { .contact_id = 9001, .flags = TPP_CONTACT_HAS_ELLIPSE, .sample_time_ns = t5 + 43000000ULL,
+          .major_mm = NAN, .minor_mm = 10.0 },
+        { .contact_id = 9001, .flags = TPP_CONTACT_HAS_ELLIPSE, .sample_time_ns = t5 + 44000000ULL,
+          .major_mm = 12.0, .minor_mm = 0.0 },
+        { .contact_id = 9001, .flags = TPP_CONTACT_HAS_ORIENTATION | TPP_CONTACT_HAS_PRESSURE,
+          .sample_time_ns = t5 + 45000000ULL, .orientation_rad = NAN, .pressure = -0.5 },
+    };
+    tpp_push_contact_telemetry(eng, malformed, 4, &tel_batch);
+    TPP_CHECK_EQ_U64(tel_batch.count, 0);
+    TPP_CHECK(tpp_need_vsync_tick(eng));
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_REQUIRE(demand.count == 1);
+    TPP_CHECK_EQ_I64(demand.targets[0].contact_id, 9001);
+
+    tpp_contact_telemetry_t real_palm = {
+        .contact_id = 9001,
+        .flags = TPP_CONTACT_HAS_SIZE | TPP_CONTACT_HAS_PRESSURE,
+        .sample_time_ns = t5 + 50000000ULL,
+        .pressure = 0.12,
+    };
+    tpp_push_contact_telemetry(eng, &real_palm, 1, &tel_batch);
+    TPP_CHECK_EQ_U64(tel_batch.count, 0);
+    TPP_CHECK(!tpp_need_vsync_tick(eng));
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 0);
+
     tpp_engine_destroy(eng);
 }
 

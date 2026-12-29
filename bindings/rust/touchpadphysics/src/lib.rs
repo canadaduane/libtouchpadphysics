@@ -342,6 +342,7 @@ impl ContactFlags {
     pub const HAS_ORIENTATION: Self = Self(sys::TPP_CONTACT_HAS_ORIENTATION);
     pub const HAS_PRESSURE: Self = Self(sys::TPP_CONTACT_HAS_PRESSURE);
     pub const FW_PALM: Self = Self(sys::TPP_CONTACT_FW_PALM);
+    pub const TELEMETRY_MASK: Self = Self(sys::TPP_CONTACT_TELEMETRY_FLAGS_MASK);
 
     pub const fn from_bits(bits: u32) -> Self {
         Self(bits)
@@ -608,7 +609,7 @@ impl ContactTelemetry {
     ) -> Self {
         Self(sys::tpp_contact_telemetry_t {
             contact_id,
-            flags: flags.bits(),
+            flags: (flags & ContactFlags::TELEMETRY_MASK).bits(),
             sample_time_ns,
             major_mm,
             minor_mm,
@@ -1698,12 +1699,17 @@ mod tests {
 
         let palm = ContactTelemetry::new(
             42,
-            ContactFlags::HAS_ELLIPSE | ContactFlags::HAS_PRESSURE,
+            ContactFlags::HAS_SIZE | ContactFlags::HAS_ELLIPSE | ContactFlags::HAS_PRESSURE,
             t0 + 51_000_000,
             26.0,
             15.0,
             0.0,
             0.14,
+        );
+        assert!(!palm.flags().contains(ContactFlags::HAS_SIZE));
+        assert_eq!(
+            palm.flags(),
+            ContactFlags::HAS_ELLIPSE | ContactFlags::HAS_PRESSURE
         );
         let batch = eng.push_contact_telemetry(&[palm]);
         assert!(batch.is_empty());

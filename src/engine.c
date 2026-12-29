@@ -1292,7 +1292,22 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
     const tpp_palm_params_t *palm = &engine->model.params.palm;
     for (int32_t i = 0; i < n_items; i++) {
         const tpp_contact_telemetry_t *it = &items[i];
-        bool is_palm = tpp_model_is_palm_by_metrics(palm, it->flags, 0.0,
+        uint32_t flags = it->flags & TPP_CONTACT_TELEMETRY_FLAGS_MASK;
+        if ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U &&
+            (!isfinite(it->major_mm) || it->major_mm <= 0.0 ||
+             !isfinite(it->minor_mm) || it->minor_mm <= 0.0)) {
+            flags &= ~TPP_CONTACT_HAS_ELLIPSE;
+        }
+        if ((flags & TPP_CONTACT_HAS_ORIENTATION) != 0U && !isfinite(it->orientation_rad)) {
+            flags &= ~TPP_CONTACT_HAS_ORIENTATION;
+        }
+        if ((flags & TPP_CONTACT_HAS_PRESSURE) != 0U &&
+            (!isfinite(it->pressure) || it->pressure < 0.0)) {
+            flags &= ~TPP_CONTACT_HAS_PRESSURE;
+        }
+        if (flags == 0U) continue;
+
+        bool is_palm = tpp_model_is_palm_by_metrics(palm, flags, 0.0,
                                                     it->major_mm, it->pressure);
 
         tpp_telemetry_cache_entry_t *entry =
@@ -1301,16 +1316,16 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
         if (is_palm) {
             entry->palm_rejected = true;
         }
-        entry->flags |= it->flags;
+        entry->flags |= flags;
         entry->sample_time_ns = it->sample_time_ns;
-        if ((it->flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
+        if ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
             entry->major_mm = it->major_mm;
             entry->minor_mm = it->minor_mm;
         }
-        if ((it->flags & TPP_CONTACT_HAS_ORIENTATION) != 0U) {
+        if ((flags & TPP_CONTACT_HAS_ORIENTATION) != 0U) {
             entry->orientation_rad = it->orientation_rad;
         }
-        if ((it->flags & TPP_CONTACT_HAS_PRESSURE) != 0U) {
+        if ((flags & TPP_CONTACT_HAS_PRESSURE) != 0U) {
             entry->pressure = it->pressure;
         }
 
