@@ -9,7 +9,14 @@
 #define TPP_MODEL_MIN_DT_S                   0.001
 #define TPP_MODEL_MAX_DT_S                   0.1
 #define TPP_MODEL_TWO_PI                     6.28318530717958647692
-#define TPP_MODEL_SCROLL_SMOOTH_SNAP_MM      5e-4
+#define TPP_MODEL_SMOOTH_HALF_BOX_STEPS      0.5
+#define TPP_MODEL_SMOOTH_SPEED_EMA_S         0.050
+#define TPP_MODEL_SMOOTH_V_DECAY_TAU_S       0.055
+#define TPP_MODEL_SMOOTH_WALL_BRAKE_RATIO    0.6
+#define TPP_MODEL_SMOOTH_STILL_WAIT_RATIO    0.85
+#define TPP_MODEL_SMOOTH_WALL_EPS_MM         5e-4
+#define TPP_MODEL_SMOOTH_STOP_VEL_MM_S       0.04
+#define TPP_MODEL_SMOOTH_STOP_HOLD_S         0.060
 #define TPP_MODEL_MIN_ENTRY_VY_DT_S          0.002
 #define TPP_MODEL_MOMENTUM_MAX_SUBSTEP_S     0.002
 #define TPP_MODEL_STATIONARY_PAUSE_S         0.080
@@ -260,6 +267,10 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->palm.pair_exempt_mm = 45.0;
     params->palm.scroll_max_span_mm = 65.0;
 
+    params->smooth.min_step_mm = 0.025;
+    params->smooth.min_cutoff_hz = 3.0;
+    params->smooth.cutoff_slope = 0.35;
+
     params->ptr.touchdown_mm = 0.90;
     params->ptr.touchdown_fast_mm = 0.25;
     params->ptr.touchdown_v_lo = 15.0;
@@ -296,9 +307,6 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->scroll.speed_ema_s = 0.00837; /* matches 0.615 per-frame weight at 125 Hz */
     params->scroll.low_rate_pt_s = 210.0;
     params->scroll.low_knee_mm_s = 9.0;
-    params->scroll.smooth_min_step_mm = 0.025;
-    params->scroll.smooth_min_cutoff_hz = 4.0;
-    params->scroll.smooth_cutoff_slope = 0.4;
     /* Continuous fractional Wayland logical pixels by default. */
     params->scroll.quantize_integers = false;
     params->scroll.curve.x_scale = 0.0245;
@@ -359,6 +367,13 @@ bool tpp_params_validate(const tpp_params_t *params) {
         return false;
     }
 
+    const tpp_smooth_params_t *smooth = &params->smooth;
+    if (!is_nonneg(smooth->min_step_mm) ||
+        !is_nonneg(smooth->min_cutoff_hz) ||
+        !is_nonneg(smooth->cutoff_slope)) {
+        return false;
+    }
+
     const tpp_pointer_params_t *ptr = &params->ptr;
     if (!is_nonneg(ptr->touchdown_mm) ||
         !is_nonneg(ptr->touchdown_fast_mm) ||
@@ -393,9 +408,6 @@ bool tpp_params_validate(const tpp_params_t *params) {
         !is_nonneg(scroll->speed_ema_s) ||
         !is_nonneg(scroll->low_rate_pt_s) ||
         !is_nonneg(scroll->low_knee_mm_s) ||
-        !is_nonneg(scroll->smooth_min_step_mm) ||
-        !is_nonneg(scroll->smooth_min_cutoff_hz) ||
-        !is_nonneg(scroll->smooth_cutoff_slope) ||
         !validate_curve(&scroll->curve)) {
         return false;
     }
@@ -739,8 +751,146 @@ typedef struct {
     bool in_right_scroll;
 } tpp_touch_gather_t;
 
+static void contact_axis_smoother_reset(tpp_contact_axis_smoother_t *axis, double raw_mm) {
+    axis->pos_mm = raw_mm;
+    axis->vel_mm_s = 0.0;
+    axis->prev_raw_mm = raw_mm;
+    axis->stationary_s = 0.0;
+}
+
+static void contact_smoother_reset(tpp_contact_smoother_t *smoother,
+                                   uint64_t hw_t_ns,
+                                   tpp_vec2_t raw_pos) {
+    smoother->initialized = true;
+    smoother->has_speed = false;
+    smoother->prev_hw_ns = hw_t_ns;
+    smoother->speed_ema_mm_s = 0.0;
+    contact_axis_smoother_reset(&smoother->x, raw_pos.x);
+    contact_axis_smoother_reset(&smoother->y, raw_pos.y);
+}
+
+/* Advance one axis using its rounding interval [raw - 0.5 * step_mm, raw + 0.5 * step_mm].
+ * Outside the interval, a critically damped constant-velocity ZOH observer pulls pos_mm and
+ * vel_mm_s toward the violated bound. Inside the interval, pos_mm advances monotonically and
+ * brakes exponentially at the far bound so stops settle without rebound.
+ */
+static double contact_axis_smoother_step(tpp_contact_axis_smoother_t *axis,
+                                         double raw_mm,
+                                         double step_mm,
+                                         double dt_s,
+                                         double cutoff_hz) {
+    if (fabs(raw_mm - axis->prev_raw_mm) > 1e-9) {
+        axis->stationary_s = 0.0;
+    } else {
+        axis->stationary_s += dt_s;
+    }
+
+    if (axis->stationary_s * fabs(axis->vel_mm_s) > TPP_MODEL_SMOOTH_STILL_WAIT_RATIO * step_mm) {
+        axis->vel_mm_s *= exp(-dt_s / TPP_MODEL_SMOOTH_V_DECAY_TAU_S);
+    }
+
+    double box_half_mm = TPP_MODEL_SMOOTH_HALF_BOX_STEPS * step_mm;
+    double box_lo_mm = raw_mm - box_half_mm;
+    double box_hi_mm = raw_mm + box_half_mm;
+
+    if (axis->pos_mm < box_lo_mm || axis->pos_mm > box_hi_mm) {
+        bool below_box = (axis->pos_mm < box_lo_mm);
+        double wall_mm = below_box ? box_lo_mm : box_hi_mm;
+        double omega_rad_s = TPP_MODEL_TWO_PI * cutoff_hz;
+        double omega_dt = omega_rad_s * dt_s;
+        double decay = exp(-omega_dt);
+        double err_mm = axis->pos_mm - wall_mm;
+        double vel_mm_s = axis->vel_mm_s;
+
+        /* Exact ZOH step for critically damped CV observer: de/dt = -2*w*e + v, dv/dt = -w^2*e. */
+        axis->pos_mm = wall_mm + decay * ((1.0 - omega_dt) * err_mm + dt_s * vel_mm_s);
+        axis->vel_mm_s =
+            decay * (-(omega_rad_s * omega_dt) * err_mm + (1.0 + omega_dt) * vel_mm_s);
+
+        double clamp_lo_mm = below_box ? (raw_mm - step_mm) : box_lo_mm;
+        double clamp_hi_mm = below_box ? box_hi_mm : (raw_mm + step_mm);
+        axis->pos_mm = clamp_d(axis->pos_mm, clamp_lo_mm, clamp_hi_mm);
+    } else if (axis->vel_mm_s != 0.0) {
+        bool moving_pos = (axis->vel_mm_s > 0.0);
+        double wall_mm = moving_pos ? box_hi_mm : box_lo_mm;
+        double dir = moving_pos ? 1.0 : -1.0;
+        double headroom_mm = dir * (wall_mm - axis->pos_mm);
+        double travel_mm = fabs(axis->vel_mm_s) * dt_s;
+
+        if (travel_mm >= headroom_mm) {
+            if (headroom_mm <= TPP_MODEL_SMOOTH_WALL_EPS_MM) {
+                axis->pos_mm = wall_mm;
+            } else {
+                axis->pos_mm = wall_mm - dir * headroom_mm * exp(-travel_mm / headroom_mm);
+            }
+            axis->vel_mm_s *= exp(-dt_s / (TPP_MODEL_SMOOTH_WALL_BRAKE_RATIO *
+                                           TPP_MODEL_SMOOTH_V_DECAY_TAU_S));
+        } else {
+            axis->pos_mm += axis->vel_mm_s * dt_s;
+        }
+    }
+
+    if (fabs(axis->vel_mm_s) <= TPP_MODEL_SMOOTH_STOP_VEL_MM_S &&
+        axis->stationary_s > TPP_MODEL_SMOOTH_STOP_HOLD_S) {
+        axis->vel_mm_s = 0.0;
+    }
+
+    axis->prev_raw_mm = raw_mm;
+    return axis->pos_mm;
+}
+
+/* Share the 2D speed EMA cutoff across X and Y so diagonal motion stays phase-locked. */
+static tpp_vec2_t contact_smoother_step(const tpp_pad_geometry_t *geom,
+                                        const tpp_smooth_params_t *smooth,
+                                        tpp_contact_smoother_t *smoother,
+                                        uint64_t hw_t_ns,
+                                        tpp_vec2_t raw_pos) {
+    bool smooth_x = (smooth->min_cutoff_hz > 0.0 && geom->x_step_mm > smooth->min_step_mm);
+    bool smooth_y = (smooth->min_cutoff_hz > 0.0 && geom->y_step_mm > smooth->min_step_mm);
+    if ((!smooth_x && !smooth_y) || !smoother->initialized) {
+        contact_smoother_reset(smoother, hw_t_ns, raw_pos);
+        return raw_pos;
+    }
+
+    double dt_s = tpp_ns_diff_s(hw_t_ns, smoother->prev_hw_ns);
+    if (dt_s < TPP_MODEL_MIN_DT_S) {
+        tpp_vec2_t held = {
+            smooth_x ? smoother->x.pos_mm : raw_pos.x,
+            smooth_y ? smoother->y.pos_mm : raw_pos.y
+        };
+        return held;
+    }
+    if (dt_s > TPP_MODEL_MAX_DT_S) {
+        contact_smoother_reset(smoother, hw_t_ns, raw_pos);
+        return raw_pos;
+    }
+
+    double inst_speed_mm_s =
+        hypot(raw_pos.x - smoother->x.prev_raw_mm, raw_pos.y - smoother->y.prev_raw_mm) / dt_s;
+    update_speed_ema(&smoother->has_speed, &smoother->speed_ema_mm_s,
+                     inst_speed_mm_s, dt_s, TPP_MODEL_SMOOTH_SPEED_EMA_S);
+    double cutoff_hz = smooth->min_cutoff_hz + smooth->cutoff_slope * smoother->speed_ema_mm_s;
+
+    tpp_vec2_t out = raw_pos;
+    if (smooth_x) {
+        out.x = contact_axis_smoother_step(&smoother->x, raw_pos.x, geom->x_step_mm,
+                                           dt_s, cutoff_hz);
+    } else {
+        contact_axis_smoother_reset(&smoother->x, raw_pos.x);
+    }
+    if (smooth_y) {
+        out.y = contact_axis_smoother_step(&smoother->y, raw_pos.y, geom->y_step_mm,
+                                           dt_s, cutoff_hz);
+    } else {
+        contact_axis_smoother_reset(&smoother->y, raw_pos.y);
+    }
+    smoother->prev_hw_ns = hw_t_ns;
+    return out;
+}
+
 static void contact_tracker_update(const tpp_pad_geometry_t *geom,
                                    const tpp_palm_params_t *palm,
+                                   const tpp_smooth_params_t *smooth,
                                    tpp_scroll_method_t scroll_method,
                                    bool bottom_button_areas,
                                    bool scroll_active,
@@ -852,6 +1002,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         const tpp_touch_gather_t *ctx = &touch_ctx[touch_i];
 
         tpp_contact_slot_t slot;
+        memset(&slot, 0, sizeof(slot));
         slot.id = ctx->contact.id;
         slot.birth_y_mm =
             (ctx->prev_i >= 0) ? tracker->slots[ctx->prev_i].birth_y_mm : ctx->contact.y_mm;
@@ -861,6 +1012,16 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         slot.touch_y_mm = ctx->touch_y_mm;
         slot.entry_vy_mm_s =
             (ctx->prev_i >= 0) ? tracker->slots[ctx->prev_i].entry_vy_mm_s : 0.0;
+
+        tpp_vec2_t raw_pos = { ctx->contact.x_mm, ctx->contact.y_mm };
+        tpp_vec2_t smoothed_pos = raw_pos;
+        if (ctx->first_touch || ctx->prev_i < 0 ||
+            !tracker->slots[ctx->prev_i].smoother.initialized) {
+            contact_smoother_reset(&slot.smoother, hw_t_ns, raw_pos);
+        } else {
+            slot.smoother = tracker->slots[ctx->prev_i].smoother;
+            smoothed_pos = contact_smoother_step(geom, smooth, &slot.smoother, hw_t_ns, raw_pos);
+        }
 
         if (ctx->first_touch) {
             double since_birth_s = tpp_ns_diff_s(hw_t_ns, slot.birth_hw_ns);
@@ -921,6 +1082,8 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
 
         if (role_is_routing_eligible(slot.role)) {
             eligible_out[n_eligible].contact = ctx->contact;
+            eligible_out[n_eligible].contact.x_mm = smoothed_pos.x;
+            eligible_out[n_eligible].contact.y_mm = smoothed_pos.y;
             eligible_out[n_eligible].role = slot.role;
             eligible_out[n_eligible].birth_y_mm = slot.birth_y_mm;
             eligible_out[n_eligible].entry_vy_mm_s = slot.entry_vy_mm_s;
@@ -936,6 +1099,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         tpp_contact_role_t prev_role = (prev_i >= 0) ? tracker->slots[prev_i].role : TPP_ROLE_ABSENT;
 
         tpp_contact_slot_t slot;
+        memset(&slot, 0, sizeof(slot));
         slot.id = contact->id;
         slot.birth_y_mm = (prev_i >= 0) ? tracker->slots[prev_i].birth_y_mm : contact->y_mm;
         slot.birth_hw_ns = (prev_i >= 0) ? tracker->slots[prev_i].birth_hw_ns : hw_t_ns;
@@ -1305,55 +1469,6 @@ static void scroll_active_reset_velocity(tpp_scroll_active_t *active) {
     active->launch_vel_slow.y = 0.0;
 }
 
-static void scroll_active_reset_smooth(tpp_scroll_active_t *active, tpp_vec2_t centroid) {
-    active->smooth_centroid_mm = centroid;
-}
-
-static double smooth_scroll_axis(double cur,
-                                 double raw,
-                                 double step_mm,
-                                 double dt_s,
-                                 double tau_s) {
-    double next = zoh_1pole(cur, raw, dt_s, tau_s);
-    next = clamp_d(next, raw - step_mm, raw + step_mm);
-    /* Snap to raw so halted fingers settle to exact 0.0 pt instead of decaying asymptotically. */
-    if (fabs(raw - next) <= TPP_MODEL_SCROLL_SMOOTH_SNAP_MM) {
-        return raw;
-    }
-    return next;
-}
-
-/* Share the 2D speed_ema_mm_s cutoff across X and Y so diagonal scrolls stay phase-locked. */
-static tpp_vec2_t smooth_scroll_centroid(const tpp_pad_geometry_t *geom,
-                                         const tpp_scroll_params_t *scroll_params,
-                                         tpp_scroll_active_t *active,
-                                         tpp_vec2_t raw_centroid,
-                                         double dt_s) {
-    bool smooth_x = (scroll_params->smooth_min_cutoff_hz > 0.0 &&
-                     geom->x_step_mm > scroll_params->smooth_min_step_mm);
-    bool smooth_y = (scroll_params->smooth_min_cutoff_hz > 0.0 &&
-                     geom->y_step_mm > scroll_params->smooth_min_step_mm);
-    if (!smooth_x && !smooth_y) {
-        active->smooth_centroid_mm = raw_centroid;
-        return raw_centroid;
-    }
-
-    double cutoff_hz = scroll_params->smooth_min_cutoff_hz +
-                       scroll_params->smooth_cutoff_slope * active->speed_ema_mm_s;
-    double tau_s = 1.0 / (TPP_MODEL_TWO_PI * cutoff_hz);
-
-    tpp_vec2_t out = {
-        smooth_x ? smooth_scroll_axis(active->smooth_centroid_mm.x, raw_centroid.x,
-                                      geom->x_step_mm, dt_s, tau_s)
-                 : raw_centroid.x,
-        smooth_y ? smooth_scroll_axis(active->smooth_centroid_mm.y, raw_centroid.y,
-                                      geom->y_step_mm, dt_s, tau_s)
-                 : raw_centroid.y
-    };
-    active->smooth_centroid_mm = out;
-    return out;
-}
-
 static void scroll_fsm_reset_to_idle(tpp_scroll_fsm_t *scroll) {
     scroll->state = TPP_SCROLL_IDLE;
     memset(&scroll->active, 0, sizeof(scroll->active));
@@ -1543,7 +1658,6 @@ static void scroll_fsm_unlock(const tpp_scroll_params_t *scroll_params,
     }
     scroll->state = active_state;
     active->anchor_mm = centroid;
-    scroll_active_reset_smooth(active, centroid);
     /* Offset anchor behind the unlock direction so the first forward move passes 1:1. */
     double deadband_mm = (scroll_params->reversal_cushion_mm > 0.0) ? scroll_params->reversal_cushion_mm : 0.0;
     if (unlock_dx_mm > 1e-6) active->anchor_mm.x -= deadband_mm;
@@ -1572,8 +1686,7 @@ static void scroll_try_unlock(const tpp_scroll_params_t *scroll_params,
     }
 }
 
-static void scroll_fsm_step_point(const tpp_pad_geometry_t *geom,
-                                  const tpp_scroll_params_t *scroll_params,
+static void scroll_fsm_step_point(const tpp_scroll_params_t *scroll_params,
                                   const tpp_momentum_params_t *mom_params,
                                   double natural_sign,
                                   tpp_scroll_fsm_t *scroll,
@@ -1605,7 +1718,6 @@ static void scroll_fsm_step_point(const tpp_pad_geometry_t *geom,
         scroll->active.anchor_mm = centroid;
         scroll->active.prev_hw_ns = hw_t_ns;
         scroll->active.prev_centroid_mm = centroid;
-        scroll_active_reset_smooth(&scroll->active, centroid);
         if (!needs_hold) {
             scroll->state = active_state;
             out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
@@ -1631,7 +1743,6 @@ static void scroll_fsm_step_point(const tpp_pad_geometry_t *geom,
         active->contact_ids[0] = id0;
         active->contact_ids[1] = id1;
         active->anchor_mm = centroid;
-        scroll_active_reset_smooth(active, centroid);
         out->scroll_phase = is_active ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
     } else {
         double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
@@ -1647,7 +1758,6 @@ static void scroll_fsm_step_point(const tpp_pad_geometry_t *geom,
                                   hw_t_ns, centroid, cancel_dir, out);
             } else {
                 active->anchor_mm = centroid;
-                scroll_active_reset_smooth(active, centroid);
                 out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
             }
         } else {
@@ -1672,10 +1782,8 @@ static void scroll_fsm_step_point(const tpp_pad_geometry_t *geom,
                 scroll_try_unlock(scroll_params, natural_sign, scroll, active_state,
                                   hw_t_ns, centroid, cancel_dir, out);
             } else {
-                tpp_vec2_t smooth_point =
-                    smooth_scroll_centroid(geom, scroll_params, active, centroid, dt_s);
                 tpp_vec2_t step =
-                    apply_axis_deadband(smooth_point, &active->anchor_mm,
+                    apply_axis_deadband(centroid, &active->anchor_mm,
                                         scroll_params->reversal_cushion_mm);
                 double signed_dx_mm = step.x * natural_sign;
                 double signed_dy_mm = -step.y * natural_sign;
@@ -1741,14 +1849,13 @@ static void scroll_fsm_step(const tpp_pad_geometry_t *geom,
     tpp_scroll_state_t hold_state =
         in_bezel ? TPP_SCROLL_HOLD_TWO_FINGER_BEZEL : TPP_SCROLL_HOLD_TWO_FINGER_NORMAL;
     double hold_s = in_bezel ? scroll_params->bezel_holdoff_s : scroll_params->holdoff_s;
-    scroll_fsm_step_point(geom, scroll_params, mom_params, natural_sign, scroll,
+    scroll_fsm_step_point(scroll_params, mom_params, natural_sign, scroll,
                           hold_state, TPP_SCROLL_ACTIVE_TWO_FINGER, hw_t_ns,
                           c0->contact.id, c1->contact.id, centroid, min_size,
                           hold_s, in_bezel, cancel_dir, out);
 }
 
-static void edge_scroll_fsm_step(const tpp_pad_geometry_t *geom,
-                                 const tpp_scroll_params_t *scroll_params,
+static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
                                  const tpp_momentum_params_t *mom_params,
                                  double natural_sign,
                                  tpp_scroll_fsm_t *scroll,
@@ -1757,7 +1864,7 @@ static void edge_scroll_fsm_step(const tpp_pad_geometry_t *geom,
                                  const tpp_vec2_t *cancel_dir,
                                  tpp_model_output_t *out) {
     tpp_vec2_t point = { 0.0, c0->contact.y_mm };
-    scroll_fsm_step_point(geom, scroll_params, mom_params, natural_sign, scroll,
+    scroll_fsm_step_point(scroll_params, mom_params, natural_sign, scroll,
                           TPP_SCROLL_HOLD_EDGE, TPP_SCROLL_ACTIVE_EDGE, hw_t_ns,
                           c0->contact.id, c0->contact.id, point, c0->contact.size,
                           scroll_params->holdoff_s, false, cancel_dir, out);
@@ -2191,7 +2298,7 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
     bool allow_new_resting_thumb = !multifinger_drag_is_holding(model->multifinger_drag.state);
     tpp_tracked_contact_t eligible[TPP_MAX_CONTACTS];
     int n_eligible = 0;
-    contact_tracker_update(&model->geometry, &model->params.palm,
+    contact_tracker_update(&model->geometry, &model->params.palm, &model->params.smooth,
                            model->scroll_method, model->bottom_button_areas,
                            scroll_active, allow_new_resting_thumb,
                            &model->contacts, hw_t_ns, contacts, n_contacts,
@@ -2256,7 +2363,7 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                             &eligible[0], &eligible[1], cancel_dir, out);
             break;
         case TPP_MODE_EDGE_SCROLL:
-            edge_scroll_fsm_step(&model->geometry, &model->params.scroll, &model->params.momentum,
+            edge_scroll_fsm_step(&model->params.scroll, &model->params.momentum,
                                  model->scroll_natural_sign, &model->scroll, hw_t_ns,
                                  &eligible[0], cancel_dir, out);
             break;

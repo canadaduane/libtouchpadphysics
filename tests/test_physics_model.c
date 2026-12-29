@@ -1099,9 +1099,9 @@ static void test_params_validate(void) {
     ok.momentum.decel_max = 0.0;
     ok.momentum.stop_pt_s = 0.0;
     ok.palm.edge_x_mm = 0.0;
-    ok.scroll.smooth_min_step_mm = 0.0;
-    ok.scroll.smooth_min_cutoff_hz = 0.0;
-    ok.scroll.smooth_cutoff_slope = 0.0;
+    ok.smooth.min_step_mm = 0.0;
+    ok.smooth.min_cutoff_hz = 0.0;
+    ok.smooth.cutoff_slope = 0.0;
     TPP_CHECK(tpp_params_validate(&ok));
 
     /* NaN / Inf rejected. */
@@ -1164,19 +1164,19 @@ static void test_params_validate(void) {
     bad.scroll.holdoff_s = -0.001;
     TPP_CHECK(!tpp_params_validate(&bad));
 
-    /* Scroll quantization smoothing parameters must be finite and non-negative. */
+    /* Per-contact quantization smoothing parameters must be finite and non-negative. */
     const double invalid_vals[3] = { -0.001, NAN, INFINITY };
     for (int i = 0; i < 3; i++) {
         bad = p;
-        bad.scroll.smooth_min_step_mm = invalid_vals[i];
+        bad.smooth.min_step_mm = invalid_vals[i];
         TPP_CHECK(!tpp_params_validate(&bad));
 
         bad = p;
-        bad.scroll.smooth_min_cutoff_hz = invalid_vals[i];
+        bad.smooth.min_cutoff_hz = invalid_vals[i];
         TPP_CHECK(!tpp_params_validate(&bad));
 
         bad = p;
-        bad.scroll.smooth_cutoff_slope = invalid_vals[i];
+        bad.smooth.cutoff_slope = invalid_vals[i];
         TPP_CHECK(!tpp_params_validate(&bad));
     }
 }
@@ -1927,66 +1927,96 @@ static void test_multifinger_drag_physics_and_rate_invariance(void) {
     TPP_CHECK(idle_thumb_scroll > 5.0);
 }
 
+typedef enum {
+    COARSE_GLIDE_SCROLL = 0,
+    COARSE_GLIDE_POINTER,
+    COARSE_GLIDE_DRAG_3F,
+    COARSE_GLIDE_SWIPE_3F
+} coarse_glide_mode_t;
+
 typedef struct {
     int active_frames;
     int zero_frames;
-    double total_dy_pt;
-    double mean_jitter_pt;
+    double total_out;
+    double mean_jitter;
 } coarse_glide_metrics_t;
 
 static double quantize_mm(double v_mm, double cpi) {
     return floor(v_mm * cpi + 0.5) / cpi;
 }
 
-static coarse_glide_metrics_t run_coarse_glide(double rate_hz, double cpi, bool enable_smooth) {
+static coarse_glide_metrics_t run_coarse_glide(coarse_glide_mode_t mode,
+                                               double rate_hz,
+                                               double cpi,
+                                               bool enable_smooth) {
     tpp_params_t params;
     TPP_CHECK(tpp_params_default(&params, sizeof(params)));
     if (!enable_smooth) {
-        params.scroll.smooth_min_cutoff_hz = 0.0;
+        params.smooth.min_cutoff_hz = 0.0;
     }
 
     tpp_model_t m;
     tpp_model_init(&m, 111.42, 73.0, true, &params);
     tpp_model_set_step_mm(&m, 1.0 / cpi, 1.0 / cpi);
+    if (mode == COARSE_GLIDE_DRAG_3F) {
+        tpp_model_set_multifinger_drag(&m, TPP_MULTIFINGER_DRAG_3_FINGERS, 0.500, false);
+    }
 
     const uint64_t dt_ns = (uint64_t)llround(1e9 / rate_hz);
     const double speed_mm_s = 2.0;
     const uint64_t t0 = 1000000000ULL;
-    const int unlock_steps = (int)llround(1.0 * rate_hz);
+    const double unlock_s = (mode == COARSE_GLIDE_DRAG_3F) ? 1.2
+                          : (mode == COARSE_GLIDE_SWIPE_3F) ? 0.2 : 1.0;
+    const int unlock_steps = (int)llround(unlock_s * rate_hz);
     const int measure_steps = (int)llround(1.5 * rate_hz);
 
     coarse_glide_metrics_t res;
     memset(&res, 0, sizeof(res));
     bool have_prev = false;
-    double prev_dy = 0.0;
+    double prev_val = 0.0;
     double jitter_sum = 0.0;
     int jitter_count = 0;
 
     for (int k = 0; k <= unlock_steps + measure_steps; k++) {
         uint64_t ts = t0 + (uint64_t)k * dt_ns;
-        double y_raw = 20.0 + speed_mm_s * ((double)k / rate_hz);
-        double y_q = quantize_mm(y_raw, cpi);
+        double shift = speed_mm_s * ((double)k / rate_hz);
         tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
-        tpp_contact_t cs[2] = {
-            tpp_make_contact(1, st, quantize_mm(45.0, cpi), y_q, 0.0),
-            tpp_make_contact(2, st, quantize_mm(63.0, cpi), y_q, 0.0),
-        };
-        tpp_model_output_t out = feed(&m, ts, ts, cs, 2);
+        tpp_contact_t cs[3];
+        int n_contacts = 0;
+        if (mode == COARSE_GLIDE_SCROLL) {
+            double y_q = quantize_mm(20.0 + shift, cpi);
+            cs[0] = tpp_make_contact(1, st, quantize_mm(45.0, cpi), y_q, 0.0);
+            cs[1] = tpp_make_contact(2, st, quantize_mm(63.0, cpi), y_q, 0.0);
+            n_contacts = 2;
+        } else if (mode == COARSE_GLIDE_POINTER) {
+            cs[0] = tpp_make_contact(1, st, quantize_mm(35.0 + shift, cpi), quantize_mm(36.0, cpi), 0.0);
+            n_contacts = 1;
+        } else {
+            double y_q = quantize_mm(36.0, cpi);
+            cs[0] = tpp_make_contact(1, st, quantize_mm(30.0 + shift, cpi), y_q, 0.0);
+            cs[1] = tpp_make_contact(2, st, quantize_mm(46.0 + shift, cpi), y_q, 0.0);
+            cs[2] = tpp_make_contact(3, st, quantize_mm(62.0 + shift, cpi), y_q, 0.0);
+            n_contacts = 3;
+        }
+        tpp_model_output_t out = feed(&m, ts, ts, cs, n_contacts);
         if (k > unlock_steps) {
+            double val = (mode == COARSE_GLIDE_SCROLL) ? out.scroll_dy_pt
+                       : (mode == COARSE_GLIDE_SWIPE_3F) ? out.gesture_dx_mm
+                       : out.ptr_dx_pt;
             res.active_frames++;
-            if (out.scroll_dy_pt == 0.0) {
+            if (val == 0.0) {
                 res.zero_frames++;
             }
-            res.total_dy_pt += fabs(out.scroll_dy_pt);
+            res.total_out += fabs(val);
             if (have_prev) {
-                jitter_sum += fabs(out.scroll_dy_pt - prev_dy);
+                jitter_sum += fabs(val - prev_val);
                 jitter_count++;
             }
-            prev_dy = out.scroll_dy_pt;
+            prev_val = val;
             have_prev = true;
         }
     }
-    res.mean_jitter_pt = (jitter_count > 0) ? (jitter_sum / (double)jitter_count) : 0.0;
+    res.mean_jitter = (jitter_count > 0) ? (jitter_sum / (double)jitter_count) : 0.0;
     return res;
 }
 
@@ -1994,16 +2024,16 @@ static void test_coarse_scroll_smoothing_and_settle(void) {
     /* 1. 12 counts/mm 2.0 mm/s glide at 60 Hz and 120 Hz emits zero drop frames,
      *    reduces frame-to-frame delta jitter vs unsmoothed, and preserves total travel.
      */
-    coarse_glide_metrics_t raw60 = run_coarse_glide(60.0, 12.0, false);
-    coarse_glide_metrics_t sm60 = run_coarse_glide(60.0, 12.0, true);
-    coarse_glide_metrics_t sm120 = run_coarse_glide(120.0, 12.0, true);
+    coarse_glide_metrics_t raw60 = run_coarse_glide(COARSE_GLIDE_SCROLL, 60.0, 12.0, false);
+    coarse_glide_metrics_t sm60 = run_coarse_glide(COARSE_GLIDE_SCROLL, 60.0, 12.0, true);
+    coarse_glide_metrics_t sm120 = run_coarse_glide(COARSE_GLIDE_SCROLL, 120.0, 12.0, true);
 
     TPP_CHECK(raw60.zero_frames > raw60.active_frames / 3);
     TPP_CHECK_EQ_I64(sm60.zero_frames, 0);
     TPP_CHECK_EQ_I64(sm120.zero_frames, 0);
-    TPP_CHECK(sm60.mean_jitter_pt < raw60.mean_jitter_pt * 0.5);
-    TPP_CHECK_NEAR(sm60.total_dy_pt / raw60.total_dy_pt, 1.0, 0.05);
-    TPP_CHECK_NEAR(sm120.total_dy_pt / sm60.total_dy_pt, 1.0, 0.05);
+    TPP_CHECK(sm60.mean_jitter < raw60.mean_jitter * 0.35);
+    TPP_CHECK_NEAR(sm60.total_out / raw60.total_out, 1.0, 0.05);
+    TPP_CHECK_NEAR(sm120.total_out / sm60.total_out, 1.0, 0.05);
 
     /* 2. Halting fingers settles to exact 0.0 pt within <= 250 ms without overshoot. */
     tpp_model_t m;
@@ -2044,7 +2074,7 @@ static void test_coarse_scroll_smoothing_and_settle(void) {
     }
     TPP_CHECK(settle_frame > 0 && settle_frame <= 15);
 
-    /* 3. > 100 ms gap re-anchors smooth_centroid_mm with zero jump. */
+    /* 3. > 100 ms gap re-anchors contact smoother with zero jump. */
     uint64_t t_gap = t0 + (uint64_t)(step + 30) * dt_ns + 150000000ULL;
     double y_after_gap = quantize_mm(y_stop + 4.0, 12.0);
     tpp_contact_t cs_gap[2] = {
@@ -2056,7 +2086,7 @@ static void test_coarse_scroll_smoothing_and_settle(void) {
     tpp_model_output_t out_gap_next = feed(&m, t_gap + dt_ns, t_gap + dt_ns, cs_gap, 2);
     TPP_CHECK(out_gap_next.scroll_dy_pt == 0.0 && out_gap_next.scroll_dx_pt == 0.0);
 
-    /* 4. Contact-pair swap re-anchors smooth_centroid_mm with zero jump. */
+    /* 4. Contact-pair swap re-anchors contact smoother with zero jump. */
     uint64_t t_swap = t_gap + 2ULL * dt_ns;
     tpp_contact_t cs_swap[2] = {
         tpp_make_contact(1, TPP_CONTACT_TOUCHING, quantize_mm(45.0, 12.0), y_after_gap, 0.0),
@@ -2066,15 +2096,34 @@ static void test_coarse_scroll_smoothing_and_settle(void) {
     TPP_CHECK(out_swap.scroll_dy_pt == 0.0 && out_swap.scroll_dx_pt == 0.0);
     tpp_model_output_t out_swap_next = feed(&m, t_swap + dt_ns, t_swap + dt_ns, cs_swap, 2);
     TPP_CHECK(out_swap_next.scroll_dy_pt == 0.0 && out_swap_next.scroll_dx_pt == 0.0);
+
+    /* 5. Hover bounce on a SCROLL_LOCKED_OUT contact (first_touch == false on re-landing)
+     *    re-anchors the contact smoother with zero jump.
+     */
+    uint64_t t_hov = t_swap + 2ULL * dt_ns;
+    tpp_contact_t cs_hov[2] = {
+        tpp_make_contact(1, TPP_CONTACT_HOVER, quantize_mm(45.0, 12.0), quantize_mm(y_after_gap + 5.0, 12.0), 0.0),
+        tpp_make_contact(3, TPP_CONTACT_HOVER, quantize_mm(63.0, 12.0), quantize_mm(y_after_gap + 15.0, 12.0), 0.0),
+    };
+    feed(&m, t_hov, t_hov, cs_hov, 2);
+    uint64_t t_reland = t_hov + dt_ns;
+    tpp_contact_t cs_reland[2] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, quantize_mm(45.0, 12.0), quantize_mm(y_after_gap + 8.0, 12.0), 0.0),
+        tpp_make_contact(3, TPP_CONTACT_TOUCHING, quantize_mm(63.0, 12.0), quantize_mm(y_after_gap + 18.0, 12.0), 0.0),
+    };
+    tpp_model_output_t out_reland = feed(&m, t_reland, t_reland, cs_reland, 2);
+    TPP_CHECK(out_reland.scroll_dy_pt == 0.0 && out_reland.scroll_dx_pt == 0.0);
+    tpp_model_output_t out_reland_next = feed(&m, t_reland + dt_ns, t_reland + dt_ns, cs_reland, 2);
+    TPP_CHECK(out_reland_next.scroll_dy_pt == 0.0 && out_reland_next.scroll_dx_pt == 0.0);
 }
 
 static void test_coarse_scroll_smoothing_gating_and_flick_invariance(void) {
-    /* 1. 100 cpi (0.010 mm), 0.0 mm step, and smooth_min_cutoff_hz == 0.0 are bit-for-bit identical. */
+    /* 1. 100 cpi (0.010 mm), 0.0 mm step, and smooth.min_cutoff_hz == 0.0 are bit-for-bit identical. */
     tpp_params_t p_default;
     tpp_params_t p_off;
     TPP_CHECK(tpp_params_default(&p_default, sizeof(p_default)));
     p_off = p_default;
-    p_off.scroll.smooth_min_cutoff_hz = 0.0;
+    p_off.smooth.min_cutoff_hz = 0.0;
 
     tpp_model_t m_zero, m_fine, m_off, m_aniso;
     tpp_model_init(&m_zero, 111.42, 73.0, true, &p_default);
@@ -2111,8 +2160,9 @@ static void test_coarse_scroll_smoothing_gating_and_flick_invariance(void) {
         TPP_CHECK(o_off.scroll_dx_pt == o_zero.scroll_dx_pt);
         TPP_CHECK(o_off.scroll_dy_pt == o_zero.scroll_dy_pt);
 
-        /* Anisotropic pad (fine X, coarse Y): X stays bit-for-bit unsmoothed while Y smooths. */
-        TPP_CHECK(o_aniso.scroll_dx_pt == o_zero.scroll_dx_pt);
+        /* Anisotropic pad (fine X, coarse Y): fine X coordinate stays bit-for-bit equal to raw while Y smooths. */
+        TPP_CHECK(m_aniso.contacts.slots[0].smoother.x.pos_mm == x_q);
+        TPP_CHECK(m_aniso.contacts.slots[1].smoother.x.pos_mm == x_q + 18.0);
         if (k > 60) {
             if (o_aniso.scroll_dy_pt != o_zero.scroll_dy_pt) aniso_y_diff++;
             if (o_aniso.scroll_dy_pt == 0.0) aniso_y_zeros++;
@@ -2121,11 +2171,36 @@ static void test_coarse_scroll_smoothing_gating_and_flick_invariance(void) {
     TPP_CHECK(aniso_y_diff > 20);
     TPP_CHECK_EQ_I64(aniso_y_zeros, 0);
 
-    /* 2. Fast 60 mm/s flick on 12 cpi launches with bit-for-bit identical momentum_speed_pt_s. */
-    tpp_model_t m_flick_raw, m_flick_sm;
+    /* Anisotropic pad sub-ms (0.3 ms) burst: disabled fine X passes raw_pos verbatim. */
+    tpp_model_t m_aniso_sub;
+    tpp_model_t m_zero_sub;
+    tpp_model_init(&m_aniso_sub, 111.42, 73.0, true, &p_default);
+    tpp_model_init(&m_zero_sub, 111.42, 73.0, true, &p_default);
+    tpp_model_set_step_mm(&m_aniso_sub, 0.010, 1.0 / 12.0);
+    tpp_model_set_step_mm(&m_zero_sub, 0.0, 0.0);
+    tpp_contact_t p0 = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 40.0, 35.0, 0.0);
+    tpp_contact_t p1 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 42.5, 35.0, 0.0);
+    tpp_contact_t p2 = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 45.0, 35.0, 0.0);
+    feed(&m_aniso_sub, t0, t0, &p0, 1);
+    feed(&m_zero_sub, t0, t0, &p0, 1);
+    feed(&m_aniso_sub, t0 + 20000000ULL, t0 + 20000000ULL, &p1, 1);
+    feed(&m_zero_sub, t0 + 20000000ULL, t0 + 20000000ULL, &p1, 1);
+    /* Sub-ms (0.3 ms) frame where raw X moves further, followed by a 16 ms frame. */
+    tpp_contact_t p_sub = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 43.7, 35.0, 0.0);
+    tpp_model_output_t o_sub_a = feed(&m_aniso_sub, t0 + 20300000ULL, t0 + 20300000ULL, &p_sub, 1);
+    tpp_model_output_t o_sub_z = feed(&m_zero_sub, t0 + 20300000ULL, t0 + 20300000ULL, &p_sub, 1);
+    TPP_CHECK(o_sub_a.ptr_dx_pt == o_sub_z.ptr_dx_pt);
+    tpp_model_output_t o_next_a = feed(&m_aniso_sub, t0 + 36000000ULL, t0 + 36000000ULL, &p2, 1);
+    tpp_model_output_t o_next_z = feed(&m_zero_sub, t0 + 36000000ULL, t0 + 36000000ULL, &p2, 1);
+    TPP_CHECK(o_next_a.ptr_dx_pt == o_next_z.ptr_dx_pt);
+
+    /* 2. Fast 60 mm/s flick: 100 cpi is bit-for-bit identical, 12 cpi stays within 2%. */
+    tpp_model_t m_flick_raw, m_flick_fine, m_flick_sm;
     tpp_model_init(&m_flick_raw, 111.42, 73.0, true, &p_default);
+    tpp_model_init(&m_flick_fine, 111.42, 73.0, true, &p_default);
     tpp_model_init(&m_flick_sm, 111.42, 73.0, true, &p_default);
     tpp_model_set_step_mm(&m_flick_raw, 0.0, 0.0);
+    tpp_model_set_step_mm(&m_flick_fine, 0.010, 0.010);
     tpp_model_set_step_mm(&m_flick_sm, 1.0 / 12.0, 1.0 / 12.0);
 
     const uint64_t flick_dt = 8000000ULL;
@@ -2139,15 +2214,107 @@ static void test_coarse_scroll_smoothing_gating_and_flick_invariance(void) {
             tpp_make_contact(2, st, quantize_mm(63.0, 12.0), y_q, 0.0),
         };
         feed(&m_flick_raw, ts, ts, cs, 2);
+        feed(&m_flick_fine, ts, ts, cs, 2);
         feed(&m_flick_sm, ts, ts, cs, 2);
     }
     tpp_model_output_t lift_raw = feed(&m_flick_raw, t_f0 + 20ULL * flick_dt,
                                        t_f0 + 20ULL * flick_dt, NULL, 0);
+    tpp_model_output_t lift_fine = feed(&m_flick_fine, t_f0 + 20ULL * flick_dt,
+                                        t_f0 + 20ULL * flick_dt, NULL, 0);
     tpp_model_output_t lift_sm = feed(&m_flick_sm, t_f0 + 20ULL * flick_dt,
                                       t_f0 + 20ULL * flick_dt, NULL, 0);
     TPP_CHECK(lift_raw.in_momentum && lift_raw.momentum_speed_pt_s > 100.0);
+    TPP_CHECK(lift_fine.in_momentum);
+    TPP_CHECK(lift_fine.momentum_speed_pt_s == lift_raw.momentum_speed_pt_s);
     TPP_CHECK(lift_sm.in_momentum);
-    TPP_CHECK(lift_sm.momentum_speed_pt_s == lift_raw.momentum_speed_pt_s);
+    TPP_CHECK_NEAR(lift_sm.momentum_speed_pt_s / lift_raw.momentum_speed_pt_s, 1.0, 0.02);
+}
+
+static void test_coarse_pointer_and_multifinger_smoothing(void) {
+    /* 1. 12 counts/mm 2.0 mm/s 1-finger pointer glide eliminates zero frames and gain pumping. */
+    coarse_glide_metrics_t ptr_raw60 = run_coarse_glide(COARSE_GLIDE_POINTER, 60.0, 12.0, false);
+    coarse_glide_metrics_t ptr_sm60 = run_coarse_glide(COARSE_GLIDE_POINTER, 60.0, 12.0, true);
+    coarse_glide_metrics_t ptr_sm120 = run_coarse_glide(COARSE_GLIDE_POINTER, 120.0, 12.0, true);
+
+    TPP_CHECK(ptr_raw60.zero_frames > ptr_raw60.active_frames / 3);
+    TPP_CHECK_EQ_I64(ptr_sm60.zero_frames, 0);
+    TPP_CHECK_EQ_I64(ptr_sm120.zero_frames, 0);
+    TPP_CHECK(ptr_sm60.mean_jitter < ptr_raw60.mean_jitter * 0.5);
+    TPP_CHECK(ptr_sm60.total_out > 5.0);
+    TPP_CHECK_NEAR(ptr_sm120.total_out / ptr_sm60.total_out, 1.0, 0.10);
+
+    /* 2. Abrupt 1-finger stop settles monotonically to exact 0.0 pt within <= 250 ms without rebound. */
+    tpp_model_t m;
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_step_mm(&m, 1.0 / 12.0, 1.0 / 12.0);
+    const uint64_t dt_ns = 16666667ULL;
+    const uint64_t t0 = 2000000000ULL;
+    double x_stop = 35.0;
+    int step = 0;
+
+    for (; step <= 90; step++) {
+        uint64_t ts = t0 + (uint64_t)step * dt_ns;
+        x_stop = quantize_mm(35.0 + 2.0 * ((double)step / 60.0), 12.0);
+        tpp_contact_state_t st = (step == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(1, st, x_stop, quantize_mm(36.0, 12.0), 0.0);
+        feed(&m, ts, ts, &c, 1);
+    }
+
+    int settle_frame = -1;
+    for (int hold = 1; hold <= 30; hold++) {
+        uint64_t ts = t0 + (uint64_t)(step + hold) * dt_ns;
+        tpp_contact_t c = tpp_make_contact(1, TPP_CONTACT_TOUCHING, x_stop, quantize_mm(36.0, 12.0), 0.0);
+        tpp_model_output_t out = feed(&m, ts, ts, &c, 1);
+        TPP_CHECK(out.ptr_dx_pt >= 0.0);
+        if (settle_frame < 0 && out.ptr_dx_pt == 0.0) {
+            settle_frame = hold;
+        }
+        if (settle_frame >= 0) {
+            TPP_CHECK(out.ptr_dx_pt == 0.0);
+        }
+    }
+    TPP_CHECK(settle_frame > 0 && settle_frame <= 15);
+
+    /* 3. Fine 100 cpi (0.010 mm) and smooth.min_cutoff_hz == 0.0 match step_mm == 0.0 bit-for-bit. */
+    tpp_params_t p_off;
+    TPP_CHECK(tpp_params_default(&p_off, sizeof(p_off)));
+    p_off.smooth.min_cutoff_hz = 0.0;
+
+    tpp_model_t m_zero, m_fine, m_off;
+    tpp_model_init(&m_zero, 111.42, 73.0, true, NULL);
+    tpp_model_init(&m_fine, 111.42, 73.0, true, NULL);
+    tpp_model_init(&m_off, 111.42, 73.0, true, &p_off);
+    tpp_model_set_step_mm(&m_zero, 0.0, 0.0);
+    tpp_model_set_step_mm(&m_fine, 0.010, 0.010);
+    tpp_model_set_step_mm(&m_off, 1.0 / 12.0, 1.0 / 12.0);
+    for (int k = 0; k <= 120; k++) {
+        uint64_t ts = t0 + (uint64_t)k * dt_ns;
+        double x_q = quantize_mm(35.0 + 2.0 * ((double)k / 60.0), 12.0);
+        double y_q = quantize_mm(20.0 + 2.0 * ((double)k / 60.0), 12.0);
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t c = tpp_make_contact(1, st, x_q, y_q, 0.0);
+        tpp_model_output_t o_zero = feed(&m_zero, ts, ts, &c, 1);
+        tpp_model_output_t o_fine = feed(&m_fine, ts, ts, &c, 1);
+        tpp_model_output_t o_off = feed(&m_off, ts, ts, &c, 1);
+        TPP_CHECK(o_fine.ptr_dx_pt == o_zero.ptr_dx_pt);
+        TPP_CHECK(o_fine.ptr_dy_pt == o_zero.ptr_dy_pt);
+        TPP_CHECK(o_off.ptr_dx_pt == o_zero.ptr_dx_pt);
+        TPP_CHECK(o_off.ptr_dy_pt == o_zero.ptr_dy_pt);
+    }
+
+    /* 4. 3-finger drag and 3-finger swipe receive per-contact smoothing from FSM 1. */
+    coarse_glide_metrics_t drag_raw = run_coarse_glide(COARSE_GLIDE_DRAG_3F, 60.0, 12.0, false);
+    coarse_glide_metrics_t drag_sm = run_coarse_glide(COARSE_GLIDE_DRAG_3F, 60.0, 12.0, true);
+    TPP_CHECK(drag_raw.zero_frames > drag_raw.active_frames / 3);
+    TPP_CHECK_EQ_I64(drag_sm.zero_frames, 0);
+    TPP_CHECK(drag_sm.mean_jitter < drag_raw.mean_jitter * 0.5);
+
+    coarse_glide_metrics_t swipe_raw = run_coarse_glide(COARSE_GLIDE_SWIPE_3F, 60.0, 12.0, false);
+    coarse_glide_metrics_t swipe_sm = run_coarse_glide(COARSE_GLIDE_SWIPE_3F, 60.0, 12.0, true);
+    TPP_CHECK(swipe_raw.zero_frames > swipe_raw.active_frames / 3);
+    TPP_CHECK_EQ_I64(swipe_sm.zero_frames, 0);
+    TPP_CHECK(swipe_sm.mean_jitter < swipe_raw.mean_jitter * 0.5);
+    TPP_CHECK_NEAR(swipe_sm.total_out / swipe_raw.total_out, 1.0, 0.05);
 }
 
 static void test_physical_ellipse_pressure_and_fw_palm_rejection(void) {
@@ -2245,6 +2412,7 @@ int main(void) {
     TPP_RUN_TEST(test_multifinger_drag_physics_and_rate_invariance);
     TPP_RUN_TEST(test_coarse_scroll_smoothing_and_settle);
     TPP_RUN_TEST(test_coarse_scroll_smoothing_gating_and_flick_invariance);
+    TPP_RUN_TEST(test_coarse_pointer_and_multifinger_smoothing);
     TPP_RUN_TEST(test_synthetic_rate_invariance);
     return tpp_test_finish();
 }

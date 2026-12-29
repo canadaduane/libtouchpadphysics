@@ -2788,7 +2788,10 @@ static void test_late_palm_lock_suppresses_tap_clicks(void) {
     }
 }
 
-static int run_coarse_vsync_glide(tpp_engine_t *eng, uint64_t t0, double *total_dy_out) {
+static int run_coarse_vsync_glide(tpp_engine_t *eng,
+                                  uint64_t t0,
+                                  bool pointer_mode,
+                                  double *total_out) {
     const uint64_t sensor_dt = 7142857ULL; /* 140 Hz */
     const uint64_t vsync_dt = 16666667ULL; /* 60 Hz */
     const double cpi = 12.0;
@@ -2798,41 +2801,52 @@ static int run_coarse_vsync_glide(tpp_engine_t *eng, uint64_t t0, double *total_
     uint64_t next_v = t0 + 12000000ULL;
     int k = 0;
     int zero_frames = 0;
-    double total_dy = 0.0;
+    double total = 0.0;
 
-    /* 120 VSync frames (~2.0 s): first 60 unlock (1.0 s), last 60 measure steady active scroll. */
+    /* 120 VSync frames (~2.0 s): first 60 unlock (1.0 s), last 60 measure steady output. */
     for (int f = 0; f < 120; f++) {
         while (next_s <= next_v) {
             double elapsed_s = (double)(next_s - t0) / 1e9;
-            double y_q = floor((15.0 + speed_mm_s * elapsed_s) * cpi + 0.5) / cpi;
-            double x0_q = floor(45.0 * cpi + 0.5) / cpi;
-            double x1_q = floor(63.0 * cpi + 0.5) / cpi;
             tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
-            tpp_contact_t cs[2] = {
-                tpp_make_contact(1, st, x0_q, y_q, 0.0),
-                tpp_make_contact(2, st, x1_q, y_q, 0.0),
-            };
-            tpp_push_contacts(eng, next_s, next_s, cs, 2);
+            if (pointer_mode) {
+                double x_q = floor((30.0 + speed_mm_s * elapsed_s) * cpi + 0.5) / cpi;
+                double y_q = floor(36.0 * cpi + 0.5) / cpi;
+                tpp_contact_t c = tpp_make_contact(1, st, x_q, y_q, 0.0);
+                tpp_push_contacts(eng, next_s, next_s, &c, 1);
+            } else {
+                double y_q = floor((15.0 + speed_mm_s * elapsed_s) * cpi + 0.5) / cpi;
+                double x0_q = floor(45.0 * cpi + 0.5) / cpi;
+                double x1_q = floor(63.0 * cpi + 0.5) / cpi;
+                tpp_contact_t cs[2] = {
+                    tpp_make_contact(1, st, x0_q, y_q, 0.0),
+                    tpp_make_contact(2, st, x1_q, y_q, 0.0),
+                };
+                tpp_push_contacts(eng, next_s, next_s, cs, 2);
+            }
             k++;
             next_s += sensor_dt;
         }
         tpp_event_batch_t batch = tick_vsync_at(eng, next_v);
-        double sy = 0.0;
-        batch_sum_scroll(&batch, NULL, &sy);
+        double delta = 0.0;
+        if (pointer_mode) {
+            batch_sum_pointer(&batch, &delta, NULL);
+        } else {
+            batch_sum_scroll(&batch, NULL, &delta);
+        }
         if (f >= 60) {
-            if (sy == 0.0) zero_frames++;
-            total_dy += sy;
+            if (delta == 0.0) zero_frames++;
+            total += delta;
         }
         next_v += vsync_dt;
     }
 
     tpp_push_contacts(eng, next_s, next_s, NULL, 0);
     tick_vsync_at(eng, next_v);
-    if (total_dy_out) *total_dy_out = total_dy;
+    if (total_out) *total_out = total;
     return zero_frames;
 }
 
-static void test_coarse_sensor_scroll_vsync_continuity_and_reset(void) {
+static void test_coarse_sensor_vsync_continuity_and_reset(void) {
     tpp_device_info_t dev;
     memset(&dev, 0, sizeof(dev));
     dev.width_mm = 111.42;
@@ -2845,16 +2859,26 @@ static void test_coarse_sensor_scroll_vsync_continuity_and_reset(void) {
     TPP_REQUIRE(eng != NULL);
 
     double total_before = 0.0;
-    int zeros_before = run_coarse_vsync_glide(eng, 1000000000ULL, &total_before);
+    int zeros_before = run_coarse_vsync_glide(eng, 1000000000ULL, false, &total_before);
     TPP_CHECK_EQ_I64(zeros_before, 0);
     TPP_CHECK(total_before > 30.0);
+
+    double ptr_before = 0.0;
+    int ptr_zeros_before = run_coarse_vsync_glide(eng, 4000000000ULL, true, &ptr_before);
+    TPP_CHECK_EQ_I64(ptr_zeros_before, 0);
+    TPP_CHECK(ptr_before > 5.0);
 
     tpp_engine_reset(eng, NULL);
 
     double total_after = 0.0;
-    int zeros_after = run_coarse_vsync_glide(eng, 5000000000ULL, &total_after);
+    int zeros_after = run_coarse_vsync_glide(eng, 8000000000ULL, false, &total_after);
     TPP_CHECK_EQ_I64(zeros_after, 0);
     TPP_CHECK_NEAR(total_after, total_before, 1e-6);
+
+    double ptr_after = 0.0;
+    int ptr_zeros_after = run_coarse_vsync_glide(eng, 11000000000ULL, true, &ptr_after);
+    TPP_CHECK_EQ_I64(ptr_zeros_after, 0);
+    TPP_CHECK_NEAR(ptr_after, ptr_before, 1e-6);
 
     tpp_engine_destroy(eng);
 }
@@ -3041,7 +3065,7 @@ int main(void) {
     TPP_RUN_TEST(test_out_null_contract);
     TPP_RUN_TEST(test_tuning_params_validation_and_isolation);
     TPP_RUN_TEST(test_late_palm_lock_suppresses_tap_clicks);
-    TPP_RUN_TEST(test_coarse_sensor_scroll_vsync_continuity_and_reset);
+    TPP_RUN_TEST(test_coarse_sensor_vsync_continuity_and_reset);
     TPP_RUN_TEST(test_async_palm_telemetry_cancels_short_tap_and_manages_demand);
     return tpp_test_finish();
 }

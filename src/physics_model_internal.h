@@ -114,6 +114,22 @@ typedef struct {
 } tpp_model_output_t;
 
 typedef struct {
+    double pos_mm;
+    double vel_mm_s;
+    double prev_raw_mm;
+    double stationary_s;
+} tpp_contact_axis_smoother_t;
+
+typedef struct {
+    bool initialized;
+    bool has_speed;
+    uint64_t prev_hw_ns;
+    double speed_ema_mm_s;
+    tpp_contact_axis_smoother_t x;
+    tpp_contact_axis_smoother_t y;
+} tpp_contact_smoother_t;
+
+typedef struct {
     int32_t id;
     tpp_contact_role_t role;
     double birth_y_mm;
@@ -121,6 +137,7 @@ typedef struct {
     double touch_x_mm;
     double touch_y_mm;
     double entry_vy_mm_s;
+    tpp_contact_smoother_t smoother;
 } tpp_contact_slot_t;
 
 typedef struct {
@@ -160,7 +177,6 @@ typedef struct {
     uint64_t prev_hw_ns;
     tpp_vec2_t anchor_mm;
     tpp_vec2_t prev_centroid_mm;
-    tpp_vec2_t smooth_centroid_mm;
     double speed_ema_mm_s;
     tpp_vec2_t launch_vel_stage1;
     tpp_vec2_t launch_vel_stage2;

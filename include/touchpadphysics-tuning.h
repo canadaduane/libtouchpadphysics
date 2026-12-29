@@ -32,6 +32,13 @@ typedef struct {
     double scroll_max_span_mm;
 } tpp_palm_params_t;
 
+/* FSM 1: Per-contact quantization-box smoother for coarse sensors (inactive when step_mm <= min_step_mm). */
+typedef struct {
+    double min_step_mm;
+    double min_cutoff_hz;
+    double cutoff_slope;
+} tpp_smooth_params_t;
+
 /* FSM 3: Single-finger pointer tracking, click stability, and acceleration. */
 typedef struct {
     double touchdown_mm;
@@ -66,9 +73,6 @@ typedef struct {
     double speed_ema_s;
     double low_rate_pt_s;
     double low_knee_mm_s;
-    double smooth_min_step_mm;
-    double smooth_min_cutoff_hz;
-    double smooth_cutoff_slope;
     bool quantize_integers;
     tpp_curve_t curve;
 } tpp_scroll_params_t;
@@ -111,6 +115,7 @@ typedef struct {
  */
 typedef struct {
     tpp_palm_params_t palm;
+    tpp_smooth_params_t smooth;
     tpp_pointer_params_t ptr;
     tpp_scroll_params_t scroll;
     tpp_momentum_params_t momentum;
