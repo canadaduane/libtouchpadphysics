@@ -109,6 +109,9 @@ TPP_API void tpp_assist_destroy(tpp_assist_t *assist);
 /* Return the attached driver's short identifier (e.g. "pixart"), or NULL if assist is NULL. */
 TPP_API const char *tpp_assist_driver_name(const tpp_assist_t *assist);
 
+/* Return the attached hardware sensor's reported firmware deadband in mm, or 0.0 if none. */
+TPP_API double tpp_assist_firmware_deadband_mm(const tpp_assist_t *assist);
+
 /* Return a readable eventfd (or -1 if unavailable) signaled whenever new telemetry is ready. */
 TPP_API int tpp_assist_get_notify_fd(const tpp_assist_t *assist);
 

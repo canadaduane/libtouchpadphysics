@@ -13,6 +13,7 @@ typedef struct {
                          const tpp_assist_options_t *opts,
                          tpp_assist_probe_status_t *status_out);
     void (*destroy)(void *impl);
+    double (*get_firmware_deadband_mm)(const void *impl);
     int (*get_notify_fd)(const void *impl);
     void (*get_latency)(const void *impl,
                         uint64_t *observed_tail_ns_out,

@@ -97,6 +97,7 @@ static void test_timing_error_backoff_and_resume_reset(void) {
     tpp_device_info_t dev = { .width_mm = 111.4, .height_mm = 73.0 };
     TPP_CHECK(tpp_assist_probe_evdev("event999", &dev, NULL, 0, &st) == NULL);
     TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_UNSUPPORTED);
+    TPP_CHECK_NEAR(tpp_assist_firmware_deadband_mm(NULL), 0.0, 1e-9);
 }
 
 int main(void) {

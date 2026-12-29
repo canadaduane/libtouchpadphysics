@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
@@ -22,6 +23,8 @@
 
 #define PIXART_IOCTL_RETRIES        3
 #define PIXART_RETRY_SLEEP_NS       5000000L
+#define PIXART_PROBE_LOCK_ATTEMPTS  6
+#define PIXART_PROBE_LOCK_SLEEP_NS  10000000L
 #define PIXART_FULFILLED_CAP        32
 #define PIXART_RESULT_QUEUE_CAP     32
 #define PIXART_PATH_MAX             512
@@ -59,9 +62,38 @@ static uint64_t monotonic_now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
-static void sleep_retry_ns(void) {
-    struct timespec req = { .tv_sec = 0, .tv_nsec = PIXART_RETRY_SLEEP_NS };
+static void sleep_ns(long ns) {
+    struct timespec req = { .tv_sec = 0, .tv_nsec = ns };
     (void)nanosleep(&req, NULL);
+}
+
+/* Advisory lock serializing Report 0x42/0x43/0x41 sequences across hidraw openers.
+ * Uses LOCK_NB so contended worker reads return immediately without stalling pause() or destroy().
+ */
+static bool try_lock_hidraw(int fd, int max_attempts, long retry_ns) {
+    for (int attempt = 0; attempt < max_attempts; attempt++) {
+        for (;;) {
+            if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+                return true;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (errno != EWOULDBLOCK) {
+            return false;
+        }
+        if (attempt + 1 < max_attempts && retry_ns > 0L) {
+            sleep_ns(retry_ns);
+        }
+    }
+    return false;
+}
+
+static void unlock_hidraw(int fd) {
+    while (flock(fd, LOCK_UN) < 0 && errno == EINTR) {
+    }
 }
 
 static bool hid_set_feature(int fd, const uint8_t *buf, size_t len) {
@@ -76,7 +108,7 @@ static bool hid_set_feature(int fd, const uint8_t *buf, size_t len) {
             return false;
         }
         if (attempt + 1 < PIXART_IOCTL_RETRIES) {
-            sleep_retry_ns();
+            sleep_ns(PIXART_RETRY_SLEEP_NS);
         }
     }
     return false;
@@ -94,7 +126,7 @@ static bool hid_get_feature(int fd, uint8_t report_id, uint8_t *buf, size_t len)
             return false;
         }
         if (attempt + 1 < PIXART_IOCTL_RETRIES) {
-            sleep_retry_ns();
+            sleep_ns(PIXART_RETRY_SLEEP_NS);
         }
     }
     return false;
@@ -116,56 +148,70 @@ static bool pixart_read_reg(int fd, uint8_t report_id, uint8_t bank, uint8_t add
 }
 
 static bool pixart_probe_device_registers(int fd, uint32_t *rows_out, uint32_t *cols_out) {
+    if (!try_lock_hidraw(fd, PIXART_PROBE_LOCK_ATTEMPTS, PIXART_PROBE_LOCK_SLEEP_NS)) {
+        return false;
+    }
+
+    bool ok = false;
     uint8_t part_lo = 0U, part_hi = 0U, rows = 0U, cols = 0U;
     if (!pixart_read_reg(fd, TPP_PIXART_REPORT_HW_REG,
                          TPP_PIXART_HW_BANK_SYS, TPP_PIXART_HW_REG_PART_LO, &part_lo)) {
-        return false;
+        goto out;
     }
     if (!pixart_read_reg(fd, TPP_PIXART_REPORT_HW_REG,
                          TPP_PIXART_HW_BANK_SYS, TPP_PIXART_HW_REG_PART_HI, &part_hi)) {
-        return false;
+        goto out;
     }
     if (!pixart_read_reg(fd, TPP_PIXART_REPORT_USER_REG,
                          TPP_PIXART_USER_BANK_SYS, TPP_PIXART_USER_REG_ROWS, &rows)) {
-        return false;
+        goto out;
     }
     if (!pixart_read_reg(fd, TPP_PIXART_REPORT_USER_REG,
                          TPP_PIXART_USER_BANK_SYS, TPP_PIXART_USER_REG_COLS, &cols)) {
-        return false;
+        goto out;
     }
     uint16_t part_id = tpp_pixart_decode_u16_le(part_lo, part_hi);
     if (!tpp_pixart_is_supported_part(part_id, (uint32_t)rows, (uint32_t)cols)) {
-        return false;
+        goto out;
     }
     /* Configure SRAM dimensions once at open/resume so steady reads skip 0x0E/0x0F. */
     if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
                              TPP_PIXART_HW_REG_SRAM_COLS, (uint8_t)(cols - 1U))) {
-        return false;
+        goto out;
     }
     if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
                              TPP_PIXART_HW_REG_SRAM_ROWS, (uint8_t)(rows - 1U))) {
-        return false;
+        goto out;
     }
     *rows_out = (uint32_t)rows;
     *cols_out = (uint32_t)cols;
-    return true;
+    ok = true;
+
+out:
+    unlock_hidraw(fd);
+    return ok;
 }
 
 static bool pixart_read_sram_chunks(int fd,
                                     uint32_t n_chunks,
                                     uint32_t total_bytes,
                                     uint8_t *raw_out) {
-    if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
-                             TPP_PIXART_HW_REG_SRAM_SEL, TPP_PIXART_SRAM_FRAME0)) {
-        return false;
-    }
-    if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
-                             TPP_PIXART_HW_REG_SRAM_NCS, 0x00U)) {
+    if (!try_lock_hidraw(fd, 1, 0L)) {
         return false;
     }
 
-    bool ok = true;
+    bool ok = false;
     uint32_t offset = 0U;
+    if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
+                             TPP_PIXART_HW_REG_SRAM_SEL, TPP_PIXART_SRAM_FRAME0)) {
+        goto unlock;
+    }
+    if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
+                             TPP_PIXART_HW_REG_SRAM_NCS, 0x00U)) {
+        goto unlock;
+    }
+
+    ok = true;
     uint8_t pkt[TPP_PIXART_BURST_REPORT_LEN];
     for (uint32_t c = 0U; c < n_chunks && offset < total_bytes; c++) {
         if (!hid_get_feature(fd, TPP_PIXART_REPORT_BURST, pkt, sizeof(pkt))) {
@@ -181,6 +227,9 @@ static bool pixart_read_sram_chunks(int fd,
     /* Always deassert NCS to leave PixArt SRAM state clean even after a burst error. */
     (void)pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
                               TPP_PIXART_HW_REG_SRAM_NCS, 0x01U);
+
+unlock:
+    unlock_hidraw(fd);
     return ok && (offset == total_bytes);
 }
 
@@ -295,15 +344,19 @@ static void *pixart_worker_main(void *arg) {
 
         int n_items = 0;
         if (ok) {
+            uint32_t decoded_cells = 0U;
             uint32_t n_cells = tpp_pixart_unpack_sram(raw_buf, plan.total_bytes,
-                                                      px->geom.rows, px->geom.cols, cells);
-            if (n_cells > 0U) {
+                                                      px->geom.rows, px->geom.cols,
+                                                      cells, &decoded_cells);
+            if (n_cells > 0U && tpp_pixart_frame_is_plausible(cells, decoded_cells, n_cells)) {
                 int n_blobs = tpp_heatmap_segment(cells, &px->geom, &px->opts.heatmap,
                                                   blobs, TPP_HEATMAP_MAX_BLOBS);
                 n_items = tpp_heatmap_match_targets(cells, &px->geom, &px->opts.heatmap,
                                                     blobs, n_blobs,
                                                     plan.targets, plan.n_targets,
                                                     t_end, items, TPP_MAX_CONTACTS);
+            } else {
+                ok = false;
             }
         }
 
@@ -428,6 +481,11 @@ static void pixart_destroy(void *impl) {
     free(px);
 }
 
+static double pixart_get_firmware_deadband_mm(const void *impl) {
+    (void)impl;
+    return TPP_PIXART_FIRMWARE_DEADBAND_MM;
+}
+
 static int pixart_get_notify_fd(const void *impl) {
     const pixart_linux_t *px = (const pixart_linux_t *)impl;
     return px ? px->notify_fd : -1;
@@ -543,6 +601,7 @@ const tpp_assist_driver_ops_t tpp_assist_driver_pixart_linux = {
     .name = "pixart",
     .probe_evdev = pixart_probe_evdev,
     .destroy = pixart_destroy,
+    .get_firmware_deadband_mm = pixart_get_firmware_deadband_mm,
     .get_notify_fd = pixart_get_notify_fd,
     .get_latency = pixart_get_latency,
     .update_demand = pixart_update_demand,

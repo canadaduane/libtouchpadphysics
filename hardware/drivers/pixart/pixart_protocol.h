@@ -22,6 +22,13 @@
 #define TPP_PIXART_REG_REPORT_LEN    4U
 #define TPP_PIXART_MAX_CHUNKS        16U
 #define TPP_PIXART_DEFAULT_EST_NS    52000000ULL
+#define TPP_PIXART_FIRMWARE_DEADBAND_MM 0.40
+
+/* Plausibility bounds for unpacked signed 16-bit capacitance delta frames. */
+#define TPP_PIXART_CELL_MAX_VALID     6000
+#define TPP_PIXART_CELL_MIN_VALID    (-4000)
+#define TPP_PIXART_ACTIVE_CELL_THRESH 80
+#define TPP_PIXART_DEEP_NEG_THRESH   (-120)
 
 /* PixArt PJP274 register addresses. */
 #define TPP_PIXART_HW_BANK_SYS       0x00U
@@ -83,14 +90,24 @@ void tpp_pixart_plan_read(const tpp_telemetry_demand_t *demand,
                           const tpp_assist_options_t *opts,
                           tpp_pixart_read_plan_t *plan_out);
 
-/* Unpack little-endian signed 16-bit SRAM bytes into cells[0..rows*cols-1],
+/* Unpack little-endian signed 16-bit SRAM bytes into cells_out[0..rows*cols-1],
  * zero-filling any trailing rows omitted by a row-capped partial read.
- * Returns number of decoded cells (rows * cols), or 0 on invalid arguments.
+ * Writes the number of bytes-backed cells into decoded_cells_out (if non-NULL).
+ * Returns total grid cell count (rows * cols), or 0 on invalid arguments.
  */
 uint32_t tpp_pixart_unpack_sram(const uint8_t *raw_bytes,
                                 uint32_t n_raw_bytes,
                                 uint32_t rows,
                                 uint32_t cols,
-                                int16_t *cells_out);
+                                int16_t *cells_out,
+                                uint32_t *decoded_cells_out);
+
+/* Return false if unpacked SRAM cells show signs of byte-shifted or NCS-raced corruption.
+ * Active-cell ratio is measured against full-pad total_cells so wide top-edge palms in
+ * partial row-capped bursts are not falsely rejected.
+ */
+bool tpp_pixart_frame_is_plausible(const int16_t *cells,
+                                   uint32_t decoded_cells,
+                                   uint32_t total_cells);
 
 #endif /* TPP_HARDWARE_PIXART_PROTOCOL_H */

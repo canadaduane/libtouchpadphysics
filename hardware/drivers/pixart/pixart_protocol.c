@@ -184,7 +184,9 @@ uint32_t tpp_pixart_unpack_sram(const uint8_t *raw_bytes,
                                 uint32_t n_raw_bytes,
                                 uint32_t rows,
                                 uint32_t cols,
-                                int16_t *cells_out) {
+                                int16_t *cells_out,
+                                uint32_t *decoded_cells_out) {
+    if (decoded_cells_out) *decoded_cells_out = 0U;
     if (!cells_out || rows == 0U || cols == 0U) return 0U;
     uint64_t n_cells_u64 = (uint64_t)rows * (uint64_t)cols;
     if (n_cells_u64 > TPP_HEATMAP_MAX_CELLS) return 0U;
@@ -200,5 +202,34 @@ uint32_t tpp_pixart_unpack_sram(const uint8_t *raw_bytes,
     if (avail_cells < n_cells) {
         memset(&cells_out[avail_cells], 0, (size_t)(n_cells - avail_cells) * sizeof(int16_t));
     }
+    if (decoded_cells_out) *decoded_cells_out = avail_cells;
     return n_cells;
+}
+
+bool tpp_pixart_frame_is_plausible(const int16_t *cells,
+                                   uint32_t decoded_cells,
+                                   uint32_t total_cells) {
+    if (!cells || decoded_cells == 0U || decoded_cells > total_cells) {
+        return false;
+    }
+    uint32_t active_cells = 0U;
+    uint32_t deep_neg_cells = 0U;
+    for (uint32_t i = 0U; i < decoded_cells; i++) {
+        int32_t v = (int32_t)cells[i];
+        if (v < TPP_PIXART_CELL_MIN_VALID || v > TPP_PIXART_CELL_MAX_VALID) {
+            return false;
+        }
+        if (v > TPP_PIXART_ACTIVE_CELL_THRESH) {
+            active_cells++;
+        } else if (v < TPP_PIXART_DEEP_NEG_THRESH) {
+            deep_neg_cells++;
+        }
+    }
+    if ((uint64_t)deep_neg_cells * 10ULL > (uint64_t)decoded_cells) {
+        return false;
+    }
+    if ((uint64_t)active_cells * 4ULL > (uint64_t)total_cells * 3ULL) {
+        return false;
+    }
+    return true;
 }

@@ -79,6 +79,7 @@ mod ffi {
         ) -> *mut tpp_assist_t;
         pub fn tpp_assist_destroy(assist: *mut tpp_assist_t);
         pub fn tpp_assist_driver_name(assist: *const tpp_assist_t) -> *const c_char;
+        pub fn tpp_assist_firmware_deadband_mm(assist: *const tpp_assist_t) -> f64;
         pub fn tpp_assist_get_notify_fd(assist: *const tpp_assist_t) -> c_int;
         pub fn tpp_assist_get_latency(
             assist: *const tpp_assist_t,
@@ -277,6 +278,11 @@ impl HardwareAssist {
             return "unknown";
         }
         unsafe { CStr::from_ptr(p) }.to_str().unwrap_or("unknown")
+    }
+
+    /// Returns the attached sensor's reported firmware deadband in millimeters (`0.0` if none).
+    pub fn firmware_deadband_mm(&self) -> f64 {
+        unsafe { ffi::tpp_assist_firmware_deadband_mm(self.ptr.as_ptr()) }
     }
 
     /// Returns the readable `eventfd` signaled when new telemetry is ready to poll.

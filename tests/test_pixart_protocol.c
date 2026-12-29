@@ -30,7 +30,9 @@ static void test_pixart_frame_codec_and_hid_uevent_parsing(void) {
     uint8_t raw[6] = { 0xE8U, 0x03U, 0xD8U, 0xFFU, 0x00U, 0x08U }; /* 1000, -40, 2048 */
     int16_t cells[8];
     for (int i = 0; i < 8; i++) cells[i] = 12345;
-    TPP_CHECK_EQ_U64(tpp_pixart_unpack_sram(raw, sizeof(raw), 2U, 4U, cells), 8U);
+    uint32_t decoded = 0U;
+    TPP_CHECK_EQ_U64(tpp_pixart_unpack_sram(raw, sizeof(raw), 2U, 4U, cells, &decoded), 8U);
+    TPP_CHECK_EQ_U64(decoded, 3U);
     TPP_CHECK_EQ_I64(cells[0], 1000);
     TPP_CHECK_EQ_I64(cells[1], -40);
     TPP_CHECK_EQ_I64(cells[2], 2048);
@@ -115,8 +117,50 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     TPP_CHECK_EQ_I64(plan.n_targets, 0);
 }
 
+static void test_pixart_frame_plausibility_guard(void) {
+    const uint32_t total_cells = 19U * 29U; /* 551 */
+    const uint32_t partial_cells = 128U;    /* 1 chunk = 4.4 rows */
+    int16_t cells[19U * 29U];
+    memset(cells, 0, sizeof(cells));
+
+    /* 1. Wide top-edge palm in a 4-row partial burst (100/128 active) passes because active
+     *    fraction is measured against full-pad total_cells (100/551 = 18.1% <= 75%).
+     */
+    for (uint32_t i = 0U; i < 100U; i++) {
+        cells[i] = 250;
+    }
+    TPP_CHECK(tpp_pixart_frame_is_plausible(cells, partial_cells, total_cells));
+
+    /* 2. Single out-of-range spike outside [-4000, 6000] fails. */
+    cells[10] = 6001;
+    TPP_CHECK(!tpp_pixart_frame_is_plausible(cells, partial_cells, total_cells));
+    cells[10] = -4001;
+    TPP_CHECK(!tpp_pixart_frame_is_plausible(cells, partial_cells, total_cells));
+    cells[10] = 250;
+
+    /* 3. > 10% deep-negative (< -120) in a partial burst (13/128 = 10.2%) fails. */
+    memset(cells, 0, sizeof(cells));
+    for (uint32_t i = 0U; i < 13U; i++) {
+        cells[i] = -150;
+    }
+    TPP_CHECK(!tpp_pixart_frame_is_plausible(cells, partial_cells, total_cells));
+
+    /* 4. > 75% full-pad active flood (420/551 = 76.2%) fails. */
+    memset(cells, 0, sizeof(cells));
+    for (uint32_t i = 0U; i < 420U; i++) {
+        cells[i] = 120;
+    }
+    TPP_CHECK(!tpp_pixart_frame_is_plausible(cells, total_cells, total_cells));
+
+    /* 5. Degenerate arguments fail cleanly. */
+    TPP_CHECK(!tpp_pixart_frame_is_plausible(NULL, partial_cells, total_cells));
+    TPP_CHECK(!tpp_pixart_frame_is_plausible(cells, 0U, total_cells));
+    TPP_CHECK(!tpp_pixart_frame_is_plausible(cells, total_cells + 1U, total_cells));
+}
+
 int main(void) {
     TPP_RUN_TEST(test_pixart_frame_codec_and_hid_uevent_parsing);
     TPP_RUN_TEST(test_pixart_read_planner_dedup_deadlines_and_partial_rows);
+    TPP_RUN_TEST(test_pixart_frame_plausibility_guard);
     return tpp_test_finish();
 }

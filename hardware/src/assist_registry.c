@@ -33,7 +33,10 @@ bool tpp_assist_options_validate(const tpp_assist_options_t *opts, size_t opts_s
 static bool dev_info_valid(const tpp_device_info_t *dev) {
     return dev != NULL &&
            isfinite(dev->width_mm) && dev->width_mm > 0.0 &&
-           isfinite(dev->height_mm) && dev->height_mm > 0.0;
+           isfinite(dev->height_mm) && dev->height_mm > 0.0 &&
+           isfinite(dev->firmware_deadband_mm) &&
+           dev->firmware_deadband_mm >= 0.0 &&
+           dev->firmware_deadband_mm <= TPP_MAX_FIRMWARE_DEADBAND_MM;
 }
 
 tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
@@ -94,6 +97,13 @@ void tpp_assist_destroy(tpp_assist_t *assist) {
 const char *tpp_assist_driver_name(const tpp_assist_t *assist) {
     if (!assist || !assist->ops) return NULL;
     return assist->ops->name;
+}
+
+double tpp_assist_firmware_deadband_mm(const tpp_assist_t *assist) {
+    if (!assist || !assist->ops || !assist->ops->get_firmware_deadband_mm) return 0.0;
+    double mm = assist->ops->get_firmware_deadband_mm(assist->impl);
+    if (!isfinite(mm) || mm < 0.0) return 0.0;
+    return (mm > TPP_MAX_FIRMWARE_DEADBAND_MM) ? TPP_MAX_FIRMWARE_DEADBAND_MM : mm;
 }
 
 int tpp_assist_get_notify_fd(const tpp_assist_t *assist) {
