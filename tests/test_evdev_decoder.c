@@ -127,6 +127,14 @@ static void test_device_info_override_and_validation(void) {
 
     bad_dev.width_mm = NAN;
     bad_dev.height_mm = 75.0;
+    TPP_CHECK(!tpp_device_info_validate(&bad_dev));
+    TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
+
+    bad_dev.width_mm = 115.0;
+    bad_dev.lookback_ns = TPP_MAX_LOOKBACK_NS;
+    TPP_CHECK(tpp_device_info_validate(&bad_dev));
+    bad_dev.lookback_ns = TPP_MAX_LOOKBACK_NS + 1ULL;
+    TPP_CHECK(!tpp_device_info_validate(&bad_dev));
     TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
 
     /* Override non-zero kernel resolution (120 x 80 mm) with 115 x 75 mm. */

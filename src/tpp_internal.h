@@ -18,15 +18,6 @@ extern "C" {
 #define TPP_DEFAULT_SCROLL_TOUCHDOWN_MM  1.62
 #define TPP_DEFAULT_REVERSAL_CUSHION_MM  0.1875
 
-static inline bool tpp_device_info_is_valid(const tpp_device_info_t *dev) {
-    return dev != NULL &&
-           isfinite(dev->width_mm) && isfinite(dev->height_mm) &&
-           dev->width_mm > 0.0 && dev->height_mm > 0.0 &&
-           isfinite(dev->firmware_deadband_mm) &&
-           dev->firmware_deadband_mm >= 0.0 &&
-           dev->firmware_deadband_mm <= TPP_MAX_FIRMWARE_DEADBAND_MM;
-}
-
 static inline bool tpp_contact_is_touching(uint32_t state) {
     return state == TPP_CONTACT_MAKE_TOUCH || state == TPP_CONTACT_TOUCHING;
 }

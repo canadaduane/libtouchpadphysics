@@ -16,6 +16,7 @@ pub const BTN_LEFT: u32 = sys::TPP_BTN_LEFT;
 pub const BTN_RIGHT: u32 = sys::TPP_BTN_RIGHT;
 pub const BTN_MIDDLE: u32 = sys::TPP_BTN_MIDDLE;
 pub const DEFAULT_LOOKBACK_NS: u64 = sys::TPP_DEFAULT_LOOKBACK_NS;
+pub const MAX_LOOKBACK_NS: u64 = sys::TPP_MAX_LOOKBACK_NS;
 pub const MAX_FIRMWARE_DEADBAND_MM: f64 = sys::TPP_MAX_FIRMWARE_DEADBAND_MM;
 pub const MAX_TOUCHDOWN_MM: f64 = sys::TPP_MAX_TOUCHDOWN_MM;
 pub const MAX_REVERSAL_CUSHION_MM: f64 = sys::TPP_MAX_REVERSAL_CUSHION_MM;
@@ -24,8 +25,9 @@ pub const MAX_REVERSAL_CUSHION_MM: f64 = sys::TPP_MAX_REVERSAL_CUSHION_MM;
 /// [`EvdevDecoder::new`].
 ///
 /// Both `width_mm` and `height_mm` must be finite and greater than zero. Setting `lookback_ns`
-/// to `0` applies [`DEFAULT_LOOKBACK_NS`]. `x_counts` and `y_counts` hold the logical axis spans
-/// (`max - min`) for coarse-sensor quantization smoothing; `0` disables smoothing on that axis.
+/// to `0` applies [`DEFAULT_LOOKBACK_NS`]; non-zero values must not exceed [`MAX_LOOKBACK_NS`].
+/// `x_counts` and `y_counts` hold the logical axis spans (`max - min`) for coarse-sensor
+/// quantization smoothing; `0` disables smoothing on that axis.
 /// `firmware_deadband_mm` reports sensor MCU hysteresis in millimeters (`0.0` by default; valid
 /// range `[0.0, MAX_FIRMWARE_DEADBAND_MM]`).
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -37,6 +39,16 @@ pub struct DeviceInfo {
     pub x_counts: u32,
     pub y_counts: u32,
     pub firmware_deadband_mm: f64,
+}
+
+impl DeviceInfo {
+    /// Returns `true` if `width_mm` and `height_mm` are finite and greater than zero,
+    /// `lookback_ns` is in `[0, MAX_LOOKBACK_NS]`, and `firmware_deadband_mm` is finite and in
+    /// `[0.0, MAX_FIRMWARE_DEADBAND_MM]`.
+    pub fn is_valid(&self) -> bool {
+        let raw: sys::tpp_device_info_t = (*self).into();
+        unsafe { sys::tpp_device_info_validate(&raw) }
+    }
 }
 
 impl From<DeviceInfo> for sys::tpp_device_info_t {
@@ -1228,7 +1240,21 @@ mod tests {
             firmware_deadband_mm: MAX_FIRMWARE_DEADBAND_MM + 0.1,
             ..sample_device()
         };
+        assert!(!bad_fw_deadband.is_valid());
         assert!(Engine::new(bad_fw_deadband, None).is_none());
+
+        let max_lookback = DeviceInfo {
+            lookback_ns: MAX_LOOKBACK_NS,
+            ..sample_device()
+        };
+        assert!(max_lookback.is_valid());
+
+        let bad_lookback = DeviceInfo {
+            lookback_ns: MAX_LOOKBACK_NS + 1,
+            ..sample_device()
+        };
+        assert!(!bad_lookback.is_valid());
+        assert!(Engine::new(bad_lookback, None).is_none());
 
         let invalid_batch = eng.set_config(bad_scale);
         assert!(invalid_batch.is_empty());

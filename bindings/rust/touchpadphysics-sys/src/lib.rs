@@ -5,6 +5,7 @@ use core::ffi::c_int;
 pub const TPP_MAX_CONTACTS: usize = 10;
 pub const TPP_MAX_EVENTS: usize = 16;
 pub const TPP_DEFAULT_LOOKBACK_NS: u64 = 8_500_000;
+pub const TPP_MAX_LOOKBACK_NS: u64 = 100_000_000;
 
 pub const TPP_MAX_FIRMWARE_DEADBAND_MM: f64 = 2.0;
 pub const TPP_MAX_TOUCHDOWN_MM: f64 = 5.0;
@@ -375,6 +376,7 @@ pub struct tpp_evdev_frame_t {
 }
 
 extern "C" {
+    pub fn tpp_device_info_validate(dev: *const tpp_device_info_t) -> bool;
     pub fn tpp_config_default(cfg: *mut tpp_config_t);
     pub fn tpp_config_validate(cfg: *const tpp_config_t) -> bool;
 

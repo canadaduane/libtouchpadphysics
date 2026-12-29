@@ -762,6 +762,16 @@ static tpp_multifinger_drag_event_t sync_model_config(tpp_engine_t *engine) {
         engine_has_contacts(engine));
 }
 
+bool tpp_device_info_validate(const tpp_device_info_t *dev) {
+    return dev != NULL &&
+           isfinite(dev->width_mm) && isfinite(dev->height_mm) &&
+           dev->width_mm > 0.0 && dev->height_mm > 0.0 &&
+           dev->lookback_ns <= TPP_MAX_LOOKBACK_NS &&
+           isfinite(dev->firmware_deadband_mm) &&
+           dev->firmware_deadband_mm >= 0.0 &&
+           dev->firmware_deadband_mm <= TPP_MAX_FIRMWARE_DEADBAND_MM;
+}
+
 void tpp_config_default(tpp_config_t *cfg) {
     if (!cfg) return;
     memset(cfg, 0, sizeof(*cfg));
@@ -820,7 +830,7 @@ bool tpp_config_validate(const tpp_config_t *cfg) {
 }
 
 tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t *cfg) {
-    if (!tpp_device_info_is_valid(dev)) return NULL;
+    if (!tpp_device_info_validate(dev)) return NULL;
     if (cfg && !tpp_config_validate(cfg)) {
         return NULL;
     }

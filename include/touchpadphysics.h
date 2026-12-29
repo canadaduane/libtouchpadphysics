@@ -30,6 +30,7 @@ extern "C" {
 #define TPP_MAX_CONTACTS 10
 #define TPP_MAX_EVENTS 16
 #define TPP_DEFAULT_LOOKBACK_NS 8500000ULL
+#define TPP_MAX_LOOKBACK_NS     100000000ULL
 
 #define TPP_MAX_FIRMWARE_DEADBAND_MM 2.0
 #define TPP_MAX_TOUCHDOWN_MM         5.0
@@ -46,7 +47,7 @@ typedef struct tpp_engine tpp_engine_t;
 typedef struct {
     double width_mm;             /* required > 0; tpp_engine_create returns NULL otherwise */
     double height_mm;            /* required > 0; tpp_engine_create returns NULL otherwise */
-    uint64_t lookback_ns;        /* 0 => default 8,500,000 ns */
+    uint64_t lookback_ns;        /* 0 => default 8,500,000 ns; valid [0, TPP_MAX_LOOKBACK_NS] */
     bool is_clickpad;           /* true on single-switch clickpads; uses click_method for physical clicks */
     uint8_t reserved[7];         /* always 0; aligns x_counts to offset 32 */
     uint32_t x_counts;           /* logical X axis span (max - min); 0 disables X quantization smoothing */
@@ -316,6 +317,12 @@ typedef struct {
  *   tpp_engine_reset(), which returns void and sets out->need_vsync_tick = false when out != NULL.
  */
 
+/* Return true if dev is non-NULL, width_mm and height_mm are finite and > 0,
+ * lookback_ns is in [0, TPP_MAX_LOOKBACK_NS], and firmware_deadband_mm is finite
+ * and in [0, TPP_MAX_FIRMWARE_DEADBAND_MM].
+ */
+TPP_API bool tpp_device_info_validate(const tpp_device_info_t *dev);
+
 /* Populate default high-level configuration. */
 TPP_API void tpp_config_default(tpp_config_t *cfg);
 
@@ -326,8 +333,7 @@ TPP_API void tpp_config_default(tpp_config_t *cfg);
 TPP_API bool tpp_config_validate(const tpp_config_t *cfg);
 
 /* Create an engine instance.
- * Returns NULL if dev is NULL, width_mm <= 0 or height_mm <= 0 (or non-finite),
- * firmware_deadband_mm is outside [0, TPP_MAX_FIRMWARE_DEADBAND_MM],
+ * Returns NULL if dev fails tpp_device_info_validate(dev)
  * or cfg is non-NULL and fails tpp_config_validate(cfg).
  * Passing cfg == NULL applies tpp_config_default().
  */

@@ -146,7 +146,7 @@ if get_option('hardware_assist')
     hw_sources,
     include_directories : [inc_dir, hw_inc_dir],
     c_args : lib_c_args,
-    dependencies : [m_dep, threads_dep],
+    dependencies : [libtouchpadphysics_dep, m_dep, threads_dep],
     version : meson.project_version(),
     soversion : '0',
     install : true,
@@ -161,6 +161,7 @@ if get_option('hardware_assist')
     libtouchpadphysics_hardware,
     name : 'touchpadphysics-hardware',
     filebase : 'touchpadphysics-hardware',
+    requires : [libtouchpadphysics],
     description : 'Optional hardware sensor assist and 2D heatmap segmentation for libtouchpadphysics',
     url : 'https://linuxtouchpad.org',
   )
@@ -189,7 +190,7 @@ if get_option('hardware_assist')
     files('tests/test_pixart_protocol.c'),
     include_directories : [inc_dir, hw_inc_dir, pixart_inc_dir],
     c_args : warn_args,
-    link_with : libtouchpadphysics_hardware.get_static_lib(),
+    link_with : [libtouchpadphysics_hardware.get_static_lib(), libtouchpadphysics.get_static_lib()],
     dependencies : [m_dep, threads_dep],
   )
   test('hardware_pixart_protocol', test_pixart_protocol)

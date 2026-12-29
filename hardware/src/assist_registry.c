@@ -30,22 +30,13 @@ bool tpp_assist_options_validate(const tpp_assist_options_t *opts, size_t opts_s
     return true;
 }
 
-static bool dev_info_valid(const tpp_device_info_t *dev) {
-    return dev != NULL &&
-           isfinite(dev->width_mm) && dev->width_mm > 0.0 &&
-           isfinite(dev->height_mm) && dev->height_mm > 0.0 &&
-           isfinite(dev->firmware_deadband_mm) &&
-           dev->firmware_deadband_mm >= 0.0 &&
-           dev->firmware_deadband_mm <= TPP_MAX_FIRMWARE_DEADBAND_MM;
-}
-
 tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
                                      const tpp_device_info_t *dev,
                                      const tpp_assist_options_t *opts,
                                      size_t opts_size,
                                      tpp_assist_probe_status_t *status_out) {
     if (status_out) *status_out = TPP_ASSIST_PROBE_UNSUPPORTED;
-    if (!evdev_sysname || evdev_sysname[0] == '\0' || !dev_info_valid(dev)) {
+    if (!evdev_sysname || evdev_sysname[0] == '\0' || !tpp_device_info_validate(dev)) {
         return NULL;
     }
 

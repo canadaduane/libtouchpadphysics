@@ -1846,6 +1846,33 @@ static void test_config_validation_and_version_macros(void) {
     bad_enum.multifinger_drag = TPP_MULTIFINGER_DRAG_4_FINGERS + 1U;
     TPP_CHECK(!tpp_config_validate(&bad_enum));
 
+    /* Verify tpp_device_info_validate() and tpp_engine_create() reject invalid device geometry/bounds. */
+    TPP_CHECK(!tpp_device_info_validate(NULL));
+    tpp_device_info_t valid_dev = { .width_mm = 120.0, .height_mm = 80.0 };
+    TPP_CHECK(tpp_device_info_validate(&valid_dev));
+
+    tpp_device_info_t bad_dev = valid_dev;
+    bad_dev.width_mm = 0.0;
+    TPP_CHECK(!tpp_device_info_validate(&bad_dev));
+    TPP_CHECK(tpp_engine_create(&bad_dev, NULL) == NULL);
+
+    bad_dev = valid_dev;
+    bad_dev.height_mm = NAN;
+    TPP_CHECK(!tpp_device_info_validate(&bad_dev));
+    TPP_CHECK(tpp_engine_create(&bad_dev, NULL) == NULL);
+
+    bad_dev = valid_dev;
+    bad_dev.lookback_ns = TPP_MAX_LOOKBACK_NS;
+    TPP_CHECK(tpp_device_info_validate(&bad_dev));
+    bad_dev.lookback_ns = TPP_MAX_LOOKBACK_NS + 1ULL;
+    TPP_CHECK(!tpp_device_info_validate(&bad_dev));
+    TPP_CHECK(tpp_engine_create(&bad_dev, NULL) == NULL);
+
+    bad_dev = valid_dev;
+    bad_dev.firmware_deadband_mm = TPP_MAX_FIRMWARE_DEADBAND_MM + 0.01;
+    TPP_CHECK(!tpp_device_info_validate(&bad_dev));
+    TPP_CHECK(tpp_engine_create(&bad_dev, NULL) == NULL);
+
     /* Verify tpp_engine_create() enforces tpp_config_validate() across each failure class. */
     tpp_config_t bad_create = cfg;
     bad_create.pointer_scale = -1.0;

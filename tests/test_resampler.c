@@ -28,6 +28,11 @@ static void test_sample_time_lead_ema_and_guards(void) {
     uint64_t t_default = tpp_resampler_compute_sample_time(&resampler, MS(100), MS(96), true);
     TPP_CHECK_EQ_U64(t_default, MS(100) - MS(4) - TPP_DEFAULT_LOOKBACK_NS);
 
+    /* Excessive lookback_ns clamps to TPP_MAX_LOOKBACK_NS so uint64 addition cannot overflow. */
+    tpp_resampler_init(&resampler, UINT64_MAX);
+    uint64_t t_capped = tpp_resampler_compute_sample_time(&resampler, MS(200), MS(196), true);
+    TPP_CHECK_EQ_U64(t_capped, MS(200) - MS(4) - TPP_MAX_LOOKBACK_NS);
+
     const uint64_t lookback = MS(8);
     tpp_resampler_init(&resampler, lookback);
 

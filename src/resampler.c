@@ -59,7 +59,13 @@ static const tpp_resampler_slot_t *ring_get(const tpp_resampler_t *resampler, ui
 void tpp_resampler_init(tpp_resampler_t *resampler, uint64_t lookback_ns) {
     if (!resampler) return;
     memset(resampler, 0, sizeof(*resampler));
-    resampler->lookback_ns = (lookback_ns > 0) ? lookback_ns : TPP_DEFAULT_LOOKBACK_NS;
+    if (lookback_ns == 0) {
+        resampler->lookback_ns = TPP_DEFAULT_LOOKBACK_NS;
+    } else if (lookback_ns > TPP_MAX_LOOKBACK_NS) {
+        resampler->lookback_ns = TPP_MAX_LOOKBACK_NS;
+    } else {
+        resampler->lookback_ns = lookback_ns;
+    }
 }
 
 void tpp_resampler_push(tpp_resampler_t *resampler,

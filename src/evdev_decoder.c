@@ -114,7 +114,7 @@ tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps,
 
     tpp_device_info_t dev_info;
     if (dev) {
-        if (!tpp_device_info_is_valid(dev)) {
+        if (!tpp_device_info_validate(dev)) {
             return NULL;
         }
         dev_info = *dev;
