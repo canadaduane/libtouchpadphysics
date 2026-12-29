@@ -294,7 +294,7 @@ impl From<sys::tpp_config_t> for Config {
 }
 
 /// Lifecycle state of a single multitouch contact.
-#[repr(i32)]
+#[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 pub enum ContactState {
     #[default]
@@ -307,7 +307,7 @@ pub enum ContactState {
 }
 
 impl ContactState {
-    fn from_raw(v: i32) -> Self {
+    fn from_raw(v: u32) -> Self {
         match v {
             sys::TPP_CONTACT_START_IN_RANGE => Self::StartInRange,
             sys::TPP_CONTACT_HOVER => Self::Hover,
@@ -389,7 +389,7 @@ impl Contact {
         };
         Self(sys::tpp_contact_t {
             id,
-            state: state as i32,
+            state: state as u32,
             flags,
             reserved: 0,
             x_mm,
@@ -1279,7 +1279,7 @@ mod tests {
             assert_eq!(c.y_mm(), 20.0);
             assert_eq!(c.size(), 0.5);
         }
-        assert_eq!(ContactState::from_raw(-1), ContactState::NotTouching);
+        assert_eq!(ContactState::from_raw(u32::MAX), ContactState::NotTouching);
         assert_eq!(ContactState::from_raw(99), ContactState::NotTouching);
 
         assert_eq!(DragLock::default(), DragLock::None);
@@ -1442,6 +1442,7 @@ mod tests {
                     scale: 1.25,
                     rotation_deg: 12.0,
                     fingers: 2,
+                    reserved: 0,
                 },
             },
         };

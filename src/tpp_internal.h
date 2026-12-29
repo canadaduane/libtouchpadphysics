@@ -27,7 +27,7 @@ static inline bool tpp_device_info_is_valid(const tpp_device_info_t *dev) {
            dev->firmware_deadband_mm <= TPP_MAX_FIRMWARE_DEADBAND_MM;
 }
 
-static inline bool tpp_contact_is_touching(int32_t state) {
+static inline bool tpp_contact_is_touching(uint32_t state) {
     return state == TPP_CONTACT_MAKE_TOUCH || state == TPP_CONTACT_TOUCHING;
 }
 

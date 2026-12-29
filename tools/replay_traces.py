@@ -31,7 +31,7 @@ TPP_CONTACT_HAS_SIZE = 1 << 0
 class Contact(ctypes.Structure):
     _fields_ = [
         ("id", ctypes.c_int32),
-        ("state", ctypes.c_int32),
+        ("state", ctypes.c_uint32),
         ("flags", ctypes.c_uint32),
         ("reserved", ctypes.c_uint32),
         ("x_mm", ctypes.c_double),

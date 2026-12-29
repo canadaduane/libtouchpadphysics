@@ -281,7 +281,7 @@ static void commit_syn_report(tpp_evdev_decoder_t *dec,
         tpp_contact_t *c = &out->contacts[n_out++];
         memset(c, 0, sizeof(*c));
         c->id = st->tracking_id;
-        c->state = (int32_t)contact_state;
+        c->state = (uint32_t)contact_state;
         c->flags = flags;
         c->x_mm = x_mm;
         c->y_mm = y_mm;

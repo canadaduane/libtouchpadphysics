@@ -38,12 +38,12 @@ pub const TPP_MT_TOOL_FINGER: i32 = 0;
 pub const TPP_MT_TOOL_PEN: i32 = 1;
 pub const TPP_MT_TOOL_PALM: i32 = 2;
 
-pub const TPP_CONTACT_NOT_TOUCHING: i32 = 0;
-pub const TPP_CONTACT_START_IN_RANGE: i32 = 1;
-pub const TPP_CONTACT_HOVER: i32 = 2;
-pub const TPP_CONTACT_MAKE_TOUCH: i32 = 3;
-pub const TPP_CONTACT_TOUCHING: i32 = 4;
-pub const TPP_CONTACT_BREAK_TOUCH: i32 = 5;
+pub const TPP_CONTACT_NOT_TOUCHING: u32 = 0;
+pub const TPP_CONTACT_START_IN_RANGE: u32 = 1;
+pub const TPP_CONTACT_HOVER: u32 = 2;
+pub const TPP_CONTACT_MAKE_TOUCH: u32 = 3;
+pub const TPP_CONTACT_TOUCHING: u32 = 4;
+pub const TPP_CONTACT_BREAK_TOUCH: u32 = 5;
 
 pub const TPP_CONTACT_HAS_SIZE: u32 = 1 << 0;
 pub const TPP_CONTACT_HAS_ELLIPSE: u32 = 1 << 1;
@@ -159,7 +159,7 @@ pub struct tpp_config_t {
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct tpp_contact_t {
     pub id: i32,
-    pub state: i32,
+    pub state: u32,
     pub flags: u32,
     pub reserved: u32,
     pub x_mm: f64,
@@ -247,6 +247,7 @@ pub struct tpp_event_gesture_swipe_update_t {
     pub dx_mm: f64,
     pub dy_mm: f64,
     pub fingers: i32,
+    pub reserved: u32,
 }
 
 #[repr(C)]
@@ -270,6 +271,7 @@ pub struct tpp_event_gesture_pinch_update_t {
     pub scale: f64,
     pub rotation_deg: f64,
     pub fingers: i32,
+    pub reserved: u32,
 }
 
 #[repr(C)]
@@ -565,6 +567,7 @@ mod tests {
         assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, dx_mm), 0);
         assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, dy_mm), 8);
         assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, fingers), 16);
+        assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, reserved), 20);
 
         assert_eq!(offset_of!(tpp_event_gesture_swipe_end_t, fingers), 0);
         assert_eq!(offset_of!(tpp_event_gesture_swipe_end_t, cancelled), 4);
@@ -577,6 +580,7 @@ mod tests {
         assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, scale), 16);
         assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, rotation_deg), 24);
         assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, fingers), 32);
+        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, reserved), 36);
 
         assert_eq!(offset_of!(tpp_event_gesture_pinch_end_t, fingers), 0);
         assert_eq!(offset_of!(tpp_event_gesture_pinch_end_t, cancelled), 4);

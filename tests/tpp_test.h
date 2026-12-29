@@ -20,7 +20,7 @@ static inline tpp_contact_t tpp_make_contact(int32_t id,
                                              double size) {
     tpp_contact_t c = {0};
     c.id = id;
-    c.state = (int32_t)state;
+    c.state = (uint32_t)state;
     c.flags = (isfinite(size) && size > 0.0) ? TPP_CONTACT_HAS_SIZE : 0U;
     c.x_mm = x_mm;
     c.y_mm = y_mm;

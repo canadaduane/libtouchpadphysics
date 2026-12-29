@@ -665,7 +665,7 @@ static tpp_contact_role_t prev_role_for(const tpp_contact_tracker_t *tracker, in
     return (idx >= 0) ? tracker->slots[idx].role : TPP_ROLE_ABSENT;
 }
 
-static bool contact_is_hovering(int32_t state) {
+static bool contact_is_hovering(uint32_t state) {
     return state == TPP_CONTACT_START_IN_RANGE || state == TPP_CONTACT_HOVER;
 }
 
@@ -1565,7 +1565,7 @@ static bool find_break_touch_point(tpp_scroll_state_t state,
         const tpp_contact_t *break_c0 = NULL;
         const tpp_contact_t *break_c1 = NULL;
         for (int i = 0; i < n_contacts; i++) {
-            int32_t st = contacts[i].state;
+            uint32_t st = contacts[i].state;
             if ((st == TPP_CONTACT_TOUCHING || st == TPP_CONTACT_BREAK_TOUCH) &&
                 contact_coords_valid(&contacts[i]) &&
                 sanitize_contact_size(&contacts[i]) >= break_min_size) {

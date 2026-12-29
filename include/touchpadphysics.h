@@ -133,7 +133,7 @@ typedef enum {
 
 typedef struct {
     int32_t id;                  /* unique per finger touch until lift-off */
-    int32_t state;               /* tpp_contact_state_t value; emit MAKE_TOUCH on first touch frame, then TOUCHING */
+    uint32_t state;              /* tpp_contact_state_t value; emit MAKE_TOUCH on first touch frame, then TOUCHING */
     uint32_t flags;              /* bitmask of tpp_contact_flags_t */
     uint32_t reserved;           /* always 0 */
     double x_mm;                 /* distance from left edge (mm) */
@@ -244,6 +244,7 @@ typedef struct {
     double dx_mm;                     /* physical centroid delta in mm (+x right) */
     double dy_mm;                     /* physical centroid delta in mm (+y down) */
     int32_t fingers;                  /* >= 3 */
+    uint32_t reserved;                /* always 0; aligns struct size to 24 bytes on 32-bit and 64-bit */
 } tpp_event_gesture_swipe_update_t;
 
 typedef struct {
@@ -261,6 +262,7 @@ typedef struct {
     double scale;                     /* cumulative scale relative to pinch begin (> 0.0, starts at 1.0) */
     double rotation_deg;              /* incremental clockwise angle delta in degrees */
     int32_t fingers;                  /* >= 2 */
+    uint32_t reserved;                /* always 0; aligns struct size to 40 bytes on 32-bit and 64-bit */
 } tpp_event_gesture_pinch_update_t;
 
 typedef struct {
@@ -303,55 +305,6 @@ typedef struct {
     uint16_t reserved;                /* always 0; aligns events to offset 8 */
     tpp_event_t events[TPP_MAX_EVENTS];
 } tpp_event_batch_t;
-
-#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(offsetof(tpp_device_info_t, is_clickpad) == 24, "tpp_device_info_t.is_clickpad offset mismatch");
-_Static_assert(offsetof(tpp_device_info_t, reserved) == 25, "tpp_device_info_t.reserved offset mismatch");
-_Static_assert(offsetof(tpp_device_info_t, x_counts) == 32, "tpp_device_info_t.x_counts offset mismatch");
-_Static_assert(offsetof(tpp_device_info_t, y_counts) == 36, "tpp_device_info_t.y_counts offset mismatch");
-_Static_assert(offsetof(tpp_device_info_t, firmware_deadband_mm) == 40, "tpp_device_info_t.firmware_deadband_mm offset mismatch");
-_Static_assert(sizeof(tpp_device_info_t) == 48, "tpp_device_info_t size mismatch");
-_Static_assert(offsetof(tpp_config_t, pointer_touchdown_mm) == 48, "tpp_config_t.pointer_touchdown_mm offset mismatch");
-_Static_assert(offsetof(tpp_config_t, scroll_touchdown_mm) == 56, "tpp_config_t.scroll_touchdown_mm offset mismatch");
-_Static_assert(offsetof(tpp_config_t, reversal_cushion_mm) == 64, "tpp_config_t.reversal_cushion_mm offset mismatch");
-_Static_assert(offsetof(tpp_config_t, pinch_enabled) == 103, "tpp_config_t.pinch_enabled offset mismatch");
-_Static_assert(sizeof(tpp_config_t) == 104, "tpp_config_t size mismatch");
-_Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, flags) == 8, "tpp_contact_t.flags offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, reserved) == 12, "tpp_contact_t.reserved offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, x_mm) == 16, "tpp_contact_t.x_mm offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, y_mm) == 24, "tpp_contact_t.y_mm offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, size) == 32, "tpp_contact_t.size offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, major_mm) == 40, "tpp_contact_t.major_mm offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, minor_mm) == 48, "tpp_contact_t.minor_mm offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, orientation_rad) == 56, "tpp_contact_t.orientation_rad offset mismatch");
-_Static_assert(offsetof(tpp_contact_t, pressure) == 64, "tpp_contact_t.pressure offset mismatch");
-_Static_assert(sizeof(tpp_contact_t) == 72, "tpp_contact_t size mismatch");
-_Static_assert(offsetof(tpp_event_t, data) == 8, "tpp_event_t.data offset mismatch");
-_Static_assert(sizeof(tpp_event_t) == 48, "tpp_event_t size mismatch");
-_Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events offset mismatch");
-_Static_assert(sizeof(tpp_event_batch_t) == 776, "tpp_event_batch_t size mismatch");
-_Static_assert(offsetof(tpp_telemetry_target_t, contact_id) == 0, "tpp_telemetry_target_t.contact_id offset mismatch");
-_Static_assert(offsetof(tpp_telemetry_target_t, reason) == 4, "tpp_telemetry_target_t.reason offset mismatch");
-_Static_assert(offsetof(tpp_telemetry_target_t, wanted_flags) == 8, "tpp_telemetry_target_t.wanted_flags offset mismatch");
-_Static_assert(offsetof(tpp_telemetry_target_t, reserved) == 12, "tpp_telemetry_target_t.reserved offset mismatch");
-_Static_assert(offsetof(tpp_telemetry_target_t, x_mm) == 16, "tpp_telemetry_target_t.x_mm offset mismatch");
-_Static_assert(offsetof(tpp_telemetry_target_t, y_mm) == 24, "tpp_telemetry_target_t.y_mm offset mismatch");
-_Static_assert(offsetof(tpp_telemetry_target_t, touchdown_ns) == 32, "tpp_telemetry_target_t.touchdown_ns offset mismatch");
-_Static_assert(offsetof(tpp_telemetry_target_t, deadline_ns) == 40, "tpp_telemetry_target_t.deadline_ns offset mismatch");
-_Static_assert(sizeof(tpp_telemetry_target_t) == 48, "tpp_telemetry_target_t size mismatch");
-_Static_assert(offsetof(tpp_telemetry_demand_t, targets) == 8, "tpp_telemetry_demand_t.targets offset mismatch");
-_Static_assert(sizeof(tpp_telemetry_demand_t) == 488, "tpp_telemetry_demand_t size mismatch");
-_Static_assert(offsetof(tpp_contact_telemetry_t, contact_id) == 0, "tpp_contact_telemetry_t.contact_id offset mismatch");
-_Static_assert(offsetof(tpp_contact_telemetry_t, flags) == 4, "tpp_contact_telemetry_t.flags offset mismatch");
-_Static_assert(offsetof(tpp_contact_telemetry_t, sample_time_ns) == 8, "tpp_contact_telemetry_t.sample_time_ns offset mismatch");
-_Static_assert(offsetof(tpp_contact_telemetry_t, major_mm) == 16, "tpp_contact_telemetry_t.major_mm offset mismatch");
-_Static_assert(offsetof(tpp_contact_telemetry_t, minor_mm) == 24, "tpp_contact_telemetry_t.minor_mm offset mismatch");
-_Static_assert(offsetof(tpp_contact_telemetry_t, orientation_rad) == 32, "tpp_contact_telemetry_t.orientation_rad offset mismatch");
-_Static_assert(offsetof(tpp_contact_telemetry_t, pressure) == 40, "tpp_contact_telemetry_t.pressure offset mismatch");
-_Static_assert(sizeof(tpp_contact_telemetry_t) == 48, "tpp_contact_telemetry_t size mismatch");
-#endif
 
 /* Clock-domain contract:
  * - t_ns, now_ns, and target_present_ns must share one monotonic clock (e.g. CLOCK_MONOTONIC).
@@ -480,6 +433,135 @@ TPP_API bool tpp_push_contact_telemetry(tpp_engine_t *eng,
                                         const tpp_contact_telemetry_t *items,
                                         int32_t n_items,
                                         tpp_event_batch_t *out);
+
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+/* Complete C11 ABI layout assertions shared with Rust bindings and trace replay tooling. */
+_Static_assert(sizeof(tpp_device_info_t) == 48, "tpp_device_info_t size");
+_Static_assert(offsetof(tpp_device_info_t, width_mm) == 0, "tpp_device_info_t.width_mm");
+_Static_assert(offsetof(tpp_device_info_t, height_mm) == 8, "tpp_device_info_t.height_mm");
+_Static_assert(offsetof(tpp_device_info_t, lookback_ns) == 16, "tpp_device_info_t.lookback_ns");
+_Static_assert(offsetof(tpp_device_info_t, is_clickpad) == 24, "tpp_device_info_t.is_clickpad");
+_Static_assert(offsetof(tpp_device_info_t, reserved) == 25, "tpp_device_info_t.reserved");
+_Static_assert(offsetof(tpp_device_info_t, x_counts) == 32, "tpp_device_info_t.x_counts");
+_Static_assert(offsetof(tpp_device_info_t, y_counts) == 36, "tpp_device_info_t.y_counts");
+_Static_assert(offsetof(tpp_device_info_t, firmware_deadband_mm) == 40, "tpp_device_info_t.firmware_deadband_mm");
+
+_Static_assert(sizeof(tpp_config_t) == 104, "tpp_config_t size");
+_Static_assert(offsetof(tpp_config_t, pointer_scale) == 0, "tpp_config_t.pointer_scale");
+_Static_assert(offsetof(tpp_config_t, scroll_scale) == 8, "tpp_config_t.scroll_scale");
+_Static_assert(offsetof(tpp_config_t, dwt_timeout_s) == 16, "tpp_config_t.dwt_timeout_s");
+_Static_assert(offsetof(tpp_config_t, tap_drag_timeout_s) == 24, "tpp_config_t.tap_drag_timeout_s");
+_Static_assert(offsetof(tpp_config_t, tap_drag_lock_timeout_s) == 32, "tpp_config_t.tap_drag_lock_timeout_s");
+_Static_assert(offsetof(tpp_config_t, multifinger_drag_timeout_s) == 40, "tpp_config_t.multifinger_drag_timeout_s");
+_Static_assert(offsetof(tpp_config_t, pointer_touchdown_mm) == 48, "tpp_config_t.pointer_touchdown_mm");
+_Static_assert(offsetof(tpp_config_t, scroll_touchdown_mm) == 56, "tpp_config_t.scroll_touchdown_mm");
+_Static_assert(offsetof(tpp_config_t, reversal_cushion_mm) == 64, "tpp_config_t.reversal_cushion_mm");
+_Static_assert(offsetof(tpp_config_t, tap_drag_lock) == 72, "tpp_config_t.tap_drag_lock");
+_Static_assert(offsetof(tpp_config_t, tap_button_map) == 76, "tpp_config_t.tap_button_map");
+_Static_assert(offsetof(tpp_config_t, click_method) == 80, "tpp_config_t.click_method");
+_Static_assert(offsetof(tpp_config_t, accel_profile) == 84, "tpp_config_t.accel_profile");
+_Static_assert(offsetof(tpp_config_t, scroll_method) == 88, "tpp_config_t.scroll_method");
+_Static_assert(offsetof(tpp_config_t, multifinger_drag) == 92, "tpp_config_t.multifinger_drag");
+_Static_assert(offsetof(tpp_config_t, natural_scroll) == 96, "tpp_config_t.natural_scroll");
+_Static_assert(offsetof(tpp_config_t, tap_to_click) == 97, "tpp_config_t.tap_to_click");
+_Static_assert(offsetof(tpp_config_t, tap_drag) == 98, "tpp_config_t.tap_drag");
+_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 99, "tpp_config_t.momentum_enabled");
+_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 100, "tpp_config_t.disable_while_typing");
+_Static_assert(offsetof(tpp_config_t, left_handed) == 101, "tpp_config_t.left_handed");
+_Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 102, "tpp_config_t.middle_button_emulation");
+_Static_assert(offsetof(tpp_config_t, pinch_enabled) == 103, "tpp_config_t.pinch_enabled");
+
+_Static_assert(sizeof(tpp_contact_t) == 72, "tpp_contact_t size");
+_Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id");
+_Static_assert(offsetof(tpp_contact_t, state) == 4, "tpp_contact_t.state");
+_Static_assert(offsetof(tpp_contact_t, flags) == 8, "tpp_contact_t.flags");
+_Static_assert(offsetof(tpp_contact_t, reserved) == 12, "tpp_contact_t.reserved");
+_Static_assert(offsetof(tpp_contact_t, x_mm) == 16, "tpp_contact_t.x_mm");
+_Static_assert(offsetof(tpp_contact_t, y_mm) == 24, "tpp_contact_t.y_mm");
+_Static_assert(offsetof(tpp_contact_t, size) == 32, "tpp_contact_t.size");
+_Static_assert(offsetof(tpp_contact_t, major_mm) == 40, "tpp_contact_t.major_mm");
+_Static_assert(offsetof(tpp_contact_t, minor_mm) == 48, "tpp_contact_t.minor_mm");
+_Static_assert(offsetof(tpp_contact_t, orientation_rad) == 56, "tpp_contact_t.orientation_rad");
+_Static_assert(offsetof(tpp_contact_t, pressure) == 64, "tpp_contact_t.pressure");
+
+_Static_assert(sizeof(tpp_telemetry_target_t) == 48, "tpp_telemetry_target_t size");
+_Static_assert(offsetof(tpp_telemetry_target_t, contact_id) == 0, "tpp_telemetry_target_t.contact_id");
+_Static_assert(offsetof(tpp_telemetry_target_t, reason) == 4, "tpp_telemetry_target_t.reason");
+_Static_assert(offsetof(tpp_telemetry_target_t, wanted_flags) == 8, "tpp_telemetry_target_t.wanted_flags");
+_Static_assert(offsetof(tpp_telemetry_target_t, reserved) == 12, "tpp_telemetry_target_t.reserved");
+_Static_assert(offsetof(tpp_telemetry_target_t, x_mm) == 16, "tpp_telemetry_target_t.x_mm");
+_Static_assert(offsetof(tpp_telemetry_target_t, y_mm) == 24, "tpp_telemetry_target_t.y_mm");
+_Static_assert(offsetof(tpp_telemetry_target_t, touchdown_ns) == 32, "tpp_telemetry_target_t.touchdown_ns");
+_Static_assert(offsetof(tpp_telemetry_target_t, deadline_ns) == 40, "tpp_telemetry_target_t.deadline_ns");
+
+_Static_assert(sizeof(tpp_telemetry_demand_t) == 488, "tpp_telemetry_demand_t size");
+_Static_assert(offsetof(tpp_telemetry_demand_t, count) == 0, "tpp_telemetry_demand_t.count");
+_Static_assert(offsetof(tpp_telemetry_demand_t, reserved) == 4, "tpp_telemetry_demand_t.reserved");
+_Static_assert(offsetof(tpp_telemetry_demand_t, targets) == 8, "tpp_telemetry_demand_t.targets");
+
+_Static_assert(sizeof(tpp_contact_telemetry_t) == 48, "tpp_contact_telemetry_t size");
+_Static_assert(offsetof(tpp_contact_telemetry_t, contact_id) == 0, "tpp_contact_telemetry_t.contact_id");
+_Static_assert(offsetof(tpp_contact_telemetry_t, flags) == 4, "tpp_contact_telemetry_t.flags");
+_Static_assert(offsetof(tpp_contact_telemetry_t, sample_time_ns) == 8, "tpp_contact_telemetry_t.sample_time_ns");
+_Static_assert(offsetof(tpp_contact_telemetry_t, major_mm) == 16, "tpp_contact_telemetry_t.major_mm");
+_Static_assert(offsetof(tpp_contact_telemetry_t, minor_mm) == 24, "tpp_contact_telemetry_t.minor_mm");
+_Static_assert(offsetof(tpp_contact_telemetry_t, orientation_rad) == 32, "tpp_contact_telemetry_t.orientation_rad");
+_Static_assert(offsetof(tpp_contact_telemetry_t, pressure) == 40, "tpp_contact_telemetry_t.pressure");
+
+_Static_assert(sizeof(tpp_event_pointer_motion_t) == 16, "tpp_event_pointer_motion_t size");
+_Static_assert(offsetof(tpp_event_pointer_motion_t, dx) == 0, "tpp_event_pointer_motion_t.dx");
+_Static_assert(offsetof(tpp_event_pointer_motion_t, dy) == 8, "tpp_event_pointer_motion_t.dy");
+
+_Static_assert(offsetof(tpp_event_button_t, code) == 0, "tpp_event_button_t.code");
+_Static_assert(offsetof(tpp_event_button_t, pressed) == 4, "tpp_event_button_t.pressed");
+
+_Static_assert(sizeof(tpp_event_scroll_t) == 24, "tpp_event_scroll_t size");
+_Static_assert(offsetof(tpp_event_scroll_t, dx) == 0, "tpp_event_scroll_t.dx");
+_Static_assert(offsetof(tpp_event_scroll_t, dy) == 8, "tpp_event_scroll_t.dy");
+_Static_assert(offsetof(tpp_event_scroll_t, scroll_phase) == 16, "tpp_event_scroll_t.scroll_phase");
+_Static_assert(offsetof(tpp_event_scroll_t, momentum_phase) == 20, "tpp_event_scroll_t.momentum_phase");
+
+_Static_assert(offsetof(tpp_event_scroll_stop_t, reason) == 0, "tpp_event_scroll_stop_t.reason");
+_Static_assert(offsetof(tpp_event_scroll_stop_t, horizontal) == 4, "tpp_event_scroll_stop_t.horizontal");
+_Static_assert(offsetof(tpp_event_scroll_stop_t, vertical) == 5, "tpp_event_scroll_stop_t.vertical");
+
+_Static_assert(offsetof(tpp_event_gesture_swipe_begin_t, fingers) == 0, "tpp_event_gesture_swipe_begin_t.fingers");
+
+_Static_assert(sizeof(tpp_event_gesture_swipe_update_t) == 24, "tpp_event_gesture_swipe_update_t size");
+_Static_assert(offsetof(tpp_event_gesture_swipe_update_t, dx_mm) == 0, "tpp_event_gesture_swipe_update_t.dx_mm");
+_Static_assert(offsetof(tpp_event_gesture_swipe_update_t, dy_mm) == 8, "tpp_event_gesture_swipe_update_t.dy_mm");
+_Static_assert(offsetof(tpp_event_gesture_swipe_update_t, fingers) == 16, "tpp_event_gesture_swipe_update_t.fingers");
+_Static_assert(offsetof(tpp_event_gesture_swipe_update_t, reserved) == 20, "tpp_event_gesture_swipe_update_t.reserved");
+
+_Static_assert(offsetof(tpp_event_gesture_swipe_end_t, fingers) == 0, "tpp_event_gesture_swipe_end_t.fingers");
+_Static_assert(offsetof(tpp_event_gesture_swipe_end_t, cancelled) == 4, "tpp_event_gesture_swipe_end_t.cancelled");
+
+_Static_assert(offsetof(tpp_event_gesture_pinch_begin_t, fingers) == 0, "tpp_event_gesture_pinch_begin_t.fingers");
+
+_Static_assert(sizeof(tpp_event_gesture_pinch_update_t) == 40, "tpp_event_gesture_pinch_update_t size");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, dx_mm) == 0, "tpp_event_gesture_pinch_update_t.dx_mm");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, dy_mm) == 8, "tpp_event_gesture_pinch_update_t.dy_mm");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, scale) == 16, "tpp_event_gesture_pinch_update_t.scale");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, rotation_deg) == 24, "tpp_event_gesture_pinch_update_t.rotation_deg");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, fingers) == 32, "tpp_event_gesture_pinch_update_t.fingers");
+_Static_assert(offsetof(tpp_event_gesture_pinch_update_t, reserved) == 36, "tpp_event_gesture_pinch_update_t.reserved");
+
+_Static_assert(offsetof(tpp_event_gesture_pinch_end_t, fingers) == 0, "tpp_event_gesture_pinch_end_t.fingers");
+_Static_assert(offsetof(tpp_event_gesture_pinch_end_t, cancelled) == 4, "tpp_event_gesture_pinch_end_t.cancelled");
+
+_Static_assert(sizeof(tpp_event_data_t) == 40, "tpp_event_data_t size");
+_Static_assert(sizeof(tpp_event_t) == 48, "tpp_event_t size");
+_Static_assert(offsetof(tpp_event_t, type) == 0, "tpp_event_t.type");
+_Static_assert(offsetof(tpp_event_t, reserved) == 4, "tpp_event_t.reserved");
+_Static_assert(offsetof(tpp_event_t, data) == 8, "tpp_event_t.data");
+
+_Static_assert(sizeof(tpp_event_batch_t) == 776, "tpp_event_batch_t size");
+_Static_assert(offsetof(tpp_event_batch_t, count) == 0, "tpp_event_batch_t.count");
+_Static_assert(offsetof(tpp_event_batch_t, overflow) == 4, "tpp_event_batch_t.overflow");
+_Static_assert(offsetof(tpp_event_batch_t, need_vsync_tick) == 5, "tpp_event_batch_t.need_vsync_tick");
+_Static_assert(offsetof(tpp_event_batch_t, reserved) == 6, "tpp_event_batch_t.reserved");
+_Static_assert(offsetof(tpp_event_batch_t, events) == 8, "tpp_event_batch_t.events");
+#endif
 
 #ifdef __cplusplus
 }
