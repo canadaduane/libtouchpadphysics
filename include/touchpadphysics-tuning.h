@@ -43,7 +43,7 @@ typedef struct {
     double click_ramp_s;
     double bloom_rate;
     double bloom_max_mm_s;
-    double breakout_mm;
+    double reversal_cushion_mm;
     double speed_ema_s;
     tpp_curve_t curve;
 } tpp_pointer_params_t;
@@ -60,7 +60,7 @@ typedef struct {
     double bezel_swipe_dt_s;
     double bezel_swipe_v_mm_s;
     double bezel_holdoff_s;
-    double breakout_mm;
+    double reversal_cushion_mm;
     double break_min_size;
     double peel_min_size;
     double speed_ema_s;

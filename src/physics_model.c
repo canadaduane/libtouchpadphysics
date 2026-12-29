@@ -269,7 +269,7 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->ptr.click_ramp_s = 0.24;
     params->ptr.bloom_rate = 4.5;
     params->ptr.bloom_max_mm_s = 35.0;
-    params->ptr.breakout_mm = 0.1875;
+    params->ptr.reversal_cushion_mm = 0.1875;
     params->ptr.speed_ema_s = 0.00347; /* matches 0.90 per-frame weight at 125 Hz */
     params->ptr.curve.x_scale = 0.375;
     params->ptr.curve.out_dpi = 95.5;
@@ -290,7 +290,7 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->scroll.bezel_swipe_dt_s = 0.014;
     params->scroll.bezel_swipe_v_mm_s = 21.0;
     params->scroll.bezel_holdoff_s = 0.122;
-    params->scroll.breakout_mm = 0.1875;
+    params->scroll.reversal_cushion_mm = 0.1875;
     params->scroll.break_min_size = 0.115;
     params->scroll.peel_min_size = 0.18;
     params->scroll.speed_ema_s = 0.00837; /* matches 0.615 per-frame weight at 125 Hz */
@@ -370,7 +370,7 @@ bool tpp_params_validate(const tpp_params_t *params) {
         !is_nonneg(ptr->click_ramp_s) ||
         !is_nonneg(ptr->bloom_rate) ||
         !is_nonneg(ptr->bloom_max_mm_s) ||
-        !is_nonneg(ptr->breakout_mm) ||
+        !is_nonneg(ptr->reversal_cushion_mm) ||
         !is_nonneg(ptr->speed_ema_s) ||
         !validate_curve(&ptr->curve)) {
         return false;
@@ -387,7 +387,7 @@ bool tpp_params_validate(const tpp_params_t *params) {
         !is_nonneg(scroll->bezel_swipe_dt_s) ||
         !is_nonneg(scroll->bezel_swipe_v_mm_s) ||
         !is_nonneg(scroll->bezel_holdoff_s) ||
-        !is_nonneg(scroll->breakout_mm) ||
+        !is_nonneg(scroll->reversal_cushion_mm) ||
         !is_nonneg(scroll->break_min_size) ||
         !is_nonneg(scroll->peel_min_size) ||
         !is_nonneg(scroll->speed_ema_s) ||
@@ -1119,7 +1119,7 @@ static bool pointer_track_step(const tpp_pointer_params_t *ptr_params,
         double raw_dx = pos.x - track->prev_pos_mm.x;
         double raw_dy = pos.y - track->prev_pos_mm.y;
         double inst_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
-        tpp_vec2_t step = apply_axis_deadband(pos, &track->anchor_mm, ptr_params->breakout_mm);
+        tpp_vec2_t step = apply_axis_deadband(pos, &track->anchor_mm, ptr_params->reversal_cushion_mm);
         update_speed_ema(&track->has_speed, &track->speed_ema_mm_s,
                          inst_speed_mm_s, dt_s, ptr_params->speed_ema_s);
 
@@ -1466,7 +1466,7 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_pa
             double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
             if (dt_s >= TPP_MODEL_MIN_DT_S && dt_s <= TPP_MODEL_MAX_DT_S) {
                 tpp_vec2_t step = apply_axis_deadband(break_point, &active->anchor_mm,
-                                                      scroll_params->breakout_mm);
+                                                      scroll_params->reversal_cushion_mm);
                 double signed_dx_mm = step.x * natural_sign;
                 double signed_dy_mm = -step.y * natural_sign;
                 double gain = eval_scroll_gain(scroll_params, active->speed_ema_mm_s);
@@ -1545,7 +1545,7 @@ static void scroll_fsm_unlock(const tpp_scroll_params_t *scroll_params,
     active->anchor_mm = centroid;
     scroll_active_reset_smooth(active, centroid);
     /* Offset anchor behind the unlock direction so the first forward move passes 1:1. */
-    double deadband_mm = (scroll_params->breakout_mm > 0.0) ? scroll_params->breakout_mm : 0.0;
+    double deadband_mm = (scroll_params->reversal_cushion_mm > 0.0) ? scroll_params->reversal_cushion_mm : 0.0;
     if (unlock_dx_mm > 1e-6) active->anchor_mm.x -= deadband_mm;
     else if (unlock_dx_mm < -1e-6) active->anchor_mm.x += deadband_mm;
     if (unlock_dy_mm > 1e-6) active->anchor_mm.y -= deadband_mm;
@@ -1676,7 +1676,7 @@ static void scroll_fsm_step_point(const tpp_pad_geometry_t *geom,
                     smooth_scroll_centroid(geom, scroll_params, active, centroid, dt_s);
                 tpp_vec2_t step =
                     apply_axis_deadband(smooth_point, &active->anchor_mm,
-                                        scroll_params->breakout_mm);
+                                        scroll_params->reversal_cushion_mm);
                 double signed_dx_mm = step.x * natural_sign;
                 double signed_dy_mm = -step.y * natural_sign;
 

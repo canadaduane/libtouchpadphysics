@@ -11,7 +11,7 @@ _Static_assert(sizeof(tpp_device_info_t) == 40, "tpp_device_info_t size");
 _Static_assert(offsetof(tpp_device_info_t, width_mm) == 0, "tpp_device_info_t.width_mm");
 _Static_assert(offsetof(tpp_device_info_t, height_mm) == 8, "tpp_device_info_t.height_mm");
 _Static_assert(offsetof(tpp_device_info_t, lookback_ns) == 16, "tpp_device_info_t.lookback_ns");
-_Static_assert(offsetof(tpp_device_info_t, is_buttonpad) == 24, "tpp_device_info_t.is_buttonpad");
+_Static_assert(offsetof(tpp_device_info_t, is_clickpad) == 24, "tpp_device_info_t.is_clickpad");
 _Static_assert(offsetof(tpp_device_info_t, reserved) == 25, "tpp_device_info_t.reserved");
 _Static_assert(offsetof(tpp_device_info_t, x_counts) == 32, "tpp_device_info_t.x_counts");
 _Static_assert(offsetof(tpp_device_info_t, y_counts) == 36, "tpp_device_info_t.y_counts");
@@ -131,7 +131,7 @@ _Static_assert(offsetof(tpp_evdev_caps_t, minor_max) == 44, "tpp_evdev_caps_t.mi
 _Static_assert(offsetof(tpp_evdev_caps_t, minor_res) == 48, "tpp_evdev_caps_t.minor_res");
 _Static_assert(offsetof(tpp_evdev_caps_t, orientation_min) == 52, "tpp_evdev_caps_t.orientation_min");
 _Static_assert(offsetof(tpp_evdev_caps_t, orientation_max) == 56, "tpp_evdev_caps_t.orientation_max");
-_Static_assert(offsetof(tpp_evdev_caps_t, is_buttonpad) == 60, "tpp_evdev_caps_t.is_buttonpad");
+_Static_assert(offsetof(tpp_evdev_caps_t, is_clickpad) == 60, "tpp_evdev_caps_t.is_clickpad");
 _Static_assert(offsetof(tpp_evdev_caps_t, has_touch_major) == 61, "tpp_evdev_caps_t.has_touch_major");
 _Static_assert(offsetof(tpp_evdev_caps_t, has_touch_minor) == 62, "tpp_evdev_caps_t.has_touch_minor");
 _Static_assert(offsetof(tpp_evdev_caps_t, has_orientation) == 63, "tpp_evdev_caps_t.has_orientation");
@@ -172,7 +172,7 @@ static tpp_evdev_caps_t sample_caps(void) {
     c.minor_res = 10;
     c.orientation_min = -90;
     c.orientation_max = 90;
-    c.is_buttonpad = true;
+    c.is_clickpad = true;
     c.has_touch_major = true;
     c.has_touch_minor = true;
     c.has_orientation = true;
@@ -194,7 +194,7 @@ static void test_invalid_caps_and_device_info(void) {
     TPP_CHECK_NEAR(info.width_mm, 120.0, 1e-6);
     TPP_CHECK_NEAR(info.height_mm, 80.0, 1e-6);
     TPP_CHECK_EQ_U64(info.lookback_ns, 0);
-    TPP_CHECK(info.is_buttonpad);
+    TPP_CHECK(info.is_clickpad);
     TPP_CHECK_EQ_U64(info.x_counts, 1200);
     TPP_CHECK_EQ_U64(info.y_counts, 800);
 }
@@ -217,7 +217,7 @@ static void test_device_info_override_and_validation(void) {
     TPP_CHECK_EQ_U64(offset_info.x_counts, 1337);
     TPP_CHECK_EQ_U64(offset_info.y_counts, 876);
 
-    tpp_device_info_t bad_dev = { .width_mm = 0.0, .height_mm = 75.0, .lookback_ns = 0, .is_buttonpad = true };
+    tpp_device_info_t bad_dev = { .width_mm = 0.0, .height_mm = 75.0, .lookback_ns = 0, .is_clickpad = true };
     TPP_CHECK(tpp_evdev_decoder_create(&caps, &bad_dev) == NULL);
 
     bad_dev.width_mm = -10.0;
@@ -242,7 +242,7 @@ static void test_device_info_override_and_validation(void) {
         .width_mm = 115.0,
         .height_mm = 75.0,
         .lookback_ns = 0,
-        .is_buttonpad = true,
+        .is_clickpad = true,
     };
     tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, &override_dev);
     TPP_REQUIRE(dec != NULL);
@@ -942,7 +942,7 @@ static void test_linux_probe_capability_parsing(void) {
     TPP_CHECK_EQ_I64(out.minor_res, 10);
     TPP_CHECK_EQ_I64(out.orientation_min, -90);
     TPP_CHECK_EQ_I64(out.orientation_max, 90);
-    TPP_CHECK(out.is_buttonpad);
+    TPP_CHECK(out.is_clickpad);
     TPP_CHECK(out.has_touch_major);
     TPP_CHECK(out.has_touch_minor);
     TPP_CHECK(out.has_orientation);
@@ -950,7 +950,7 @@ static void test_linux_probe_capability_parsing(void) {
     TPP_CHECK(out.has_tool_type);
     TPP_CHECK_NEAR(dev.width_mm, 120.0, 1e-6);
     TPP_CHECK_NEAR(dev.height_mm, 80.0, 1e-6);
-    TPP_CHECK(dev.is_buttonpad);
+    TPP_CHECK(dev.is_clickpad);
 
     tpp_evdev_caps_t out_no_dev;
     TPP_CHECK_EQ_I64(tpp_evdev_caps_from_linux_probe(&valid, &out_no_dev, NULL), 0);

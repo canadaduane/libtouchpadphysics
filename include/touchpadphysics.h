@@ -43,7 +43,7 @@ typedef struct {
     double width_mm;             /* required > 0; tpp_engine_create returns NULL otherwise */
     double height_mm;            /* required > 0; tpp_engine_create returns NULL otherwise */
     uint64_t lookback_ns;        /* 0 => default 8,500,000 ns */
-    bool is_buttonpad;           /* true on single-switch clickpads; uses click_method for physical clicks */
+    bool is_clickpad;           /* true on single-switch clickpads; uses click_method for physical clicks */
     uint8_t reserved[7];         /* always 0; aligns x_counts to offset 32 */
     uint32_t x_counts;           /* logical X axis span (max - min); 0 disables X quantization smoothing */
     uint32_t y_counts;           /* logical Y axis span (max - min); 0 disables Y quantization smoothing */
@@ -272,7 +272,7 @@ typedef struct {
 } tpp_event_batch_t;
 
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(offsetof(tpp_device_info_t, is_buttonpad) == 24, "tpp_device_info_t.is_buttonpad offset mismatch");
+_Static_assert(offsetof(tpp_device_info_t, is_clickpad) == 24, "tpp_device_info_t.is_clickpad offset mismatch");
 _Static_assert(offsetof(tpp_device_info_t, reserved) == 25, "tpp_device_info_t.reserved offset mismatch");
 _Static_assert(offsetof(tpp_device_info_t, x_counts) == 32, "tpp_device_info_t.x_counts offset mismatch");
 _Static_assert(offsetof(tpp_device_info_t, y_counts) == 36, "tpp_device_info_t.y_counts offset mismatch");

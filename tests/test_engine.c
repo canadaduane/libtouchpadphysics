@@ -9,13 +9,13 @@
 #include "touchpadphysics-tuning.h"
 #include "tpp_test.h"
 
-static tpp_engine_t *create_default_engine(bool is_buttonpad, const tpp_config_t *cfg) {
+static tpp_engine_t *create_default_engine(bool is_clickpad, const tpp_config_t *cfg) {
     tpp_device_info_t dev;
     memset(&dev, 0, sizeof(dev));
     dev.width_mm = 120.0;
     dev.height_mm = 80.0;
     dev.lookback_ns = 0;
-    dev.is_buttonpad = is_buttonpad;
+    dev.is_clickpad = is_clickpad;
     return tpp_engine_create(&dev, cfg);
 }
 
@@ -110,7 +110,7 @@ static void test_create_validation_and_defaults(void) {
             .width_mm = bad_dims[i][0],
             .height_mm = bad_dims[i][1],
             .lookback_ns = 0,
-            .is_buttonpad = true,
+            .is_clickpad = true,
         };
         TPP_CHECK(tpp_engine_create(&bad, NULL) == NULL);
     }
@@ -1560,7 +1560,7 @@ static void test_tuning_params_validation_and_isolation(void) {
     dev.width_mm = 111.4;
     dev.height_mm = 73.0;
     dev.lookback_ns = 0;
-    dev.is_buttonpad = true;
+    dev.is_clickpad = true;
 
     tpp_config_t cfg;
     tpp_config_default(&cfg);
@@ -1584,7 +1584,7 @@ static void test_tuning_params_validation_and_isolation(void) {
 
     /* Apply a valid custom tuning change (including 0.0 disable sentinels). */
     tpp_params_t tuned = p;
-    tuned.ptr.breakout_mm = 0.25;
+    tuned.ptr.reversal_cushion_mm = 0.25;
     tuned.momentum.tau_tail_s = 0.0;
     tuned.momentum.decel_max = 0.0;
     TPP_CHECK(!tpp_engine_set_params(eng, &tuned, 0));
@@ -1593,28 +1593,28 @@ static void test_tuning_params_validation_and_isolation(void) {
 
     tpp_params_t readback;
     TPP_CHECK(tpp_engine_get_params(eng, &readback, sizeof(readback)));
-    TPP_CHECK_NEAR(readback.ptr.breakout_mm, 0.25, 1e-9);
+    TPP_CHECK_NEAR(readback.ptr.reversal_cushion_mm, 0.25, 1e-9);
     TPP_CHECK_NEAR(readback.momentum.tau_tail_s, 0.0, 1e-9);
     TPP_CHECK_NEAR(readback.momentum.decel_max, 0.0, 1e-9);
 
     /* 2. Invalid params fail atomically without mutating live params. */
     tpp_params_t bad = tuned;
-    bad.ptr.breakout_mm = 0.50;
+    bad.ptr.reversal_cushion_mm = 0.50;
     bad.palm.edge_x_mm = NAN;
     TPP_CHECK(!tpp_engine_set_params(eng, &bad, sizeof(bad)));
 
     bad = tuned;
-    bad.ptr.breakout_mm = 0.50;
+    bad.ptr.reversal_cushion_mm = 0.50;
     bad.momentum.tau_s = 0.0;
     TPP_CHECK(!tpp_engine_set_params(eng, &bad, sizeof(bad)));
 
     bad = tuned;
-    bad.ptr.breakout_mm = 0.50;
+    bad.ptr.reversal_cushion_mm = 0.50;
     bad.ptr.curve.max_gain = ((bad.ptr.curve.out_dpi / 25.4) * bad.ptr.curve.lin) - 0.1;
     TPP_CHECK(!tpp_engine_set_params(eng, &bad, sizeof(bad)));
 
     TPP_CHECK(tpp_engine_get_params(eng, &readback, sizeof(readback)));
-    TPP_CHECK_NEAR(readback.ptr.breakout_mm, 0.25, 1e-9);
+    TPP_CHECK_NEAR(readback.ptr.reversal_cushion_mm, 0.25, 1e-9);
 
     /* 3. Calling tpp_params_default() + tpp_engine_set_params() preserves geometry and natural_scroll. */
     tpp_params_t defaults;
@@ -2837,7 +2837,7 @@ static void test_coarse_sensor_scroll_vsync_continuity_and_reset(void) {
     memset(&dev, 0, sizeof(dev));
     dev.width_mm = 111.42;
     dev.height_mm = 73.0;
-    dev.is_buttonpad = true;
+    dev.is_clickpad = true;
     dev.x_counts = 1337;
     dev.y_counts = 876;
 
@@ -2864,7 +2864,7 @@ static void test_async_palm_telemetry_cancels_short_tap_and_manages_demand(void)
     memset(&dev, 0, sizeof(dev));
     dev.width_mm = 111.42;
     dev.height_mm = 73.0;
-    dev.is_buttonpad = true;
+    dev.is_clickpad = true;
 
     /* 1. RED-to-GREEN: 22 ms lifted palm click in TPP_TAP_TAPPED cancelled retroactively at 51 ms. */
     tpp_engine_t *eng = tpp_engine_create(&dev, NULL);

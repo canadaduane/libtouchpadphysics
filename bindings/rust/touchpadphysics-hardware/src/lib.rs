@@ -379,7 +379,7 @@ mod tests {
             width_mm: 111.42,
             height_mm: 73.0,
             lookback_ns: 0,
-            is_buttonpad: true,
+            is_clickpad: true,
             x_counts: 1337,
             y_counts: 876,
         };

@@ -66,7 +66,7 @@ static bool tap_middle_emu_expired(const tpp_tap_click_t *tap, uint64_t t_ns) {
 }
 
 static bool tap_exceeded_duration(const tpp_tap_click_t *tap, uint64_t t_ns) {
-    return tpp_ns_diff_s(t_ns, tap->touch_down_ns) > TPP_TAP_MAX_DURATION_S;
+    return tpp_ns_diff_s(t_ns, tap->touchdown_ns) > TPP_TAP_MAX_DURATION_S;
 }
 
 static bool tap_tapped_expired(const tpp_tap_click_t *tap,
@@ -114,7 +114,7 @@ static int push_click(tpp_event_button_t *out_btns,
 
 static void reset_tap_tracking(tpp_tap_click_t *tap) {
     tap->state = TPP_TAP_IDLE;
-    tap->touch_down_ns = 0;
+    tap->touchdown_ns = 0;
     tap->lift_ns = 0;
     tap->verify_deadline_ns = 0;
     tap->verify_button_code = 0;
@@ -152,7 +152,7 @@ static void begin_touch_tracking(tpp_tap_click_t *tap,
                                  const tpp_contact_t *contacts,
                                  int n_contacts) {
     tap->state = state;
-    tap->touch_down_ns = t_ns;
+    tap->touchdown_ns = t_ns;
     tap->lift_ns = 0;
     tap->verify_deadline_ns = 0;
     tap->verify_button_code = 0;
@@ -365,7 +365,7 @@ static uint32_t resolve_button_area(const tpp_config_t *cfg,
 static uint32_t resolve_virtual_button(const tpp_config_t *cfg,
                                        const tpp_tap_button_ctx_t *btn_ctx,
                                        uint32_t phys_btn_code) {
-    if (!btn_ctx->is_buttonpad || phys_btn_code != TPP_BTN_LEFT) {
+    if (!btn_ctx->is_clickpad || phys_btn_code != TPP_BTN_LEFT) {
         return map_physical_button(phys_btn_code, cfg->left_handed);
     }
 
@@ -502,7 +502,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         if (n_non_palm == 0) {
             if (!tap_exceeded_duration(tap, t_ns)) {
                 if (tap->max_fingers == 1 && tap_drag_enabled(cfg)) {
-                    /* Preserve anchors and touch_down_ns so async telemetry can still cancel. */
+                    /* Preserve anchors and touchdown_ns so async telemetry can still cancel. */
                     tap->state = TPP_TAP_TAPPED;
                     tap->lift_ns = t_ns;
                     tap->verify_deadline_ns = 0;
@@ -510,10 +510,10 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                 }
                 uint32_t btn = resolve_tap_button(tap->max_fingers, cfg->tap_button_map);
                 if (btn != 0U) {
-                    uint64_t deadline = (ctx->verify_budget_ns <= UINT64_MAX - tap->touch_down_ns)
-                        ? (tap->touch_down_ns + ctx->verify_budget_ns)
+                    uint64_t deadline = (ctx->verify_window_ns <= UINT64_MAX - tap->touchdown_ns)
+                        ? (tap->touchdown_ns + ctx->verify_window_ns)
                         : UINT64_MAX;
-                    if (ctx->verify_budget_ns > 0ULL &&
+                    if (ctx->verify_window_ns > 0ULL &&
                         tap_has_unverified_anchor(tap) &&
                         t_ns < deadline) {
                         tap->state = TPP_TAP_VERIFY_WAIT;
@@ -703,7 +703,7 @@ int tpp_tap_click_step_button(tpp_tap_click_t *tap,
         n_out = flush_middle_emu_maybe(tap, out_btns, max_btns, n_out, click_notify_out);
     }
 
-    if (!btn_ctx->is_buttonpad &&
+    if (!btn_ctx->is_clickpad &&
         (phys_btn_code == TPP_BTN_LEFT || phys_btn_code == TPP_BTN_RIGHT)) {
         switch (tap->middle_emu_state) {
         case TPP_MIDDLE_IDLE:

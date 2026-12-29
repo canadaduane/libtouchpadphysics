@@ -77,8 +77,9 @@ static inline int tpp_evdev_caps_from_linux_probe(const tpp_evdev_linux_probe_t 
     tpp_evdev_caps_t caps;
     memset(&caps, 0, sizeof(caps));
 
-    caps.is_buttonpad = tpp_evdev_linux_test_bit(probe->prop_bits, sizeof(probe->prop_bits),
-                                                 INPUT_PROP_BUTTONPAD);
+    /* Translate Linux kernel INPUT_PROP_BUTTONPAD into domain is_clickpad. */
+    caps.is_clickpad = tpp_evdev_linux_test_bit(probe->prop_bits, sizeof(probe->prop_bits),
+                                                INPUT_PROP_BUTTONPAD);
 
     caps.x_min = probe->mt_x.minimum;
     caps.x_max = probe->mt_x.maximum;

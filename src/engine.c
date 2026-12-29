@@ -51,7 +51,7 @@ struct tpp_engine {
 
     uint64_t telemetry_observed_tail_ns;
     uint64_t telemetry_margin_ns;
-    uint64_t active_verify_budget_ns;
+    uint64_t active_verify_window_ns;
     uint64_t telemetry_seq;
     tpp_telemetry_cache_entry_t telemetry_cache[TPP_TELEMETRY_CACHE_CAP];
 };
@@ -67,7 +67,7 @@ static uint64_t add_ns_sat(uint64_t base_ns, uint64_t delta_ns) {
     return (base_ns <= UINT64_MAX - delta_ns) ? (base_ns + delta_ns) : UINT64_MAX;
 }
 
-static uint64_t compute_tap_verify_budget_ns(uint64_t tail_ns,
+static uint64_t compute_tap_verify_window_ns(uint64_t tail_ns,
                                              uint64_t margin_ns,
                                              uint64_t ceiling_ns) {
     if (tail_ns == 0ULL || ceiling_ns == 0ULL || tail_ns > ceiling_ns) {
@@ -77,9 +77,9 @@ static uint64_t compute_tap_verify_budget_ns(uint64_t tail_ns,
     return (desired < ceiling_ns) ? desired : ceiling_ns;
 }
 
-static void refresh_verify_budget(tpp_engine_t *engine) {
+static void refresh_verify_window(tpp_engine_t *engine) {
     uint64_t ceiling_ns = seconds_to_ns_clamped(engine->model.params.telemetry.tap_verify_ceiling_s);
-    engine->active_verify_budget_ns = compute_tap_verify_budget_ns(
+    engine->active_verify_window_ns = compute_tap_verify_window_ns(
         engine->telemetry_observed_tail_ns, engine->telemetry_margin_ns, ceiling_ns);
 }
 
@@ -520,7 +520,7 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
         .momentum_cancelled = momentum_caught,
         .palm_locked_ids = palm_locked_ids,
         .n_palm_locked = n_palm_locked,
-        .verify_budget_ns = engine->active_verify_budget_ns,
+        .verify_window_ns = engine->active_verify_window_ns,
     };
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
     int n_btns = tpp_tap_click_step_contacts(&engine->tap_click,
@@ -649,7 +649,7 @@ static tpp_multifinger_drag_event_t sync_model_config(tpp_engine_t *engine) {
     tpp_model_set_accel_profile(&engine->model, (tpp_accel_profile_t)engine->cfg.accel_profile);
     tpp_model_set_scroll_method(&engine->model, (tpp_scroll_method_t)engine->cfg.scroll_method);
     tpp_model_set_bottom_button_areas(&engine->model,
-        engine->dev.is_buttonpad && engine->cfg.click_method == TPP_CLICK_METHOD_BUTTON_AREAS);
+        engine->dev.is_clickpad && engine->cfg.click_method == TPP_CLICK_METHOD_BUTTON_AREAS);
     return tpp_model_set_multifinger_drag(&engine->model,
         (tpp_multifinger_drag_t)engine->cfg.multifinger_drag,
         engine->cfg.multifinger_drag_timeout_s,
@@ -781,7 +781,7 @@ bool tpp_engine_set_params(tpp_engine_t *engine,
     if (!engine || !params || params_size != sizeof(tpp_params_t)) return false;
     if (!tpp_params_validate(params)) return false;
     engine->model.params = *params;
-    refresh_verify_budget(engine);
+    refresh_verify_window(engine);
     return true;
 }
 
@@ -820,7 +820,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
     engine->open_scroll_axes = 0U;
     memset(engine->telemetry_cache, 0, sizeof(engine->telemetry_cache));
     engine->telemetry_seq = 0;
-    refresh_verify_budget(engine);
+    refresh_verify_window(engine);
 
     if (out) {
         out->need_vsync_tick = false;
@@ -904,7 +904,7 @@ bool tpp_push_button(tpp_engine_t *engine,
         .n_contacts = n_button_contacts,
         .pad_width_mm = engine->dev.width_mm,
         .pad_height_mm = engine->dev.height_mm,
-        .is_buttonpad = engine->dev.is_buttonpad,
+        .is_clickpad = engine->dev.is_clickpad,
     };
 
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
@@ -1052,7 +1052,7 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
             ? seconds_to_ns_clamped(engine->cfg.tap_drag_timeout_s)
             : 0ULL;
     uint64_t tap_verify_extra_ns =
-        (tap_drag_ns > 0ULL) ? tap_drag_ns : engine->active_verify_budget_ns;
+        (tap_drag_ns > 0ULL) ? tap_drag_ns : engine->active_verify_window_ns;
     uint64_t tap_max_dur_ns = seconds_to_ns_clamped(TPP_TAP_MAX_DURATION_S);
     uint64_t palm_deadline_ns = seconds_to_ns_clamped(tp->palm_verify_deadline_s);
 
@@ -1067,7 +1067,7 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
         } else if (tap->state == TPP_TAP_VERIFY_WAIT) {
             deadline_ns = tap->verify_deadline_ns;
         } else {
-            deadline_ns = add_ns_sat(add_ns_sat(tap->touch_down_ns, tap_max_dur_ns),
+            deadline_ns = add_ns_sat(add_ns_sat(tap->touchdown_ns, tap_max_dur_ns),
                                      tap_verify_extra_ns);
         }
 
@@ -1086,7 +1086,7 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
             dst->reserved = 0U;
             dst->x_mm = live ? live->x_mm : a->start_x_mm;
             dst->y_mm = live ? live->y_mm : a->start_y_mm;
-            dst->touchdown_ns = entry ? entry->touchdown_t_ns : tap->touch_down_ns;
+            dst->touchdown_ns = entry ? entry->touchdown_t_ns : tap->touchdown_ns;
             dst->deadline_ns = deadline_ns;
         }
     }
@@ -1139,7 +1139,7 @@ void tpp_engine_set_telemetry_latency(tpp_engine_t *engine,
     if (!engine) return;
     engine->telemetry_observed_tail_ns = observed_tail_ns;
     engine->telemetry_margin_ns = margin_ns;
-    refresh_verify_budget(engine);
+    refresh_verify_window(engine);
 }
 
 bool tpp_push_contact_telemetry(tpp_engine_t *engine,

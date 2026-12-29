@@ -1110,7 +1110,7 @@ static void test_params_validate(void) {
     TPP_CHECK(!tpp_params_validate(&bad));
 
     bad = p;
-    bad.ptr.breakout_mm = INFINITY;
+    bad.ptr.reversal_cushion_mm = INFINITY;
     TPP_CHECK(!tpp_params_validate(&bad));
 
     /* Strictly positive bounds. */

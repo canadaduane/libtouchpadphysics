@@ -113,7 +113,7 @@ pub struct tpp_device_info_t {
     pub width_mm: f64,
     pub height_mm: f64,
     pub lookback_ns: u64,
-    pub is_buttonpad: bool,
+    pub is_clickpad: bool,
     pub reserved: [u8; 7],
     pub x_counts: u32,
     pub y_counts: u32,
@@ -293,7 +293,7 @@ pub struct tpp_evdev_caps_t {
     pub minor_res: i32,
     pub orientation_min: i32,
     pub orientation_max: i32,
-    pub is_buttonpad: bool,
+    pub is_clickpad: bool,
     pub has_touch_major: bool,
     pub has_touch_minor: bool,
     pub has_orientation: bool,
@@ -461,7 +461,7 @@ mod tests {
         assert_eq!(offset_of!(tpp_device_info_t, width_mm), 0);
         assert_eq!(offset_of!(tpp_device_info_t, height_mm), 8);
         assert_eq!(offset_of!(tpp_device_info_t, lookback_ns), 16);
-        assert_eq!(offset_of!(tpp_device_info_t, is_buttonpad), 24);
+        assert_eq!(offset_of!(tpp_device_info_t, is_clickpad), 24);
         assert_eq!(offset_of!(tpp_device_info_t, reserved), 25);
         assert_eq!(offset_of!(tpp_device_info_t, x_counts), 32);
         assert_eq!(offset_of!(tpp_device_info_t, y_counts), 36);
@@ -581,7 +581,7 @@ mod tests {
         assert_eq!(offset_of!(tpp_evdev_caps_t, minor_res), 48);
         assert_eq!(offset_of!(tpp_evdev_caps_t, orientation_min), 52);
         assert_eq!(offset_of!(tpp_evdev_caps_t, orientation_max), 56);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, is_buttonpad), 60);
+        assert_eq!(offset_of!(tpp_evdev_caps_t, is_clickpad), 60);
         assert_eq!(offset_of!(tpp_evdev_caps_t, has_touch_major), 61);
         assert_eq!(offset_of!(tpp_evdev_caps_t, has_touch_minor), 62);
         assert_eq!(offset_of!(tpp_evdev_caps_t, has_orientation), 63);

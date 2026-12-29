@@ -98,7 +98,7 @@ void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info
     dev_out->height_mm = compute_dim_mm(caps->y_min, caps->y_max, caps->y_res,
                                         TPP_EVDEV_FALLBACK_HEIGHT_MM);
     dev_out->lookback_ns = 0;
-    dev_out->is_buttonpad = caps->is_buttonpad;
+    dev_out->is_clickpad = caps->is_clickpad;
     int64_t x_span = (int64_t)caps->x_max - (int64_t)caps->x_min;
     int64_t y_span = (int64_t)caps->y_max - (int64_t)caps->y_min;
     dev_out->x_counts = (x_span > 0) ? (uint32_t)x_span : 0U;

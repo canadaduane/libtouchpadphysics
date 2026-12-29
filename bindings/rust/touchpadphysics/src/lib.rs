@@ -28,7 +28,7 @@ pub struct DeviceInfo {
     pub width_mm: f64,
     pub height_mm: f64,
     pub lookback_ns: u64,
-    pub is_buttonpad: bool,
+    pub is_clickpad: bool,
     pub x_counts: u32,
     pub y_counts: u32,
 }
@@ -39,7 +39,7 @@ impl From<DeviceInfo> for sys::tpp_device_info_t {
             width_mm: d.width_mm,
             height_mm: d.height_mm,
             lookback_ns: d.lookback_ns,
-            is_buttonpad: d.is_buttonpad,
+            is_clickpad: d.is_clickpad,
             reserved: [0; 7],
             x_counts: d.x_counts,
             y_counts: d.y_counts,
@@ -53,7 +53,7 @@ impl From<sys::tpp_device_info_t> for DeviceInfo {
             width_mm: d.width_mm,
             height_mm: d.height_mm,
             lookback_ns: d.lookback_ns,
-            is_buttonpad: d.is_buttonpad,
+            is_clickpad: d.is_clickpad,
             x_counts: d.x_counts,
             y_counts: d.y_counts,
         }
@@ -98,7 +98,7 @@ impl TapButtonMap {
     }
 }
 
-/// Physical click method on single-switch clickpads (`DeviceInfo::is_buttonpad == true`).
+/// Physical click method on single-switch clickpads (`DeviceInfo::is_clickpad == true`).
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 pub enum ClickMethod {
@@ -1079,7 +1079,7 @@ mod tests {
             width_mm: 120.0,
             height_mm: 80.0,
             lookback_ns: 0,
-            is_buttonpad: true,
+            is_clickpad: true,
             x_counts: 0,
             y_counts: 0,
         }
@@ -1102,7 +1102,7 @@ mod tests {
             minor_res: 10,
             orientation_min: -90,
             orientation_max: 90,
-            is_buttonpad: true,
+            is_clickpad: true,
             has_touch_major: true,
             has_touch_minor: true,
             has_orientation: true,
@@ -1619,7 +1619,7 @@ mod tests {
             width_mm: 115.0,
             height_mm: 75.0,
             lookback_ns: 0,
-            is_buttonpad: true,
+            is_clickpad: true,
             x_counts: dev.x_counts,
             y_counts: dev.y_counts,
         };

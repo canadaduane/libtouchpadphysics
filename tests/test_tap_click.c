@@ -44,7 +44,7 @@ static tpp_tap_frame_ctx_t make_ctx(int eligible_fingers) {
 }
 
 static tpp_tap_button_ctx_t make_btn_ctx(int eligible_fingers,
-                                         bool is_buttonpad,
+                                         bool is_clickpad,
                                          const tpp_contact_t *contacts,
                                          int n_contacts) {
     tpp_tap_button_ctx_t ctx;
@@ -54,7 +54,7 @@ static tpp_tap_button_ctx_t make_btn_ctx(int eligible_fingers,
     ctx.n_contacts = n_contacts;
     ctx.pad_width_mm = 120.0;
     ctx.pad_height_mm = 80.0;
-    ctx.is_buttonpad = is_buttonpad;
+    ctx.is_clickpad = is_clickpad;
     return ctx;
 }
 
@@ -1189,7 +1189,7 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     tpp_event_button_t btns[4];
     tpp_config_t cfg = make_cfg(false); /* tap_drag disabled */
 
-    /* 1. verify_budget_ns == 0 emits immediately on lift (never enters VERIFY_WAIT). */
+    /* 1. verify_window_ns == 0 emits immediately on lift (never enters VERIFY_WAIT). */
     tpp_tap_click_init(&tap);
     tpp_contact_t c1 = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
     tpp_tap_frame_ctx_t ctx1 = make_ctx(1);
@@ -1201,10 +1201,10 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
-    /* 2. With verify_budget_ns = 65 ms, a 22 ms lift enters VERIFY_WAIT and early-releases on clean telemetry. */
+    /* 2. With verify_window_ns = 65 ms, a 22 ms lift enters VERIFY_WAIT and early-releases on clean telemetry. */
     tpp_tap_click_init(&tap);
-    ctx1.verify_budget_ns = MS(65);
-    ctx0.verify_budget_ns = MS(65);
+    ctx1.verify_window_ns = MS(65);
+    ctx0.verify_window_ns = MS(65);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(200), &c1, 1, &ctx1, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(222), NULL, 0, &ctx0, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);

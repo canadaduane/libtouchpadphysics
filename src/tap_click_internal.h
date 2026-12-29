@@ -52,7 +52,7 @@ typedef struct {
     bool momentum_cancelled;
     const int32_t *palm_locked_ids;
     int n_palm_locked;
-    uint64_t verify_budget_ns;
+    uint64_t verify_window_ns;
 } tpp_tap_frame_ctx_t;
 
 typedef struct {
@@ -61,7 +61,7 @@ typedef struct {
     int n_contacts;
     double pad_width_mm;
     double pad_height_mm;
-    bool is_buttonpad;
+    bool is_clickpad;
 } tpp_tap_button_ctx_t;
 
 typedef struct {
@@ -73,7 +73,7 @@ typedef struct {
 
 typedef struct {
     tpp_tap_state_t state;
-    uint64_t touch_down_ns;
+    uint64_t touchdown_ns;
     uint64_t lift_ns;
     uint64_t verify_deadline_ns;
     uint32_t verify_button_code;

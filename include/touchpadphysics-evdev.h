@@ -55,7 +55,7 @@ typedef struct {
     int32_t minor_res;
     int32_t orientation_min;
     int32_t orientation_max;
-    bool is_buttonpad;
+    bool is_clickpad;
     bool has_touch_major;
     bool has_touch_minor;
     bool has_orientation;
