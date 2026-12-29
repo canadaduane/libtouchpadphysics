@@ -201,7 +201,7 @@ Every mutating function taking `tpp_event_batch_t *out` accepts `out == NULL` (s
 
 Callers that tune low-level physics parameters or run conformance checks can include [include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h), which defines `tpp_curve_t`, seven parameter sub-structs (`tpp_palm_params_t`, `tpp_smooth_params_t`, `tpp_pointer_params_t`, `tpp_scroll_params_t`, `tpp_momentum_params_t`, `tpp_pinch_params_t`, `tpp_telemetry_params_t`), `tpp_params_t`, and explicit `sizeof`-checked, validated accessors:
 * `bool tpp_params_default(tpp_params_t *params, size_t params_size)`
-* `bool tpp_params_validate(const tpp_params_t *params)`
+* `bool tpp_params_validate(const tpp_params_t *params, size_t params_size)`
 * `bool tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out, size_t out_size)`
 * `bool tpp_engine_set_params(tpp_engine_t *eng, const tpp_params_t *params, size_t params_size)`
 
