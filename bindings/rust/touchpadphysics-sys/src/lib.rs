@@ -361,6 +361,7 @@ pub struct tpp_evdev_button_t {
     pub t_ns: u64,
     pub code: u32,
     pub pressed: bool,
+    pub reserved: [u8; 3],
 }
 
 #[repr(C)]
@@ -649,11 +650,20 @@ mod tests {
         assert_eq!(offset_of!(tpp_evdev_caps_t, reserved), 66);
 
         assert_eq!(size_of::<tpp_evdev_slot_sync_t>(), 32);
+        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, tracking_id), 0);
+        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, raw_x), 4);
+        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, raw_y), 8);
+        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, touch_major), 12);
+        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, touch_minor), 16);
+        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, orientation), 20);
+        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, distance), 24);
+        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, tool_type), 28);
 
         assert_eq!(size_of::<tpp_evdev_button_t>(), 16);
         assert_eq!(offset_of!(tpp_evdev_button_t, t_ns), 0);
         assert_eq!(offset_of!(tpp_evdev_button_t, code), 8);
         assert_eq!(offset_of!(tpp_evdev_button_t, pressed), 12);
+        assert_eq!(offset_of!(tpp_evdev_button_t, reserved), 13);
 
         assert_eq!(size_of::<tpp_evdev_frame_t>(), 872);
         assert_eq!(offset_of!(tpp_evdev_frame_t, ev_time_ns), 0);

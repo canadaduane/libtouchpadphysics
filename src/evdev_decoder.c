@@ -376,6 +376,7 @@ bool tpp_evdev_decoder_feed(tpp_evdev_decoder_t *dec,
             (value == 0 || value == 1)) {
             if (dec->pending_buttons_count < TPP_EVDEV_MAX_BUTTON_EVENTS) {
                 tpp_evdev_button_t *b = &dec->pending_buttons[dec->pending_buttons_count++];
+                memset(b, 0, sizeof(*b));
                 b->t_ns = ev_time_ns;
                 b->code = (uint32_t)code;
                 b->pressed = (value != 0);

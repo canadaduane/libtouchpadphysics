@@ -210,7 +210,7 @@ impl EvdevDecoder {
     /// Pass the same [`DeviceInfo`] used for [`Engine::new`](crate::Engine::new) so decoded
     /// coordinates match engine geometry when physical dimensions are overridden. Passing `None`
     /// derives dimensions via [`EvdevCaps::to_device_info`]. Returns `None` if X or Y ranges are
-    /// invalid or `dev` has non-positive or non-finite dimensions.
+    /// invalid or `dev` fails [`DeviceInfo::is_valid`].
     pub fn new(caps: EvdevCaps, dev: Option<DeviceInfo>) -> Option<Self> {
         let raw_caps: sys::tpp_evdev_caps_t = caps.into();
         let raw_dev = dev.map(sys::tpp_device_info_t::from);

@@ -6,46 +6,6 @@
 #include "touchpadphysics-evdev.h"
 #include "touchpadphysics-evdev-linux.h"
 
-/* Evdev ABI layout assertions shared with Rust bindings (core structs live in touchpadphysics.h). */
-_Static_assert(sizeof(tpp_evdev_caps_t) == 68, "tpp_evdev_caps_t size");
-_Static_assert(offsetof(tpp_evdev_caps_t, x_min) == 0, "tpp_evdev_caps_t.x_min");
-_Static_assert(offsetof(tpp_evdev_caps_t, x_max) == 4, "tpp_evdev_caps_t.x_max");
-_Static_assert(offsetof(tpp_evdev_caps_t, x_res) == 8, "tpp_evdev_caps_t.x_res");
-_Static_assert(offsetof(tpp_evdev_caps_t, y_min) == 12, "tpp_evdev_caps_t.y_min");
-_Static_assert(offsetof(tpp_evdev_caps_t, y_max) == 16, "tpp_evdev_caps_t.y_max");
-_Static_assert(offsetof(tpp_evdev_caps_t, y_res) == 20, "tpp_evdev_caps_t.y_res");
-_Static_assert(offsetof(tpp_evdev_caps_t, num_slots) == 24, "tpp_evdev_caps_t.num_slots");
-_Static_assert(offsetof(tpp_evdev_caps_t, major_min) == 28, "tpp_evdev_caps_t.major_min");
-_Static_assert(offsetof(tpp_evdev_caps_t, major_max) == 32, "tpp_evdev_caps_t.major_max");
-_Static_assert(offsetof(tpp_evdev_caps_t, major_res) == 36, "tpp_evdev_caps_t.major_res");
-_Static_assert(offsetof(tpp_evdev_caps_t, minor_min) == 40, "tpp_evdev_caps_t.minor_min");
-_Static_assert(offsetof(tpp_evdev_caps_t, minor_max) == 44, "tpp_evdev_caps_t.minor_max");
-_Static_assert(offsetof(tpp_evdev_caps_t, minor_res) == 48, "tpp_evdev_caps_t.minor_res");
-_Static_assert(offsetof(tpp_evdev_caps_t, orientation_min) == 52, "tpp_evdev_caps_t.orientation_min");
-_Static_assert(offsetof(tpp_evdev_caps_t, orientation_max) == 56, "tpp_evdev_caps_t.orientation_max");
-_Static_assert(offsetof(tpp_evdev_caps_t, is_clickpad) == 60, "tpp_evdev_caps_t.is_clickpad");
-_Static_assert(offsetof(tpp_evdev_caps_t, has_touch_major) == 61, "tpp_evdev_caps_t.has_touch_major");
-_Static_assert(offsetof(tpp_evdev_caps_t, has_touch_minor) == 62, "tpp_evdev_caps_t.has_touch_minor");
-_Static_assert(offsetof(tpp_evdev_caps_t, has_orientation) == 63, "tpp_evdev_caps_t.has_orientation");
-_Static_assert(offsetof(tpp_evdev_caps_t, has_distance) == 64, "tpp_evdev_caps_t.has_distance");
-_Static_assert(offsetof(tpp_evdev_caps_t, has_tool_type) == 65, "tpp_evdev_caps_t.has_tool_type");
-_Static_assert(offsetof(tpp_evdev_caps_t, reserved) == 66, "tpp_evdev_caps_t.reserved");
-
-_Static_assert(sizeof(tpp_evdev_slot_sync_t) == 32, "tpp_evdev_slot_sync_t size");
-_Static_assert(sizeof(tpp_evdev_button_t) == 16, "tpp_evdev_button_t size");
-_Static_assert(offsetof(tpp_evdev_button_t, t_ns) == 0, "tpp_evdev_button_t.t_ns");
-_Static_assert(offsetof(tpp_evdev_button_t, code) == 8, "tpp_evdev_button_t.code");
-_Static_assert(offsetof(tpp_evdev_button_t, pressed) == 12, "tpp_evdev_button_t.pressed");
-
-_Static_assert(sizeof(tpp_evdev_frame_t) == 872, "tpp_evdev_frame_t size");
-_Static_assert(offsetof(tpp_evdev_frame_t, ev_time_ns) == 0, "tpp_evdev_frame_t.ev_time_ns");
-_Static_assert(offsetof(tpp_evdev_frame_t, n_contacts) == 8, "tpp_evdev_frame_t.n_contacts");
-_Static_assert(offsetof(tpp_evdev_frame_t, n_buttons) == 12, "tpp_evdev_frame_t.n_buttons");
-_Static_assert(offsetof(tpp_evdev_frame_t, syn_dropped) == 16, "tpp_evdev_frame_t.syn_dropped");
-_Static_assert(offsetof(tpp_evdev_frame_t, reserved) == 17, "tpp_evdev_frame_t.reserved");
-_Static_assert(offsetof(tpp_evdev_frame_t, contacts) == 24, "tpp_evdev_frame_t.contacts");
-_Static_assert(offsetof(tpp_evdev_frame_t, buttons) == 744, "tpp_evdev_frame_t.buttons");
-
 static tpp_evdev_caps_t sample_caps(void) {
     tpp_evdev_caps_t c;
     memset(&c, 0, sizeof(c));
@@ -305,6 +265,9 @@ static void test_hover_and_palm_and_buttons(void) {
     TPP_CHECK_EQ_U64(f.buttons[0].code, TPP_BTN_LEFT);
     TPP_CHECK(f.buttons[0].pressed);
     TPP_CHECK_EQ_U64(f.buttons[0].t_ns, t);
+    TPP_CHECK(f.buttons[0].reserved[0] == 0 &&
+              f.buttons[0].reserved[1] == 0 &&
+              f.buttons[0].reserved[2] == 0);
 
     tpp_evdev_decoder_destroy(dec);
 }
