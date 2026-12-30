@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: MIT
+/* LD_PRELOAD scroll shim for WebKitGTK and GTK 3 under Wayland compositors
+ * running libtouchpadphysics.
+ *
+ * WebKit2GTK 4.x (GTK 3) multiplies GDK 3's Wayland axis/10 deltas by a
+ * hardcoded 40.0 px line step (4x net) and launches ScrollAnimationKinetic on
+ * gdk_event_is_scroll_stop_event without honoring zwp_pointer_gesture_hold_v1.
+ * WebKitGTK 6.0 (GTK 4) is already 1:1 via GDK_SCROLL_UNIT_SURFACE, but still
+ * launches ScrollAnimationKinetic on gdk_scroll_event_is_stop.
+ */
+
+#define _GNU_SOURCE
+
+#include <dlfcn.h>
+#include <link.h>
+#include <math.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if !defined(TPP_SHIM_UNIT_TEST) && defined(__GLIBC__)
+/* Pin dlopen/dlsym to baseline glibc versions so a host-built binary loads
+ * inside older Flatpak runtimes (for example org.gnome.Platform/40 on 2.31).
+ */
+#if defined(__x86_64__)
+__asm__(".symver dlopen,dlopen@GLIBC_2.2.5");
+__asm__(".symver dlsym,dlsym@GLIBC_2.2.5");
+#elif defined(__aarch64__)
+__asm__(".symver dlopen,dlopen@GLIBC_2.17");
+__asm__(".symver dlsym,dlsym@GLIBC_2.17");
+#endif
+#endif
+
+/* GdkInputSource values differ between GTK 3 and GTK 4. */
+#define TPP_GDK3_SOURCE_TOUCHPAD 6
+#define TPP_GDK4_SOURCE_TOUCHPAD 4
+
+#define TPP_WEBKIT4_DEFAULT_SCALE 0.25
+
+#define TPP_POLICY_FLAG_GTK3_SUPPRESS_STOP (1U << 0)
+#define TPP_POLICY_FLAG_GTK4_SUPPRESS_STOP (1U << 1)
+
+typedef struct GdkEvent GdkEvent;
+typedef struct GdkDevice GdkDevice;
+
+typedef struct {
+    bool gecko;
+    bool webkit2gtk_4;
+    bool webkitgtk_6;
+    bool gtk3;
+    bool gtk4;
+} tpp_loaded_toolkits_t;
+
+typedef struct {
+    const char *profile;
+    const char *scale_raw;
+    bool keep_stop;
+} tpp_env_config_t;
+
+typedef struct {
+    const char *name;
+    int priority;
+    bool default_enabled;
+    bool terminal;
+    bool (*matches)(const tpp_loaded_toolkits_t *toolkits);
+    double gtk3_touchpad_scale;
+    bool gtk3_suppress_stop;
+    bool gtk4_suppress_stop;
+} tpp_toolkit_policy_t;
+
+typedef struct {
+    double gtk3_touchpad_scale;
+    bool gtk3_suppress_stop;
+    bool gtk4_suppress_stop;
+    bool terminal;
+} tpp_active_policy_t;
+
+/* -------------------------------------------------------------------------
+ * Pure functional core (soname classification, env parsing, policy table)
+ * ------------------------------------------------------------------------- */
+
+static bool tpp_match_gecko(const tpp_loaded_toolkits_t *toolkits) {
+    return toolkits->gecko;
+}
+
+static bool tpp_match_webkit2gtk_4(const tpp_loaded_toolkits_t *toolkits) {
+    return toolkits->webkit2gtk_4;
+}
+
+static bool tpp_match_webkitgtk_6(const tpp_loaded_toolkits_t *toolkits) {
+    return toolkits->webkitgtk_6;
+}
+
+static bool tpp_match_gtk3(const tpp_loaded_toolkits_t *toolkits) {
+    return toolkits->gtk3;
+}
+
+static const tpp_toolkit_policy_t TPP_TOOLKIT_POLICIES[] = {
+    {
+        .name = "gecko",
+        .priority = 100,
+        .default_enabled = true,
+        .terminal = true,
+        .matches = tpp_match_gecko,
+        .gtk3_touchpad_scale = 1.0,
+        .gtk3_suppress_stop = false,
+        .gtk4_suppress_stop = false,
+    },
+    {
+        .name = "webkit2gtk-4",
+        .priority = 50,
+        .default_enabled = true,
+        .terminal = true,
+        .matches = tpp_match_webkit2gtk_4,
+        .gtk3_touchpad_scale = TPP_WEBKIT4_DEFAULT_SCALE,
+        .gtk3_suppress_stop = true,
+        .gtk4_suppress_stop = false,
+    },
+    {
+        .name = "webkitgtk-6",
+        .priority = 40,
+        .default_enabled = true,
+        .terminal = true,
+        .matches = tpp_match_webkitgtk_6,
+        .gtk3_touchpad_scale = 1.0,
+        .gtk3_suppress_stop = false,
+        .gtk4_suppress_stop = true,
+    },
+    {
+        .name = "gtk3",
+        .priority = 20,
+        .default_enabled = false,
+        .terminal = false,
+        .matches = tpp_match_gtk3,
+        .gtk3_touchpad_scale = 1.0,
+        .gtk3_suppress_stop = true,
+        .gtk4_suppress_stop = false,
+    },
+};
+
+static const size_t TPP_TOOLKIT_POLICY_COUNT =
+    sizeof(TPP_TOOLKIT_POLICIES) / sizeof(TPP_TOOLKIT_POLICIES[0]);
+
+static bool tpp_has_prefix(const char *str, const char *prefix) {
+    return strncmp(str, prefix, strlen(prefix)) == 0;
+}
+
+static void tpp_classify_soname(const char *path, tpp_loaded_toolkits_t *out) {
+    if (path == NULL || path[0] == '\0' || out == NULL) {
+        return;
+    }
+    const char *slash = strrchr(path, '/');
+    const char *base = (slash != NULL) ? (slash + 1) : path;
+
+    if (tpp_has_prefix(base, "libxul.so")) {
+        out->gecko = true;
+    } else if (tpp_has_prefix(base, "libwebkit2gtk-4.")) {
+        out->webkit2gtk_4 = true;
+    } else if (tpp_has_prefix(base, "libwebkitgtk-6.0")) {
+        out->webkitgtk_6 = true;
+    } else if (tpp_has_prefix(base, "libgtk-3.so") || tpp_has_prefix(base, "libgdk-3.so")) {
+        out->gtk3 = true;
+    } else if (tpp_has_prefix(base, "libgtk-4.so")) {
+        out->gtk4 = true;
+    }
+}
+
+static bool tpp_parse_positive_scale(const char *raw, double *out) {
+    if (raw == NULL || raw[0] == '\0' || out == NULL) {
+        return false;
+    }
+    /* Reject leading whitespace so malformed env strings fail closed. */
+    if (raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\n' || raw[0] == '\r') {
+        return false;
+    }
+    char *end = NULL;
+    double value = strtod(raw, &end);
+    if (end == raw || end == NULL || *end != '\0') {
+        return false;
+    }
+    if (!isfinite(value) || value <= 0.0) {
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
+static const tpp_toolkit_policy_t *tpp_find_policy_by_name(const char *name) {
+    for (size_t i = 0; i < TPP_TOOLKIT_POLICY_COUNT; i++) {
+        if (strcmp(TPP_TOOLKIT_POLICIES[i].name, name) == 0) {
+            return &TPP_TOOLKIT_POLICIES[i];
+        }
+    }
+    return NULL;
+}
+
+static tpp_active_policy_t tpp_select_policy(const tpp_loaded_toolkits_t *toolkits,
+                                             const tpp_env_config_t *env) {
+    tpp_active_policy_t active = {
+        .gtk3_touchpad_scale = 1.0,
+        .gtk3_suppress_stop = false,
+        .gtk4_suppress_stop = false,
+        .terminal = false,
+    };
+
+    const tpp_toolkit_policy_t *selected = NULL;
+
+    if (env != NULL && env->profile != NULL && env->profile[0] != '\0') {
+        if (strcmp(env->profile, "off") == 0) {
+            active.terminal = true;
+            return active;
+        }
+        selected = tpp_find_policy_by_name(env->profile);
+        if (selected == NULL) {
+            active.terminal = true;
+            return active;
+        }
+        active.gtk3_touchpad_scale = selected->gtk3_touchpad_scale;
+        active.gtk3_suppress_stop = selected->gtk3_suppress_stop;
+        active.gtk4_suppress_stop = selected->gtk4_suppress_stop;
+        active.terminal = true;
+    } else if (toolkits != NULL) {
+        for (size_t i = 0; i < TPP_TOOLKIT_POLICY_COUNT; i++) {
+            const tpp_toolkit_policy_t *cand = &TPP_TOOLKIT_POLICIES[i];
+            if (!cand->default_enabled || !cand->matches(toolkits)) {
+                continue;
+            }
+            if (selected == NULL || cand->priority > selected->priority) {
+                selected = cand;
+            }
+        }
+        if (selected != NULL) {
+            active.gtk3_touchpad_scale = selected->gtk3_touchpad_scale;
+            active.gtk3_suppress_stop = selected->gtk3_suppress_stop;
+            active.gtk4_suppress_stop = selected->gtk4_suppress_stop;
+            active.terminal = selected->terminal;
+        }
+    }
+
+    if (env != NULL && selected != NULL && strcmp(selected->name, "gecko") != 0) {
+        if (env->keep_stop) {
+            active.gtk3_suppress_stop = false;
+            active.gtk4_suppress_stop = false;
+        }
+        double override_scale = 1.0;
+        if (tpp_parse_positive_scale(env->scale_raw, &override_scale)) {
+            active.gtk3_touchpad_scale = override_scale;
+        }
+    }
+
+    return active;
+}
+
+#ifndef TPP_SHIM_UNIT_TEST
+
+/* -------------------------------------------------------------------------
+ * Imperative shell (dynamic loader probing, atomic caches, GDK hooks)
+ * ------------------------------------------------------------------------- */
+
+#define TPP_EXPORT __attribute__((visibility("default")))
+
+typedef int (*tpp_gdk_event_get_scroll_deltas_fn)(const GdkEvent *, double *, double *);
+typedef int (*tpp_gdk_event_is_scroll_stop_event_fn)(const GdkEvent *);
+typedef GdkDevice *(*tpp_gdk_event_get_source_device_fn)(const GdkEvent *);
+typedef int (*tpp_gdk_device_get_source_fn)(GdkDevice *);
+typedef int (*tpp_gdk_scroll_event_is_stop_fn)(GdkEvent *);
+typedef GdkDevice *(*tpp_gdk_event_get_device_fn)(GdkEvent *);
+
+enum {
+    TPP_POLICY_STATE_UNINIT = 0,
+    TPP_POLICY_STATE_CACHED = 1,
+    TPP_POLICY_STATE_TERMINAL = 2,
+};
+
+static _Atomic(int) g_policy_state = TPP_POLICY_STATE_UNINIT;
+static _Atomic(uint64_t) g_gtk3_scale_bits = 0;
+static _Atomic(uint32_t) g_policy_flags = 0;
+
+static _Atomic(void *) g_real_gdk3_get_scroll_deltas = NULL;
+static _Atomic(void *) g_real_gdk3_is_scroll_stop = NULL;
+static _Atomic(void *) g_real_gdk3_get_source_device = NULL;
+static _Atomic(void *) g_real_gdk3_device_get_source = NULL;
+
+static _Atomic(void *) g_real_gdk4_scroll_event_is_stop = NULL;
+static _Atomic(void *) g_real_gdk4_event_get_device = NULL;
+static _Atomic(void *) g_real_gdk4_device_get_source = NULL;
+
+static uint64_t tpp_double_to_bits(double v) {
+    uint64_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+static double tpp_bits_to_double(uint64_t bits) {
+    double v = 1.0;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+static void *tpp_resolve_symbol(const char *sym,
+                                const char *fallback_soname,
+                                _Atomic(void *) *cache) {
+    void *fn = atomic_load_explicit(cache, memory_order_acquire);
+    if (fn != NULL) {
+        return fn;
+    }
+
+    fn = dlsym(RTLD_NEXT, sym);
+    if (fn == NULL && fallback_soname != NULL) {
+        /* Fallback for PyGObject/GJS apps that load GTK with RTLD_LOCAL. */
+        void *handle = dlopen(fallback_soname, RTLD_LAZY | RTLD_NOLOAD);
+        if (handle != NULL) {
+            fn = dlsym(handle, sym);
+        }
+    }
+
+    if (fn != NULL) {
+        atomic_store_explicit(cache, fn, memory_order_release);
+    }
+    return fn;
+}
+
+static int tpp_phdr_callback(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    tpp_loaded_toolkits_t *toolkits = (tpp_loaded_toolkits_t *)data;
+    if (info != NULL && info->dlpi_name != NULL) {
+        tpp_classify_soname(info->dlpi_name, toolkits);
+    }
+    return 0;
+}
+
+static bool tpp_env_flag_enabled(const char *raw) {
+    return raw != NULL && (strcmp(raw, "1") == 0 || strcmp(raw, "true") == 0);
+}
+
+static tpp_active_policy_t tpp_get_active_policy(bool allow_reprobe) {
+    int state = atomic_load_explicit(&g_policy_state, memory_order_acquire);
+    if (state == TPP_POLICY_STATE_TERMINAL ||
+        (state == TPP_POLICY_STATE_CACHED && !allow_reprobe)) {
+        uint64_t scale_bits = atomic_load_explicit(&g_gtk3_scale_bits, memory_order_relaxed);
+        uint32_t flags = atomic_load_explicit(&g_policy_flags, memory_order_relaxed);
+        tpp_active_policy_t cached = {
+            .gtk3_touchpad_scale = tpp_bits_to_double(scale_bits),
+            .gtk3_suppress_stop = (flags & TPP_POLICY_FLAG_GTK3_SUPPRESS_STOP) != 0U,
+            .gtk4_suppress_stop = (flags & TPP_POLICY_FLAG_GTK4_SUPPRESS_STOP) != 0U,
+            .terminal = (state == TPP_POLICY_STATE_TERMINAL),
+        };
+        return cached;
+    }
+
+    tpp_loaded_toolkits_t toolkits = {0};
+    dl_iterate_phdr(tpp_phdr_callback, &toolkits);
+    if (!toolkits.gecko && dlsym(RTLD_DEFAULT, "XRE_main") != NULL) {
+        toolkits.gecko = true;
+    }
+
+    tpp_env_config_t env = {
+        .profile = getenv("TPP_GTK_SCROLL_PROFILE"),
+        .scale_raw = getenv("TPP_GTK_SCROLL_SCALE"),
+        .keep_stop = tpp_env_flag_enabled(getenv("TPP_GTK_SCROLL_KEEP_STOP")),
+    };
+
+    tpp_active_policy_t resolved = tpp_select_policy(&toolkits, &env);
+    uint32_t flags = 0U;
+    if (resolved.gtk3_suppress_stop) {
+        flags |= TPP_POLICY_FLAG_GTK3_SUPPRESS_STOP;
+    }
+    if (resolved.gtk4_suppress_stop) {
+        flags |= TPP_POLICY_FLAG_GTK4_SUPPRESS_STOP;
+    }
+
+    atomic_store_explicit(&g_gtk3_scale_bits,
+                          tpp_double_to_bits(resolved.gtk3_touchpad_scale),
+                          memory_order_relaxed);
+    atomic_store_explicit(&g_policy_flags, flags, memory_order_relaxed);
+    atomic_store_explicit(
+        &g_policy_state,
+        resolved.terminal ? TPP_POLICY_STATE_TERMINAL : TPP_POLICY_STATE_CACHED,
+        memory_order_release);
+
+    return resolved;
+}
+
+static bool tpp_is_gdk3_touchpad_event(const GdkEvent *event) {
+    if (event == NULL) {
+        return false;
+    }
+    void *get_dev_ptr = tpp_resolve_symbol(
+        "gdk_event_get_source_device", "libgdk-3.so.0", &g_real_gdk3_get_source_device);
+    void *get_src_ptr = tpp_resolve_symbol(
+        "gdk_device_get_source", "libgdk-3.so.0", &g_real_gdk3_device_get_source);
+    if (get_dev_ptr == NULL || get_src_ptr == NULL) {
+        return false;
+    }
+
+    tpp_gdk_event_get_source_device_fn get_dev = NULL;
+    tpp_gdk_device_get_source_fn get_src = NULL;
+    memcpy(&get_dev, &get_dev_ptr, sizeof(get_dev));
+    memcpy(&get_src, &get_src_ptr, sizeof(get_src));
+
+    GdkDevice *device = get_dev(event);
+    if (device == NULL) {
+        return false;
+    }
+    return get_src(device) == TPP_GDK3_SOURCE_TOUCHPAD;
+}
+
+static bool tpp_is_gdk4_touchpad_event(GdkEvent *event) {
+    if (event == NULL) {
+        return false;
+    }
+    void *get_dev_ptr = tpp_resolve_symbol(
+        "gdk_event_get_device", "libgtk-4.so.1", &g_real_gdk4_event_get_device);
+    void *get_src_ptr = tpp_resolve_symbol(
+        "gdk_device_get_source", "libgtk-4.so.1", &g_real_gdk4_device_get_source);
+    if (get_dev_ptr == NULL || get_src_ptr == NULL) {
+        return false;
+    }
+
+    tpp_gdk_event_get_device_fn get_dev = NULL;
+    tpp_gdk_device_get_source_fn get_src = NULL;
+    memcpy(&get_dev, &get_dev_ptr, sizeof(get_dev));
+    memcpy(&get_src, &get_src_ptr, sizeof(get_src));
+
+    GdkDevice *device = get_dev(event);
+    if (device == NULL) {
+        return false;
+    }
+    return get_src(device) == TPP_GDK4_SOURCE_TOUCHPAD;
+}
+
+TPP_EXPORT int gdk_event_get_scroll_deltas(const GdkEvent *event,
+                                           double *delta_x,
+                                           double *delta_y) {
+    void *real_ptr = tpp_resolve_symbol(
+        "gdk_event_get_scroll_deltas", "libgdk-3.so.0", &g_real_gdk3_get_scroll_deltas);
+    if (real_ptr == NULL) {
+        return 0;
+    }
+
+    tpp_gdk_event_get_scroll_deltas_fn real_fn = NULL;
+    memcpy(&real_fn, &real_ptr, sizeof(real_fn));
+    int ok = real_fn(event, delta_x, delta_y);
+    if (!ok || event == NULL) {
+        return ok;
+    }
+
+    tpp_active_policy_t policy = tpp_get_active_policy(false);
+    if (policy.gtk3_touchpad_scale != 1.0 && tpp_is_gdk3_touchpad_event(event)) {
+        if (delta_x != NULL) {
+            *delta_x *= policy.gtk3_touchpad_scale;
+        }
+        if (delta_y != NULL) {
+            *delta_y *= policy.gtk3_touchpad_scale;
+        }
+    }
+    return ok;
+}
+
+TPP_EXPORT int gdk_event_is_scroll_stop_event(const GdkEvent *event) {
+    void *real_ptr = tpp_resolve_symbol(
+        "gdk_event_is_scroll_stop_event", "libgdk-3.so.0", &g_real_gdk3_is_scroll_stop);
+    if (real_ptr == NULL) {
+        return 0;
+    }
+
+    tpp_gdk_event_is_scroll_stop_event_fn real_fn = NULL;
+    memcpy(&real_fn, &real_ptr, sizeof(real_fn));
+    int is_stop = real_fn(event);
+    if (!is_stop || event == NULL) {
+        return is_stop;
+    }
+
+    tpp_active_policy_t policy = tpp_get_active_policy(true);
+    if (policy.gtk3_suppress_stop && tpp_is_gdk3_touchpad_event(event)) {
+        return 0;
+    }
+    return is_stop;
+}
+
+TPP_EXPORT int gdk_scroll_event_is_stop(GdkEvent *event) {
+    void *real_ptr = tpp_resolve_symbol(
+        "gdk_scroll_event_is_stop", "libgtk-4.so.1", &g_real_gdk4_scroll_event_is_stop);
+    if (real_ptr == NULL) {
+        return 0;
+    }
+
+    tpp_gdk_scroll_event_is_stop_fn real_fn = NULL;
+    memcpy(&real_fn, &real_ptr, sizeof(real_fn));
+    int is_stop = real_fn(event);
+    if (!is_stop || event == NULL) {
+        return is_stop;
+    }
+
+    tpp_active_policy_t policy = tpp_get_active_policy(true);
+    if (policy.gtk4_suppress_stop && tpp_is_gdk4_touchpad_event(event)) {
+        return 0;
+    }
+    return is_stop;
+}
+
+#endif /* TPP_SHIM_UNIT_TEST */
