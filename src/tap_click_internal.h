@@ -80,6 +80,13 @@ typedef struct {
 } tpp_tap_anchor_t;
 
 typedef struct {
+    uint64_t touchdown_ns;
+    uint64_t deadline_ns;
+    const tpp_tap_anchor_t *anchors;
+    int n_anchors;
+} tpp_tap_verify_info_t;
+
+typedef struct {
     tpp_tap_state_t state;
     uint64_t touchdown_ns;
     uint64_t lift_ns;
@@ -168,6 +175,20 @@ bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tap, const tpp_config_t *cf
 
 /* Return true while any tap-drag, multi-finger drag, or physical button hold is active. */
 bool tpp_tap_click_is_dragging(const tpp_tap_click_t *tap);
+
+/* Return true when tap-drag is enabled under cfg (tap_to_click && tap_drag && timeout > 0). */
+bool tpp_tap_click_tap_drag_enabled(const tpp_config_t *cfg);
+
+/* Return true when the tap/drag FSM is currently in TPP_TAP_IDLE. */
+bool tpp_tap_click_is_idle(const tpp_tap_click_t *tap);
+
+/* Populate pending tap-verification anchor and deadline metadata when the FSM is in a
+ * verifiable state (TOUCHING, TAPPED, or VERIFY_WAIT). Returns false otherwise.
+ */
+bool tpp_tap_click_pending_verify_info(const tpp_tap_click_t *tap,
+                                       uint64_t tap_touching_window_ns,
+                                       uint64_t tap_drag_ns,
+                                       tpp_tap_verify_info_t *out);
 
 #ifdef __cplusplus
 }

@@ -1351,6 +1351,78 @@ static void test_dead_state_clears_anchors_and_nonfinite_guards(void) {
     tpp_tap_click_step_button(&tap, &cfg_areas, MS(850), &mixed, TPP_BTN_LEFT, false, btns, 4, NULL);
 }
 
+static void test_pending_verify_info_and_query_helpers(void) {
+    tpp_config_t cfg = make_cfg(true);
+    TPP_CHECK(!tpp_tap_click_tap_drag_enabled(NULL));
+    TPP_CHECK(tpp_tap_click_tap_drag_enabled(&cfg));
+    cfg.tap_drag = false;
+    TPP_CHECK(!tpp_tap_click_tap_drag_enabled(&cfg));
+    cfg.tap_drag = true;
+    cfg.tap_drag_timeout_s = 0.0;
+    TPP_CHECK(!tpp_tap_click_tap_drag_enabled(&cfg));
+    cfg.tap_drag_timeout_s = 0.180;
+
+    tpp_tap_click_t tap;
+    tpp_tap_click_init(&tap);
+    TPP_CHECK(!tpp_tap_click_is_idle(NULL));
+    TPP_CHECK(tpp_tap_click_is_idle(&tap));
+
+    tpp_tap_verify_info_t info;
+    TPP_CHECK(!tpp_tap_click_pending_verify_info(NULL, MS(400), MS(180), &info));
+    TPP_CHECK(!tpp_tap_click_pending_verify_info(&tap, MS(400), MS(180), NULL));
+    TPP_CHECK(!tpp_tap_click_pending_verify_info(&tap, MS(400), MS(180), &info));
+
+    tpp_event_button_t btns[4];
+    tpp_tap_frame_ctx_t ctx1 = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx0 = make_ctx(0);
+    tpp_contact_t down = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+
+    /* TOUCHING reports anchors, touchdown_ns, and saturating deadline. */
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), &down, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK(!tpp_tap_click_is_idle(&tap));
+    TPP_REQUIRE(tpp_tap_click_pending_verify_info(&tap, MS(400), MS(180), &info));
+    TPP_CHECK_EQ_U64(info.touchdown_ns, MS(100));
+    TPP_CHECK_EQ_U64(info.deadline_ns, MS(500));
+    TPP_CHECK_EQ_I64(info.n_anchors, 1);
+    TPP_CHECK_EQ_I64(info.anchors[0].id, 1);
+    TPP_REQUIRE(tpp_tap_click_pending_verify_info(&tap, UINT64_MAX - MS(50), MS(180), &info));
+    TPP_CHECK_EQ_U64(info.deadline_ns, UINT64_MAX);
+
+    /* TAPPED reports lift_ns + tap_drag_ns. */
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(130), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_REQUIRE(tpp_tap_click_pending_verify_info(&tap, MS(400), MS(180), &info));
+    TPP_CHECK_EQ_U64(info.touchdown_ns, MS(100));
+    TPP_CHECK_EQ_U64(info.deadline_ns, MS(310));
+    TPP_CHECK_EQ_I64(info.n_anchors, 1);
+
+    /* DRAGGING_OR_DOUBLETAP / DRAGGING return false. */
+    tpp_contact_t re = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(200), &re, 1, &ctx1, btns, 4), 1);
+    TPP_CHECK(!tpp_tap_click_pending_verify_info(&tap, MS(400), MS(180), &info));
+    tpp_contact_t drag = tpp_make_contact(2, TPP_CONTACT_TOUCHING, 60.0, 40.0, 0.0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(220), &drag, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK(!tpp_tap_click_pending_verify_info(&tap, MS(400), MS(180), &info));
+
+    /* VERIFY_WAIT reports verify_deadline_ns. */
+    tpp_config_t cfg_nodrag = make_cfg(false);
+    tpp_tap_click_init(&tap);
+    ctx1.verify_window_ns = MS(70);
+    ctx0.verify_window_ns = MS(70);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_nodrag, MS(500), &down, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_nodrag, MS(520), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_REQUIRE(tpp_tap_click_pending_verify_info(&tap, MS(400), 0ULL, &info));
+    TPP_CHECK_EQ_U64(info.touchdown_ns, MS(500));
+    TPP_CHECK_EQ_U64(info.deadline_ns, MS(570));
+
+    /* DEAD returns false. */
+    tpp_tap_click_init(&tap);
+    tpp_tap_frame_ctx_t ctx_scroll = make_ctx(1);
+    ctx_scroll.scroll_active = true;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(600), &down, 1, &ctx_scroll, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+    TPP_CHECK(!tpp_tap_click_pending_verify_info(&tap, MS(400), MS(180), &info));
+}
+
 int main(void) {
     TPP_RUN_TEST(test_tap_thresholds_mapping_and_disqualification);
     TPP_RUN_TEST(test_deferred_tap_drag_multitap_and_config_guards);
@@ -1363,6 +1435,7 @@ int main(void) {
     TPP_RUN_TEST(test_late_palm_lock_cancels_anchored_tap_and_drag);
     TPP_RUN_TEST(test_tap_verify_wait_early_release_cancel_and_fail_open);
     TPP_RUN_TEST(test_dead_state_clears_anchors_and_nonfinite_guards);
+    TPP_RUN_TEST(test_pending_verify_info_and_query_helpers);
 
     int rc = tpp_test_finish();
     if (rc == 0) {

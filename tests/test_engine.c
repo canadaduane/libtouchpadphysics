@@ -3407,6 +3407,205 @@ static void test_pinch_lifecycle_coalescing_and_cancellation(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_dwt_config_unknown_button_and_extreme_timeouts(void) {
+    const uint64_t sensor_dt = 7080000ULL;
+    const uint64_t vsync_dt = 16682000ULL;
+
+    /* 1a. Disabling disable_while_typing mid-suppression immediately unblocks demand and motion
+     * without requiring a lift, and lifting does not emit a phantom tap.
+     */
+    tpp_engine_t *eng = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng != NULL);
+
+    uint64_t t0 = 1000000000ULL;
+    tpp_notify_typing_activity(eng, t0);
+    uint64_t t_land = t0 + 50000000ULL;
+    tpp_contact_t c0 = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t_land, t_land, &c0, 1);
+    tpp_event_batch_t b_sup = tick_vsync_at(eng, t_land + vsync_dt);
+    double px = 0.0;
+    batch_sum_pointer(&b_sup, &px, NULL);
+    TPP_CHECK(px == 0.0);
+
+    tpp_telemetry_demand_t demand;
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 0);
+
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    cfg.disable_while_typing = false;
+    tpp_event_batch_t b_cfg;
+    TPP_CHECK(tpp_engine_set_config(eng, &cfg, &b_cfg));
+
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 1);
+    if (demand.count == 1) {
+        TPP_CHECK_EQ_I64(demand.targets[0].contact_id, 1);
+    }
+
+    uint64_t v = t_land + 2ULL * vsync_dt;
+    double moved_after_disable = 0.0;
+    for (int k = 1; k <= 12; k++) {
+        uint64_t ts = t_land + (uint64_t)k * sensor_dt + vsync_dt;
+        tpp_contact_t c = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 50.0 + k * 1.5, 40.0, 0.0);
+        tpp_push_contacts(eng, ts, ts, &c, 1);
+        while (v <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v);
+            double dx = 0.0;
+            batch_sum_pointer(&b, &dx, NULL);
+            moved_after_disable += fabs(dx);
+            v += vsync_dt;
+        }
+    }
+    TPP_CHECK(moved_after_disable > 10.0);
+
+    uint64_t t_lift = v;
+    tpp_push_contacts(eng, t_lift, t_lift, NULL, 0);
+    int phantom_btns = 0;
+    for (int i = 1; i <= 20; i++) {
+        tpp_event_batch_t b = tick_vsync_at(eng, t_lift + (uint64_t)i * vsync_dt);
+        phantom_btns += batch_count_type(&b, TPP_EVENT_BUTTON);
+    }
+    TPP_CHECK_EQ_I64(phantom_btns, 0);
+
+    /* 1b. Setting dwt_timeout_s = 0.0 mid-suppression also clears DWT immediately. */
+    tpp_config_default(&cfg);
+    TPP_CHECK(tpp_engine_set_config(eng, &cfg, NULL));
+    uint64_t t1 = 3000000000ULL;
+    tpp_notify_typing_activity(eng, t1);
+    uint64_t t1_land = t1 + 50000000ULL;
+    tpp_contact_t c1 = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t1_land, t1_land, &c1, 1);
+    tick_vsync_at(eng, t1_land + vsync_dt);
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 0);
+
+    cfg.dwt_timeout_s = 0.0;
+    TPP_CHECK(tpp_engine_set_config(eng, &cfg, NULL));
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 1);
+
+    uint64_t v1 = t1_land + 2ULL * vsync_dt;
+    double moved_zero_timeout = 0.0;
+    for (int k = 1; k <= 12; k++) {
+        uint64_t ts = t1_land + (uint64_t)k * sensor_dt + vsync_dt;
+        tpp_contact_t c = tpp_make_contact(2, TPP_CONTACT_TOUCHING, 50.0 + k * 1.5, 40.0, 0.0);
+        tpp_push_contacts(eng, ts, ts, &c, 1);
+        while (v1 <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng, v1);
+            double dx = 0.0;
+            batch_sum_pointer(&b, &dx, NULL);
+            moved_zero_timeout += fabs(dx);
+            v1 += vsync_dt;
+        }
+    }
+    TPP_CHECK(moved_zero_timeout > 10.0);
+    tpp_engine_destroy(eng);
+
+    /* 2a. Unknown physical button press during DWT neither clears DWT nor emits events. */
+    tpp_engine_t *eng_unk = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng_unk != NULL);
+    uint64_t t2 = 5000000000ULL;
+    tpp_notify_typing_activity(eng_unk, t2);
+    uint64_t t2_land = t2 + 50000000ULL;
+    tpp_contact_t c2 = tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng_unk, t2_land, t2_land, &c2, 1);
+    tick_vsync_at(eng_unk, t2_land + vsync_dt);
+
+    tpp_event_batch_t b_unk = push_btn_at(eng_unk, t2_land + 20000000ULL, 0x9999U, true);
+    TPP_CHECK_EQ_U64(b_unk.count, 0);
+
+    uint64_t v2 = t2_land + 2ULL * vsync_dt;
+    double moved_unk = 0.0;
+    for (int k = 1; k <= 10; k++) {
+        uint64_t ts = t2_land + (uint64_t)k * sensor_dt + vsync_dt;
+        tpp_contact_t c = tpp_make_contact(20, TPP_CONTACT_TOUCHING, 50.0 + k * 1.5, 40.0, 0.0);
+        tpp_push_contacts(eng_unk, ts, ts, &c, 1);
+        while (v2 <= ts + vsync_dt) {
+            tpp_event_batch_t b = tick_vsync_at(eng_unk, v2);
+            double dx = 0.0;
+            batch_sum_pointer(&b, &dx, NULL);
+            moved_unk += fabs(dx);
+            v2 += vsync_dt;
+        }
+    }
+    TPP_CHECK(moved_unk == 0.0);
+    tpp_engine_destroy(eng_unk);
+
+    /* 2b. Outside DWT, an unknown physical button press does not flush unfed contacts early. */
+    tpp_engine_t *eng_flush = create_default_engine(true, NULL);
+    TPP_REQUIRE(eng_flush != NULL);
+    uint64_t t3 = 6000000000ULL;
+    tpp_contact_t cs3[3] = {
+        tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 40.0, 40.0, 0.6),
+        tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 58.0, 40.0, 0.6),
+        tpp_make_contact(32, TPP_CONTACT_MAKE_TOUCH, 76.0, 40.0, 0.6),
+    };
+    tpp_push_contacts(eng_flush, t3, t3, cs3, 3);
+    tpp_event_batch_t b_no_flush = push_btn_at(eng_flush, t3 + 1000000ULL, 0x9999U, true);
+    TPP_CHECK_EQ_U64(b_no_flush.count, 0);
+    tpp_event_batch_t b_swipe = tick_vsync_at(eng_flush, t3 + 16000000ULL);
+    TPP_CHECK(batch_find_event(&b_swipe, TPP_EVENT_GESTURE_SWIPE_BEGIN) >= 0);
+    tpp_engine_destroy(eng_flush);
+
+    /* 3. Extreme finite timeouts (1e10 s in (LLONG_MAX, UINT64_MAX) ns and 1e300 s) stay
+     * UB-free and produce exact / saturated uint64_t deadlines.
+     */
+    tpp_config_t cfg_notap;
+    tpp_config_default(&cfg_notap);
+    cfg_notap.tap_to_click = false;
+    tpp_engine_t *eng_palm = create_default_engine(true, &cfg_notap);
+    TPP_REQUIRE(eng_palm != NULL);
+
+    tpp_params_t params;
+    TPP_REQUIRE(tpp_engine_get_params(eng_palm, &params, sizeof(params)));
+    params.telemetry.palm_verify_deadline_s = 1e10;
+    params.telemetry.tap_verify_ceiling_s = 1e10;
+    TPP_REQUIRE(tpp_engine_set_params(eng_palm, &params, sizeof(params)));
+    tpp_engine_set_telemetry_latency(eng_palm, 30000000ULL, 12000000ULL);
+
+    uint64_t td_palm = 1000000000ULL;
+    tpp_contact_t c_palm = tpp_make_contact(50, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng_palm, td_palm, td_palm, &c_palm, 1);
+    tpp_engine_telemetry_demand(eng_palm, &demand);
+    TPP_REQUIRE(demand.count == 1);
+    TPP_CHECK_EQ_U64(demand.targets[0].reason, TPP_TELEMETRY_REASON_PALM_VERIFY);
+    TPP_CHECK_EQ_U64(demand.targets[0].deadline_ns, td_palm + 10000000000000000000ULL);
+
+    params.telemetry.palm_verify_deadline_s = 1e300;
+    params.telemetry.tap_verify_ceiling_s = 1e300;
+    TPP_REQUIRE(tpp_engine_set_params(eng_palm, &params, sizeof(params)));
+    tpp_engine_telemetry_demand(eng_palm, &demand);
+    TPP_REQUIRE(demand.count == 1);
+    TPP_CHECK_EQ_U64(demand.targets[0].deadline_ns, UINT64_MAX);
+    tpp_engine_destroy(eng_palm);
+
+    tpp_config_t cfg_tap_big;
+    tpp_config_default(&cfg_tap_big);
+    cfg_tap_big.tap_drag_timeout_s = 1e10;
+    tpp_engine_t *eng_tap = create_default_engine(true, &cfg_tap_big);
+    TPP_REQUIRE(eng_tap != NULL);
+
+    uint64_t t_tap = 2000000000ULL;
+    uint64_t t_tap_lift = t_tap + 20000000ULL;
+    tpp_contact_t c_tap = tpp_make_contact(60, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_push_contacts(eng_tap, t_tap, t_tap, &c_tap, 1);
+    tpp_push_contacts(eng_tap, t_tap_lift, t_tap_lift, NULL, 0);
+    tick_vsync_at(eng_tap, t_tap_lift + 16000000ULL);
+
+    tpp_engine_telemetry_demand(eng_tap, &demand);
+    TPP_REQUIRE(demand.count == 1);
+    TPP_CHECK_EQ_U64(demand.targets[0].reason, TPP_TELEMETRY_REASON_TAP_VERIFY);
+    TPP_CHECK_EQ_U64(demand.targets[0].deadline_ns, t_tap_lift + 10000000000000000000ULL);
+
+    cfg_tap_big.tap_drag_timeout_s = 1e300;
+    TPP_REQUIRE(tpp_engine_set_config(eng_tap, &cfg_tap_big, NULL));
+    tpp_engine_telemetry_demand(eng_tap, &demand);
+    TPP_REQUIRE(demand.count == 1);
+    TPP_CHECK_EQ_U64(demand.targets[0].deadline_ns, UINT64_MAX);
+    tpp_engine_destroy(eng_tap);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
@@ -3434,5 +3633,6 @@ int main(void) {
     TPP_RUN_TEST(test_late_palm_lock_suppresses_tap_clicks);
     TPP_RUN_TEST(test_coarse_sensor_vsync_continuity_and_reset);
     TPP_RUN_TEST(test_async_palm_telemetry_cancels_short_tap_and_manages_demand);
+    TPP_RUN_TEST(test_dwt_config_unknown_button_and_extreme_timeouts);
     return tpp_test_finish();
 }

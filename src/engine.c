@@ -17,18 +17,17 @@
 #define TPP_TELEMETRY_CACHE_CAP      (2 * TPP_MAX_CONTACTS)
 
 typedef struct {
-    bool occupied;
-    int32_t contact_id;
     uint64_t touchdown_t_ns;
     uint64_t last_seen_seq;
-    bool verified;
-    bool palm_rejected;
-    uint32_t flags;
-    uint64_t sample_time_ns;
     double major_mm;
     double minor_mm;
     double orientation_rad;
     double pressure;
+    int32_t contact_id;
+    uint32_t flags;
+    bool occupied;
+    bool verified;
+    bool palm_rejected;
 } tpp_telemetry_cache_entry_t;
 
 typedef enum {
@@ -67,12 +66,8 @@ struct tpp_engine {
 static uint64_t seconds_to_ns_clamped(double seconds) {
     if (!isfinite(seconds) || seconds <= 0.0) return 0ULL;
     double ns = seconds * 1e9;
-    if (ns >= (double)UINT64_MAX) return UINT64_MAX;
-    return (uint64_t)llround(ns);
-}
-
-static uint64_t add_ns_sat(uint64_t base_ns, uint64_t delta_ns) {
-    return (base_ns <= UINT64_MAX - delta_ns) ? (base_ns + delta_ns) : UINT64_MAX;
+    if (!isfinite(ns) || ns >= (double)UINT64_MAX) return UINT64_MAX;
+    return (uint64_t)round(ns);
 }
 
 static uint64_t compute_tap_verify_window_ns(uint64_t tail_ns,
@@ -81,7 +76,7 @@ static uint64_t compute_tap_verify_window_ns(uint64_t tail_ns,
     if (tail_ns == 0ULL || ceiling_ns == 0ULL || tail_ns > ceiling_ns) {
         return 0ULL;
     }
-    uint64_t desired = add_ns_sat(tail_ns, margin_ns);
+    uint64_t desired = tpp_add_ns_sat(tail_ns, margin_ns);
     return (desired < ceiling_ns) ? desired : ceiling_ns;
 }
 
@@ -104,32 +99,32 @@ static const tpp_contact_t *find_live_contact_in_latest(const tpp_engine_t *engi
     return NULL;
 }
 
-static tpp_telemetry_cache_entry_t *telemetry_cache_find(tpp_engine_t *engine, int32_t contact_id) {
+static bool contact_has_native_verify(const tpp_contact_t *contact) {
+    return (contact->flags & (TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_FW_PALM)) != 0U;
+}
+
+static int telemetry_cache_find_idx(const tpp_engine_t *engine, int32_t contact_id) {
     for (int i = 0; i < TPP_TELEMETRY_CACHE_CAP; i++) {
         if (engine->telemetry_cache[i].occupied &&
             engine->telemetry_cache[i].contact_id == contact_id) {
-            return &engine->telemetry_cache[i];
+            return i;
         }
     }
-    return NULL;
+    return -1;
 }
 
 static const tpp_telemetry_cache_entry_t *telemetry_cache_find_const(const tpp_engine_t *engine,
                                                                      int32_t contact_id) {
-    for (int i = 0; i < TPP_TELEMETRY_CACHE_CAP; i++) {
-        if (engine->telemetry_cache[i].occupied &&
-            engine->telemetry_cache[i].contact_id == contact_id) {
-            return &engine->telemetry_cache[i];
-        }
-    }
-    return NULL;
+    int idx = telemetry_cache_find_idx(engine, contact_id);
+    return (idx >= 0) ? &engine->telemetry_cache[idx] : NULL;
 }
 
 static tpp_telemetry_cache_entry_t *telemetry_cache_get_or_alloc(tpp_engine_t *engine,
                                                                  int32_t contact_id,
                                                                  uint64_t touchdown_t_ns) {
-    tpp_telemetry_cache_entry_t *existing = telemetry_cache_find(engine, contact_id);
-    if (existing) {
+    int existing_idx = telemetry_cache_find_idx(engine, contact_id);
+    if (existing_idx >= 0) {
+        tpp_telemetry_cache_entry_t *existing = &engine->telemetry_cache[existing_idx];
         existing->last_seen_seq = ++engine->telemetry_seq;
         return existing;
     }
@@ -596,6 +591,24 @@ static bool is_known_phys_btn(uint32_t phys_btn_code) {
            phys_btn_code == TPP_BTN_MIDDLE;
 }
 
+static void sync_phys_button_held(tpp_engine_t *engine) {
+    tpp_model_set_phys_button_held(&engine->model,
+                                   tpp_tap_click_has_held_physical_button(&engine->tap_click));
+}
+
+static void finish_tap_button_step(tpp_engine_t *engine,
+                                   uint64_t t_ns,
+                                   tpp_click_notify_t click_notify,
+                                   const tpp_event_button_t *btns,
+                                   int n_btns,
+                                   tpp_event_batch_t *out) {
+    if (click_notify != TPP_CLICK_NOTIFY_NONE) {
+        tpp_model_notify_click(&engine->model, t_ns, click_notify == TPP_CLICK_NOTIFY_DOWN);
+    }
+    batch_emit_buttons(out, btns, n_btns);
+    sync_phys_button_held(engine);
+}
+
 static void step_tap_click_for_frame(tpp_engine_t *engine,
                                      uint64_t t_ns,
                                      const tpp_contact_t *contacts,
@@ -630,6 +643,47 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
     batch_emit_buttons(out, btns, n_btns);
 }
 
+static int enrich_contacts_from_telemetry(tpp_engine_t *engine,
+                                          uint64_t t_ns,
+                                          const tpp_contact_t *contacts,
+                                          int n_contacts,
+                                          tpp_contact_t *out_enriched) {
+    if (!contacts || n_contacts <= 0) return 0;
+    if (n_contacts > TPP_MAX_CONTACTS) n_contacts = TPP_MAX_CONTACTS;
+
+    for (int i = 0; i < n_contacts; i++) {
+        out_enriched[i] = contacts[i];
+        if (!tpp_contact_is_valid_touch(&out_enriched[i])) continue;
+        tpp_telemetry_cache_entry_t *entry =
+            telemetry_cache_get_or_alloc(engine, out_enriched[i].id, t_ns);
+        if (contact_has_native_verify(&out_enriched[i])) {
+            entry->verified = true;
+        }
+        if (entry->verified) {
+            if ((out_enriched[i].flags & TPP_CONTACT_HAS_ELLIPSE) == 0U &&
+                (entry->flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
+                out_enriched[i].flags |= TPP_CONTACT_HAS_ELLIPSE;
+                out_enriched[i].major_mm = entry->major_mm;
+                out_enriched[i].minor_mm = entry->minor_mm;
+            }
+            if ((out_enriched[i].flags & TPP_CONTACT_HAS_ORIENTATION) == 0U &&
+                (entry->flags & TPP_CONTACT_HAS_ORIENTATION) != 0U) {
+                out_enriched[i].flags |= TPP_CONTACT_HAS_ORIENTATION;
+                out_enriched[i].orientation_rad = entry->orientation_rad;
+            }
+            if ((out_enriched[i].flags & TPP_CONTACT_HAS_PRESSURE) == 0U &&
+                (entry->flags & TPP_CONTACT_HAS_PRESSURE) != 0U) {
+                out_enriched[i].flags |= TPP_CONTACT_HAS_PRESSURE;
+                out_enriched[i].pressure = entry->pressure;
+            }
+            if (entry->palm_rejected || (entry->flags & TPP_CONTACT_FW_PALM) != 0U) {
+                out_enriched[i].flags |= TPP_CONTACT_FW_PALM;
+            }
+        }
+    }
+    return n_contacts;
+}
+
 static void feed_contact_frame(tpp_engine_t *engine,
                                uint64_t t_ns,
                                uint64_t hw_t_ns,
@@ -647,44 +701,11 @@ static void feed_contact_frame(tpp_engine_t *engine,
     }
     engine->prev_fed_n_contacts = n_contacts;
 
-    const tpp_contact_t *use_contacts = engine->dwt_suppressed ? NULL : contacts;
-    int use_n = engine->dwt_suppressed ? 0 : n_contacts;
-
     tpp_contact_t enriched[TPP_MAX_CONTACTS];
-    if (use_contacts && use_n > 0) {
-        if (use_n > TPP_MAX_CONTACTS) use_n = TPP_MAX_CONTACTS;
-        for (int i = 0; i < use_n; i++) {
-            enriched[i] = use_contacts[i];
-            if (!tpp_contact_is_valid_touch(&enriched[i])) continue;
-            tpp_telemetry_cache_entry_t *entry =
-                telemetry_cache_get_or_alloc(engine, enriched[i].id, t_ns);
-            if ((enriched[i].flags & (TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_FW_PALM)) != 0U) {
-                entry->verified = true;
-            }
-            if (entry->verified) {
-                if ((enriched[i].flags & TPP_CONTACT_HAS_ELLIPSE) == 0U &&
-                    (entry->flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
-                    enriched[i].flags |= TPP_CONTACT_HAS_ELLIPSE;
-                    enriched[i].major_mm = entry->major_mm;
-                    enriched[i].minor_mm = entry->minor_mm;
-                }
-                if ((enriched[i].flags & TPP_CONTACT_HAS_ORIENTATION) == 0U &&
-                    (entry->flags & TPP_CONTACT_HAS_ORIENTATION) != 0U) {
-                    enriched[i].flags |= TPP_CONTACT_HAS_ORIENTATION;
-                    enriched[i].orientation_rad = entry->orientation_rad;
-                }
-                if ((enriched[i].flags & TPP_CONTACT_HAS_PRESSURE) == 0U &&
-                    (entry->flags & TPP_CONTACT_HAS_PRESSURE) != 0U) {
-                    enriched[i].flags |= TPP_CONTACT_HAS_PRESSURE;
-                    enriched[i].pressure = entry->pressure;
-                }
-                if (entry->palm_rejected || (entry->flags & TPP_CONTACT_FW_PALM) != 0U) {
-                    enriched[i].flags |= TPP_CONTACT_FW_PALM;
-                }
-            }
-        }
-        use_contacts = enriched;
-    }
+    int use_n = engine->dwt_suppressed
+        ? 0
+        : enrich_contacts_from_telemetry(engine, t_ns, contacts, n_contacts, enriched);
+    const tpp_contact_t *use_contacts = (use_n > 0) ? enriched : NULL;
 
     bool had_momentum_before = tpp_model_in_momentum(&engine->model);
     tpp_model_output_t model_out;
@@ -756,6 +777,18 @@ static tpp_multifinger_drag_event_t sync_model_config(tpp_engine_t *engine) {
         (tpp_multifinger_drag_t)engine->cfg.multifinger_drag,
         engine->cfg.multifinger_drag_timeout_s,
         engine_has_contacts(engine));
+}
+
+static void init_engine_subsystems(tpp_engine_t *engine, const tpp_params_t *params) {
+    tpp_model_init(&engine->model,
+                   engine->dev.width_mm,
+                   engine->dev.height_mm,
+                   engine->cfg.natural_scroll,
+                   params);
+    sync_model_geometry(engine);
+    sync_model_config(engine);
+    tpp_resampler_init(&engine->resampler, engine->dev.lookback_ns);
+    tpp_tap_click_init(&engine->tap_click);
 }
 
 bool tpp_device_info_validate(const tpp_device_info_t *dev) {
@@ -841,15 +874,7 @@ tpp_engine_t *tpp_engine_create(const tpp_device_info_t *dev, const tpp_config_t
         tpp_config_default(&engine->cfg);
     }
 
-    tpp_model_init(&engine->model,
-                   dev->width_mm,
-                   dev->height_mm,
-                   engine->cfg.natural_scroll,
-                   NULL);
-    sync_model_geometry(engine);
-    sync_model_config(engine);
-    tpp_resampler_init(&engine->resampler, dev->lookback_ns);
-    tpp_tap_click_init(&engine->tap_click);
+    init_engine_subsystems(engine, NULL);
     return engine;
 }
 
@@ -869,6 +894,9 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
 
     uint32_t prev_scroll_method = engine->cfg.scroll_method;
     engine->cfg = *cfg;
+    if (!engine->cfg.disable_while_typing || engine->cfg.dwt_timeout_s <= 0.0) {
+        engine->dwt_suppressed = false;
+    }
     tpp_multifinger_drag_event_t mf_ev = sync_model_config(engine);
     apply_multifinger_drag_event(engine, mf_ev, out);
 
@@ -893,8 +921,7 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
                                                 btns,
                                                 TPP_ENGINE_MAX_STEP_BUTTONS);
     batch_emit_buttons(out, btns, n_btns);
-    tpp_model_set_phys_button_held(&engine->model,
-                                   tpp_tap_click_has_held_physical_button(&engine->tap_click));
+    sync_phys_button_held(engine);
 
     (void)batch_finish(engine, out);
     return true;
@@ -930,15 +957,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
     end_active_gesture(engine, true, out);
 
     tpp_params_t saved_params = engine->model.params;
-    tpp_model_init(&engine->model,
-                   engine->dev.width_mm,
-                   engine->dev.height_mm,
-                   engine->cfg.natural_scroll,
-                   &saved_params);
-    sync_model_geometry(engine);
-    sync_model_config(engine);
-    tpp_resampler_init(&engine->resampler, engine->dev.lookback_ns);
-    tpp_tap_click_init(&engine->tap_click);
+    init_engine_subsystems(engine, &saved_params);
 
     engine->last_n_contacts = 0;
     engine->prev_fed_n_contacts = 0;
@@ -972,7 +991,7 @@ bool tpp_push_contacts(tpp_engine_t *engine,
         if (!tpp_contact_is_valid_touch(&contacts[i])) continue;
         tpp_telemetry_cache_entry_t *entry =
             telemetry_cache_get_or_alloc(engine, contacts[i].id, t_ns);
-        if ((contacts[i].flags & (TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_FW_PALM)) != 0U) {
+        if (contact_has_native_verify(&contacts[i])) {
             entry->verified = true;
         }
     }
@@ -989,16 +1008,15 @@ bool tpp_push_button(tpp_engine_t *engine,
                      tpp_event_batch_t *out) {
     batch_init(out);
     if (!engine) return false;
+    if (!is_known_phys_btn(phys_btn_code)) {
+        return batch_finish(engine, out);
+    }
 
     /* Clear the active typing window so flushing contacts cannot re-arm DWT. */
     bool was_dwt_suppressed = engine->dwt_suppressed;
     if (pressed) {
         engine->dwt_suppressed = false;
         engine->has_last_key = false;
-    }
-
-    bool known_phys_press = pressed && is_known_phys_btn(phys_btn_code);
-    if (known_phys_press) {
         /* Lock out an ARMED multifinger drag and cancel any active/held pinch before flushing
          * contacts so a clickfinger press with same-frame movement cannot emit a stray BTN_LEFT
          * or a spurious PINCH_BEGIN+PINCH_END flicker ahead of the physical button press.
@@ -1017,7 +1035,7 @@ bool tpp_push_button(tpp_engine_t *engine,
         tpp_resampler_mark_all_fed(&engine->resampler);
     }
 
-    if (known_phys_press) {
+    if (pressed) {
         /* Cancel model-side drag without releasing tap_click so apply_resolved_press() can
          * hand off BTN_LEFT with zero duplicate press or release it ahead of RIGHT/MIDDLE.
          */
@@ -1050,12 +1068,7 @@ bool tpp_push_button(tpp_engine_t *engine,
                                            btns,
                                            TPP_ENGINE_MAX_STEP_BUTTONS,
                                            &click_notify);
-    if (click_notify != TPP_CLICK_NOTIFY_NONE) {
-        tpp_model_notify_click(&engine->model, t_ns, click_notify == TPP_CLICK_NOTIFY_DOWN);
-    }
-    batch_emit_buttons(out, btns, n_btns);
-    tpp_model_set_phys_button_held(&engine->model,
-                                   tpp_tap_click_has_held_physical_button(&engine->tap_click));
+    finish_tap_button_step(engine, t_ns, click_notify, btns, n_btns, out);
 
     return batch_finish(engine, out);
 }
@@ -1130,12 +1143,7 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
                                     btns,
                                     TPP_ENGINE_MAX_STEP_BUTTONS,
                                     &click_notify);
-    if (click_notify != TPP_CLICK_NOTIFY_NONE) {
-        tpp_model_notify_click(&engine->model, t_sample, click_notify == TPP_CLICK_NOTIFY_DOWN);
-    }
-    batch_emit_buttons(out, btns, n_btns);
-    tpp_model_set_phys_button_held(&engine->model,
-                                   tpp_tap_click_has_held_physical_button(&engine->tap_click));
+    finish_tap_button_step(engine, t_sample, click_notify, btns, n_btns, out);
 
     /* Advance momentum on the same unified monotonic t_sample timeline. */
     if (!momentum_allowed(engine)) {
@@ -1178,33 +1186,24 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
     if (!engine) return;
 
     const uint32_t wanted = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
-    const tpp_telemetry_params_t *tp = &engine->model.params.telemetry;
-    uint64_t tap_drag_ns =
-        (engine->cfg.tap_to_click && engine->cfg.tap_drag && engine->cfg.tap_drag_timeout_s > 0.0)
-            ? seconds_to_ns_clamped(engine->cfg.tap_drag_timeout_s)
-            : 0ULL;
+    const tpp_telemetry_params_t *telemetry_params = &engine->model.params.telemetry;
+    uint64_t tap_drag_ns = tpp_tap_click_tap_drag_enabled(&engine->cfg)
+        ? seconds_to_ns_clamped(engine->cfg.tap_drag_timeout_s)
+        : 0ULL;
     uint64_t tap_verify_extra_ns =
         (tap_drag_ns > 0ULL) ? tap_drag_ns : engine->active_verify_window_ns;
-    uint64_t tap_max_dur_ns = seconds_to_ns_clamped(TPP_TAP_MAX_DURATION_S);
-    uint64_t palm_deadline_ns = seconds_to_ns_clamped(tp->palm_verify_deadline_s);
+    uint64_t tap_touching_window_ns =
+        tpp_add_ns_sat(seconds_to_ns_clamped(TPP_TAP_MAX_DURATION_S), tap_verify_extra_ns);
+    uint64_t palm_deadline_ns = seconds_to_ns_clamped(telemetry_params->palm_verify_deadline_s);
 
     /* 1. Unverified anchors in an active or pending tap (including recently lifted taps). */
-    const tpp_tap_click_t *tap = &engine->tap_click;
-    if (tap->state == TPP_TAP_TOUCHING ||
-        tap->state == TPP_TAP_TAPPED ||
-        tap->state == TPP_TAP_VERIFY_WAIT) {
-        uint64_t deadline_ns = 0ULL;
-        if (tap->state == TPP_TAP_TAPPED) {
-            deadline_ns = add_ns_sat(tap->lift_ns, tap_drag_ns);
-        } else if (tap->state == TPP_TAP_VERIFY_WAIT) {
-            deadline_ns = tap->verify_deadline_ns;
-        } else {
-            deadline_ns = add_ns_sat(add_ns_sat(tap->touchdown_ns, tap_max_dur_ns),
-                                     tap_verify_extra_ns);
-        }
-
-        for (int i = 0; i < tap->n_anchors && out->count < TPP_MAX_CONTACTS; i++) {
-            const tpp_tap_anchor_t *a = &tap->anchors[i];
+    tpp_tap_verify_info_t verify_info;
+    if (tpp_tap_click_pending_verify_info(&engine->tap_click,
+                                          tap_touching_window_ns,
+                                          tap_drag_ns,
+                                          &verify_info)) {
+        for (int i = 0; i < verify_info.n_anchors && out->count < TPP_MAX_CONTACTS; i++) {
+            const tpp_tap_anchor_t *a = &verify_info.anchors[i];
             if (a->verified) continue;
             const tpp_telemetry_cache_entry_t *entry = telemetry_cache_find_const(engine, a->id);
             if (entry && (entry->verified || entry->palm_rejected)) continue;
@@ -1218,8 +1217,8 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
             dst->reserved = 0U;
             dst->x_mm = live ? live->x_mm : a->start_x_mm;
             dst->y_mm = live ? live->y_mm : a->start_y_mm;
-            dst->touchdown_ns = entry ? entry->touchdown_t_ns : tap->touchdown_ns;
-            dst->deadline_ns = deadline_ns;
+            dst->touchdown_ns = entry ? entry->touchdown_t_ns : verify_info.touchdown_ns;
+            dst->deadline_ns = verify_info.deadline_ns;
         }
     }
 
@@ -1227,10 +1226,11 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
     const tpp_resampler_slot_t *latest = tpp_resampler_latest(&engine->resampler);
     if (!latest || engine->dwt_suppressed) return;
 
+    bool tap_idle = tpp_tap_click_is_idle(&engine->tap_click);
     for (int i = 0; i < latest->n_contacts && out->count < TPP_MAX_CONTACTS; i++) {
         const tpp_contact_t *c = &latest->contacts[i];
         if (!tpp_contact_is_valid_touch(c)) continue;
-        if ((c->flags & (TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_FW_PALM)) != 0U) continue;
+        if (contact_has_native_verify(c)) continue;
         if (demand_contains_id(out, c->id)) continue;
 
         const tpp_telemetry_cache_entry_t *entry = telemetry_cache_find_const(engine, c->id);
@@ -1240,13 +1240,13 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
         double touch_y = c->y_mm;
         bool in_model = tpp_model_contact_touchdown_pos(&engine->model, c->id, &touch_x, &touch_y);
         if (in_model && !tpp_model_contact_is_not_palm_locked(&engine->model, c->id)) continue;
-        if (in_model && tp->palm_verify_max_travel_mm > 0.0) {
+        if (in_model && telemetry_params->palm_verify_max_travel_mm > 0.0) {
             double travel_mm = hypot(c->x_mm - touch_x, c->y_mm - touch_y);
-            if (travel_mm >= tp->palm_verify_max_travel_mm) continue;
+            if (travel_mm >= telemetry_params->palm_verify_max_travel_mm) continue;
         }
 
         uint64_t td_ns = entry ? entry->touchdown_t_ns : latest->t_ns;
-        bool likely_new_tap = (!in_model && engine->cfg.tap_to_click && tap->state == TPP_TAP_IDLE);
+        bool likely_new_tap = (!in_model && engine->cfg.tap_to_click && tap_idle);
         tpp_telemetry_target_t *dst = &out->targets[out->count++];
         dst->contact_id = c->id;
         dst->reason = likely_new_tap ? TPP_TELEMETRY_REASON_TAP_VERIFY
@@ -1256,12 +1256,8 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
         dst->x_mm = c->x_mm;
         dst->y_mm = c->y_mm;
         dst->touchdown_ns = td_ns;
-        if (likely_new_tap) {
-            dst->deadline_ns = add_ns_sat(add_ns_sat(td_ns, tap_max_dur_ns),
-                                          tap_verify_extra_ns);
-        } else {
-            dst->deadline_ns = add_ns_sat(td_ns, palm_deadline_ns);
-        }
+        dst->deadline_ns = tpp_add_ns_sat(td_ns,
+                                          likely_new_tap ? tap_touching_window_ns : palm_deadline_ns);
     }
 }
 
@@ -1272,6 +1268,36 @@ void tpp_engine_set_telemetry_latency(tpp_engine_t *engine,
     engine->telemetry_observed_tail_ns = observed_tail_ns;
     engine->telemetry_margin_ns = margin_ns;
     refresh_verify_window(engine);
+}
+
+static uint32_t sanitize_telemetry_flags(const tpp_contact_telemetry_t *item) {
+    uint32_t flags = item->flags & TPP_CONTACT_TELEMETRY_FLAGS_MASK;
+    if ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U &&
+        (!isfinite(item->major_mm) || item->major_mm <= 0.0 ||
+         !isfinite(item->minor_mm) || item->minor_mm <= 0.0)) {
+        flags &= ~TPP_CONTACT_HAS_ELLIPSE;
+    }
+    if ((flags & TPP_CONTACT_HAS_ORIENTATION) != 0U && !isfinite(item->orientation_rad)) {
+        flags &= ~TPP_CONTACT_HAS_ORIENTATION;
+    }
+    if ((flags & TPP_CONTACT_HAS_PRESSURE) != 0U &&
+        (!isfinite(item->pressure) || item->pressure < 0.0)) {
+        flags &= ~TPP_CONTACT_HAS_PRESSURE;
+    }
+    return flags;
+}
+
+static bool has_other_live_non_palm_contact(const tpp_engine_t *engine, int32_t exclude_id) {
+    const tpp_resampler_slot_t *latest = tpp_resampler_latest(&engine->resampler);
+    if (!latest) return false;
+    for (int i = 0; i < latest->n_contacts; i++) {
+        const tpp_contact_t *c = &latest->contacts[i];
+        if (!tpp_contact_is_valid_touch(c) || c->id == exclude_id) continue;
+        if (tpp_model_contact_is_not_palm_locked(&engine->model, c->id)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool tpp_push_contact_telemetry(tpp_engine_t *engine,
@@ -1287,19 +1313,7 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
     const tpp_palm_params_t *palm = &engine->model.params.palm;
     for (int32_t i = 0; i < n_items; i++) {
         const tpp_contact_telemetry_t *it = &items[i];
-        uint32_t flags = it->flags & TPP_CONTACT_TELEMETRY_FLAGS_MASK;
-        if ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U &&
-            (!isfinite(it->major_mm) || it->major_mm <= 0.0 ||
-             !isfinite(it->minor_mm) || it->minor_mm <= 0.0)) {
-            flags &= ~TPP_CONTACT_HAS_ELLIPSE;
-        }
-        if ((flags & TPP_CONTACT_HAS_ORIENTATION) != 0U && !isfinite(it->orientation_rad)) {
-            flags &= ~TPP_CONTACT_HAS_ORIENTATION;
-        }
-        if ((flags & TPP_CONTACT_HAS_PRESSURE) != 0U &&
-            (!isfinite(it->pressure) || it->pressure < 0.0)) {
-            flags &= ~TPP_CONTACT_HAS_PRESSURE;
-        }
+        uint32_t flags = sanitize_telemetry_flags(it);
         if (flags == 0U) continue;
 
         bool is_palm = tpp_model_is_palm_by_metrics(palm, flags, 0.0,
@@ -1312,7 +1326,6 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
             entry->palm_rejected = true;
         }
         entry->flags |= flags;
-        entry->sample_time_ns = it->sample_time_ns;
         if ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
             entry->major_mm = it->major_mm;
             entry->minor_mm = it->minor_mm;
@@ -1328,19 +1341,7 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
             tpp_model_mark_contact_palm_locked(&engine->model, it->contact_id);
         }
 
-        bool has_other_live_non_palm = false;
-        const tpp_resampler_slot_t *latest = tpp_resampler_latest(&engine->resampler);
-        if (latest) {
-            for (int j = 0; j < latest->n_contacts; j++) {
-                const tpp_contact_t *c = &latest->contacts[j];
-                if (!tpp_contact_is_valid_touch(c) || c->id == it->contact_id) continue;
-                if (tpp_model_contact_is_not_palm_locked(&engine->model, c->id)) {
-                    has_other_live_non_palm = true;
-                    break;
-                }
-            }
-        }
-
+        bool has_other_live_non_palm = has_other_live_non_palm_contact(engine, it->contact_id);
         tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
         int n_btns = tpp_tap_click_on_telemetry(&engine->tap_click,
                                                 it->contact_id,
@@ -1351,7 +1352,6 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
         batch_emit_buttons(out, btns, n_btns);
     }
 
-    tpp_model_set_phys_button_held(&engine->model,
-                                   tpp_tap_click_has_held_physical_button(&engine->tap_click));
+    sync_phys_button_held(engine);
     return batch_finish(engine, out);
 }

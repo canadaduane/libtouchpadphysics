@@ -38,6 +38,10 @@ static inline double tpp_ns_diff_s(uint64_t later_ns, uint64_t earlier_ns) {
     return (later_ns > earlier_ns) ? ((double)(later_ns - earlier_ns) / 1e9) : 0.0;
 }
 
+static inline uint64_t tpp_add_ns_sat(uint64_t base_ns, uint64_t delta_ns) {
+    return (base_ns <= UINT64_MAX - delta_ns) ? (base_ns + delta_ns) : UINT64_MAX;
+}
+
 static inline double tpp_bottom_strip_height_mm(double pad_height_mm) {
     if (!isfinite(pad_height_mm) || pad_height_mm <= 0.0) return 0.0;
     double scaled = pad_height_mm * TPP_BOTTOM_STRIP_HEIGHT_RATIO;

@@ -532,9 +532,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                 }
                 uint32_t btn = resolve_tap_button(tap->max_fingers, cfg->tap_button_map);
                 if (btn != 0U) {
-                    uint64_t deadline = (ctx->verify_window_ns <= UINT64_MAX - tap->touchdown_ns)
-                        ? (tap->touchdown_ns + ctx->verify_window_ns)
-                        : UINT64_MAX;
+                    uint64_t deadline = tpp_add_ns_sat(tap->touchdown_ns, ctx->verify_window_ns);
                     if (ctx->verify_window_ns > 0ULL &&
                         tap_has_unverified_anchor(tap) &&
                         t_ns < deadline) {
@@ -1014,4 +1012,46 @@ bool tpp_tap_click_is_dragging(const tpp_tap_click_t *tap) {
     return tap_is_holding_left(tap->state) ||
            tap_has_held_physical_btn(tap) ||
            tap_middle_emu_holding(tap);
+}
+
+bool tpp_tap_click_tap_drag_enabled(const tpp_config_t *cfg) {
+    return cfg && tap_drag_enabled(cfg);
+}
+
+bool tpp_tap_click_is_idle(const tpp_tap_click_t *tap) {
+    return tap && tap->state == TPP_TAP_IDLE;
+}
+
+bool tpp_tap_click_pending_verify_info(const tpp_tap_click_t *tap,
+                                       uint64_t tap_touching_window_ns,
+                                       uint64_t tap_drag_ns,
+                                       tpp_tap_verify_info_t *out) {
+    if (!tap || !out) return false;
+
+    uint64_t deadline_ns = 0ULL;
+    switch (tap->state) {
+    case TPP_TAP_TOUCHING:
+        deadline_ns = tpp_add_ns_sat(tap->touchdown_ns, tap_touching_window_ns);
+        break;
+    case TPP_TAP_TAPPED:
+        deadline_ns = tpp_add_ns_sat(tap->lift_ns, tap_drag_ns);
+        break;
+    case TPP_TAP_VERIFY_WAIT:
+        deadline_ns = tap->verify_deadline_ns;
+        break;
+    case TPP_TAP_IDLE:
+    case TPP_TAP_DEAD:
+    case TPP_TAP_DRAGGING_OR_DOUBLETAP:
+    case TPP_TAP_DRAGGING:
+    case TPP_TAP_DRAGGING_WAIT:
+    case TPP_TAP_DRAGGING_OR_RELEASE:
+    case TPP_TAP_MULTIFINGER_DRAG:
+        return false;
+    }
+
+    out->touchdown_ns = tap->touchdown_ns;
+    out->deadline_ns = deadline_ns;
+    out->anchors = tap->anchors;
+    out->n_anchors = tap->n_anchors;
+    return true;
 }

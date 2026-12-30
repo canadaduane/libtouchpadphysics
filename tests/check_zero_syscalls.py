@@ -19,8 +19,8 @@ ALLOWED_UNDEFINED = {
     "exp",
     "fmin",
     "hypot",
-    "llround",
     "pow",
+    "round",
     "sqrt",
     "trunc",
     # ELF / compiler / glibc runtime glue
