@@ -47,10 +47,10 @@
 #define TPP_PIXART_SRAM_FRAME0       0x05U
 
 typedef struct {
-    bool should_read;
     uint32_t n_chunks;
     uint32_t total_bytes;
     int n_targets;
+    bool should_read;
     tpp_telemetry_target_t targets[TPP_MAX_CONTACTS];
 } tpp_pixart_read_plan_t;
 

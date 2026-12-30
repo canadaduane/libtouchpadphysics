@@ -3,6 +3,9 @@
 #include <math.h>
 #include <string.h>
 
+_Static_assert(TPP_HEATMAP_MAX_CELLS * 2U <= TPP_PIXART_MAX_CHUNKS * TPP_PIXART_BURST_PAYLOAD,
+               "max heatmap fits in PixArt burst chunks");
+
 void tpp_pixart_encode_reg_write(uint8_t report_id,
                                  uint8_t bank,
                                  uint8_t addr,
@@ -19,11 +22,8 @@ void tpp_pixart_encode_reg_read_cmd(uint8_t report_id,
                                     uint8_t bank,
                                     uint8_t addr,
                                     uint8_t out_pkt[TPP_PIXART_REG_REPORT_LEN]) {
-    if (!out_pkt) return;
-    out_pkt[0] = report_id;
-    out_pkt[1] = addr;
-    out_pkt[2] = (uint8_t)(bank | TPP_PIXART_READ_FLAG);
-    out_pkt[3] = 0x00U;
+    tpp_pixart_encode_reg_write(report_id, (uint8_t)(bank | TPP_PIXART_READ_FLAG),
+                                addr, 0x00U, out_pkt);
 }
 
 uint16_t tpp_pixart_decode_u16_le(uint8_t lo, uint8_t hi) {
@@ -32,12 +32,8 @@ uint16_t tpp_pixart_decode_u16_le(uint8_t lo, uint8_t hi) {
 
 bool tpp_pixart_is_supported_part(uint16_t part_id, uint32_t rows, uint32_t cols) {
     if (part_id != TPP_PIXART_PART_ID_PJP274) return false;
-    if (rows == 0U || cols == 0U) return false;
-    uint64_t n_cells = (uint64_t)rows * (uint64_t)cols;
-    if (n_cells > TPP_HEATMAP_MAX_CELLS) return false;
-    uint64_t total_bytes = n_cells * 2ULL;
-    uint64_t chunks = (total_bytes + TPP_PIXART_BURST_PAYLOAD - 1ULL) / TPP_PIXART_BURST_PAYLOAD;
-    return chunks <= TPP_PIXART_MAX_CHUNKS;
+    if (rows == 0U || cols == 0U || rows > 255U || cols > 255U) return false;
+    return (uint64_t)rows * (uint64_t)cols <= TPP_HEATMAP_MAX_CELLS;
 }
 
 static bool parse_hex_u32(const char **p, char delim, uint32_t *out) {
@@ -123,7 +119,7 @@ void tpp_pixart_plan_read(const tpp_telemetry_demand_t *demand,
                           tpp_pixart_read_plan_t *plan_out) {
     if (!plan_out) return;
     memset(plan_out, 0, sizeof(*plan_out));
-    if (!demand || !timing || !geom || !opts || geom->rows == 0U || geom->cols == 0U) {
+    if (!demand || !timing || !tpp_heatmap_geometry_validate(geom) || !opts) {
         return;
     }
 
@@ -134,6 +130,9 @@ void tpp_pixart_plan_read(const tpp_telemetry_demand_t *demand,
     uint32_t max_row = 0U;
     for (uint32_t i = 0; i < count; i++) {
         const tpp_telemetry_target_t *t = &demand->targets[i];
+        if (!isfinite(t->x_mm) || !isfinite(t->y_mm)) {
+            continue;
+        }
         if (fulfilled_ids && n_fulfilled > 0 && id_in_list(fulfilled_ids, n_fulfilled, t->contact_id)) {
             continue;
         }
@@ -169,8 +168,6 @@ void tpp_pixart_plan_read(const tpp_telemetry_demand_t *demand,
     uint32_t full_bytes = geom->rows * geom->cols * 2U;
     uint32_t req_bytes = rows_to_read * geom->cols * 2U;
     uint32_t n_chunks = (req_bytes + TPP_PIXART_BURST_PAYLOAD - 1U) / TPP_PIXART_BURST_PAYLOAD;
-    if (n_chunks == 0U) n_chunks = 1U;
-    if (n_chunks > TPP_PIXART_MAX_CHUNKS) n_chunks = TPP_PIXART_MAX_CHUNKS;
 
     uint32_t capped_bytes = n_chunks * TPP_PIXART_BURST_PAYLOAD;
     if (capped_bytes > full_bytes) capped_bytes = full_bytes;
@@ -196,7 +193,7 @@ uint32_t tpp_pixart_unpack_sram(const uint8_t *raw_bytes,
     if (avail_cells > n_cells) avail_cells = n_cells;
 
     for (uint32_t i = 0; i < avail_cells; i++) {
-        uint16_t u = (uint16_t)raw_bytes[2U * i] | ((uint16_t)raw_bytes[2U * i + 1U] << 8);
+        uint16_t u = tpp_pixart_decode_u16_le(raw_bytes[2U * i], raw_bytes[2U * i + 1U]);
         cells_out[i] = (int16_t)u;
     }
     if (avail_cells < n_cells) {

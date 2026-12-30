@@ -1,3 +1,4 @@
+#include <math.h>
 #include <string.h>
 
 #include "pixart_protocol.h"
@@ -25,6 +26,8 @@ static void test_pixart_frame_codec_and_hid_uevent_parsing(void) {
     TPP_CHECK(!tpp_pixart_is_supported_part(0x0275U, 19U, 29U));
     TPP_CHECK(!tpp_pixart_is_supported_part(0x0274U, 0U, 29U));
     TPP_CHECK(!tpp_pixart_is_supported_part(0x0274U, 100U, 100U));
+    TPP_CHECK(!tpp_pixart_is_supported_part(0x0274U, 1U, 1024U));
+    TPP_CHECK(!tpp_pixart_is_supported_part(0x0274U, 256U, 1U));
 
     /* 2. Little-endian signed int16_t SRAM unpack + zero-fill of unread trailing rows. */
     uint8_t raw[6] = { 0xE8U, 0x03U, 0xD8U, 0xFFU, 0x00U, 0x08U }; /* 1000, -40, 2048 */
@@ -115,6 +118,42 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(510), &geom, &opts, &plan);
     TPP_CHECK(!plan.should_read);
     TPP_CHECK_EQ_I64(plan.n_targets, 0);
+
+    /* 5. Invalid geometry (non-positive / NaN height, oversized grid) produces no read plan. */
+    demand.targets[0].deadline_ns = MS(1000);
+    tpp_heatmap_geometry_t bad_geom = geom;
+    bad_geom.height_mm = 0.0;
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &bad_geom, &opts, &plan);
+    TPP_CHECK(!plan.should_read);
+    bad_geom = geom;
+    bad_geom.height_mm = NAN;
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &bad_geom, &opts, &plan);
+    TPP_CHECK(!plan.should_read);
+    bad_geom = geom;
+    bad_geom.rows = 64U;
+    bad_geom.cols = 64U;
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &bad_geom, &opts, &plan);
+    TPP_CHECK(!plan.should_read);
+
+    /* 6. Non-finite target coordinates are skipped instead of triggering I2C reads. */
+    demand.count = 2;
+    demand.targets[0].contact_id = 20;
+    demand.targets[0].x_mm = NAN;
+    demand.targets[0].y_mm = 40.0;
+    demand.targets[0].deadline_ns = MS(1000);
+    demand.targets[1].contact_id = 21;
+    demand.targets[1].x_mm = 50.0;
+    demand.targets[1].y_mm = INFINITY;
+    demand.targets[1].deadline_ns = MS(1000);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
+    TPP_CHECK(!plan.should_read);
+    TPP_CHECK_EQ_I64(plan.n_targets, 0);
+
+    demand.targets[1].y_mm = 66.0; /* Make target 21 valid */
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
+    TPP_CHECK(plan.should_read);
+    TPP_CHECK_EQ_I64(plan.n_targets, 1);
+    TPP_CHECK_EQ_I64(plan.targets[0].contact_id, 21);
 }
 
 static void test_pixart_frame_plausibility_guard(void) {
