@@ -22,6 +22,8 @@ Only the compositor has simultaneous access to raw `evdev` contacts (via `logind
 libtouchpadphysics/
   include/
     touchpadphysics.h             # Pure C11 core API (zero syscalls, zero I/O, -lm only)
+    touchpadphysics-log.h         # Structured pull-based log record ABI and static name lookups (zero syscalls)
+    touchpadphysics-log-fmt.h     # Optional header-only snprintf log formatter for C/C++ shells
     touchpadphysics-tuning.h      # Advanced per-FSM physics tuning structs and validation API
     touchpadphysics-evdev.h       # Pure C11 evdev ABS_MT_* slot decoder (zero syscalls, OS-independent)
     touchpadphysics-evdev-linux.h # Header-only static inline Linux ioctl capability, sync, and monotonic-clock helpers
@@ -29,8 +31,9 @@ libtouchpadphysics/
     physics_model.c               # FSMs 1 to 5 (contacts, router, pointer, scroll/momentum, multi-finger drag) and continuous-time math
     resampler.c                   # VSync lookback contact resampler
     tap_click.c                   # Single button arbiter: taps, verify window, tap-and-drag, drag-lock, clickpad buttons, and multi-finger drag hold
-    engine.c                      # Public tpp_engine orchestration, telemetry demand, and retroactive cancellation
+    engine.c                      # Public tpp_engine orchestration, telemetry demand, retroactive cancellation, and log ring
     evdev_decoder.c               # Pure input_event -> tpp_contact_t decoder (no <sys/ioctl.h>)
+    log.c                         # Pure static string lookup helpers for log level, subsystem, and kind names
   hardware/
     include/
       touchpadphysics-heatmap.h   # Shared pure C11 2D capacitance heatmap segmentation and geometric matcher
@@ -197,6 +200,7 @@ Every mutating function taking `tpp_event_batch_t *out` accepts `out == NULL` (s
 | `tpp_set_modifiers`, `tpp_notify_focus_changed` | Cancel active momentum on `Ctrl`/`Alt`/`Super` or focus change, emitting `TPP_EVENT_SCROLL_STOP` (`TPP_SCROLL_STOP_CANCELLED`). Focus changes leave active drags held so dragging across windows keeps `BTN_LEFT` pressed. |
 | `tpp_tick_vsync`, `tpp_need_vsync_tick` | Sample buffered contacts at `target_present_ns`, expire pending tap, verify-window, button, and multi-finger drag timers, advance momentum by one display frame, and report whether the compositor must keep scheduling VBlank ticks. |
 | `tpp_engine_telemetry_demand`, `tpp_engine_set_telemetry_latency`, `tpp_push_contact_telemetry` | Publish unverified active or pending-tap contacts with host monotonic deadlines, report the attached assist driver's observed p95 latency and margin so core derives its bounded verify window (`0` when `tail > ceiling`), and feed async geometry/pressure back to lock palms, silently cancel pending taps in `TPP_TAP_TAPPED` or `TPP_TAP_VERIFY_WAIT`, or early-release verified taps. |
+| `tpp_engine_set_log_filter`, `tpp_engine_drain_logs` | Configure structured pull-based diagnostic logging (default `TPP_LOG_OFF`) by severity level and subsystem bitmask, and drain fixed 64-byte `tpp_log_record_t` entries from the inline 64-entry ring in FIFO order while reporting any overflow drops. |
 
 ### Advanced physics tuning ([include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h))
 
@@ -213,6 +217,13 @@ Device geometry (`width_mm`, `height_mm`, `x_counts`, `y_counts`, `firmware_dead
 Compositors that do not already decode raw `ABS_MT_*` streams can use the companion decoder without pulling in `libevdev`:
 * [include/touchpadphysics-evdev.h](../include/touchpadphysics-evdev.h) (`src/evdev_decoder.c`): pure, OS-independent state machine (`tpp_evdev_decoder_create`, `tpp_evdev_decoder_feed`, `tpp_evdev_decoder_sync_slot` with `tpp_evdev_slot_sync_t`, `tpp_evdev_decoder_set_current_slot`, `tpp_evdev_caps_to_device_info`) that handles MT slot tracking, Y-axis inversion, hover-to-touch transitions, `ABS_MT_TOUCH_MAJOR`/`MINOR`/`ORIENTATION` geometry, and `TPP_CONTACT_FW_PALM` (`MT_TOOL_PALM`) with zero syscalls. `tpp_evdev_frame_t` reports `ev_time_ns` on `CLOCK_MONOTONIC` (without decoding `EV_MSC` / `MSC_TIMESTAMP`), which callers pass for both `t_ns` and `hw_t_ns` in `tpp_push_contacts()`. `tpp_evdev_caps_to_device_info()` populates `x_counts` and `y_counts` from the logical `max - min` spans, so those fields remain valid without rescaling when a compositor overrides `width_mm` and `height_mm` from `libinput_device_get_size()`. Passing the resolved `tpp_device_info_t` to `tpp_evdev_decoder_create(&caps, &dev)` keeps decoder coordinate scaling synchronized with `tpp_engine_create(&dev, &cfg)`; passing `dev == NULL` derives dimensions from `caps`.
 * [include/touchpadphysics-evdev-linux.h](../include/touchpadphysics-evdev-linux.h): header-only `static inline` helpers (`tpp_evdev_caps_from_fd`, `tpp_evdev_caps_from_linux_probe`, `tpp_evdev_sync_from_fd`, `tpp_evdev_set_monotonic_clock`) that read `EVIOCGABS` / `EVIOCGBIT` / `EVIOCGPROP` / `EVIOCGMTSLOTS` and set `CLOCK_MONOTONIC` on an fd the compositor opened via `logind`/`seatd`, keeping `libtouchpadphysics.so` strictly syscall-free.
+
+### Structured pull-based logging ([include/touchpadphysics-log.h](../include/touchpadphysics-log.h) + [include/touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h))
+
+To keep `libtouchpadphysics.so` free of `stdio` imports and avoid re-entrant or cross-thread callbacks, both `tpp_engine_t` and `tpp_assist_t` record diagnostics into inline 64-entry ring buffers of fixed 64-byte `tpp_log_record_t` structs:
+* **Zero overhead when off:** Default level is `TPP_LOG_OFF`, leaving internal FSM log pointers `NULL`.
+* **Per-subsystem filtering:** Call `tpp_engine_set_log_filter(eng, level, subsystem_mask)` (or `tpp_assist_set_log_filter()`) with a bitmask of `TPP_LOG_SUBSYS_ENGINE`, `CONTACTS`, `SCROLL`, `TAP`, `GESTURE`, and `ASSIST` (`TPP_LOG_SUBSYS_ALL` enables all six). Records carry host `CLOCK_MONOTONIC` `t_ns`, or `0` on instantaneous calls (`set_config`, `set_modifiers`, `notify_focus_changed`, `reset`, `set_telemetry_latency`). `tpp_engine_reset()` preserves unread logs and appends `TPP_LOG_ENGINE_RESET`.
+* **Shell-side formatting:** Core `libtouchpadphysics.so` exports zero-syscall name lookups (`tpp_log_level_name`, `tpp_log_subsystem_name`, `tpp_log_kind_name`). C and C++ compositors can include the optional header-only [include/touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h) (`tpp_log_record_format()`) to format records with `snprintf`. Rust compositors drain stack-allocated `LogBatch` values via `Engine::drain_logs()` and `HardwareAssist::drain_logs()` and format `LogRecord` via `core::fmt::Display` or match `LogPayload` fields directly.
 
 ### Complete C11 setup and event loop
 
@@ -354,6 +365,7 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
    * `InputEvent::Keyboard`, pointer focus crossings, and `SeatHandler::focus_changed` cancel momentum synchronously in the C engine and defer `dispatch_tpp_events()` via `event_loop_handle.insert_idle(...)`, avoiding a self-deadlock on Smithay's non-reentrant `KeyboardInternal` mutex held during `SeatHandler::focus_changed`.
    * Cleanup batches returned by `set_config()` and `reset()` are dispatched on config changes, device detach, and `SYN_DROPPED` (and ignored across VT pause/resume).
    * Optional hardware assist (`touchpadphysics-hardware`) probes via `HardwareAssist::probe_evdev()` before `Engine::new()` so `dev_info.firmware_deadband_mm` receives `hw.firmware_deadband_mm()`, registers `notify_fd` on `calloop` after `evdev` registration succeeds, publishes `engine.telemetry_demand()` on `SYN_REPORT` and VSync ticks, feeds polled telemetry into `engine.push_contact_telemetry()`, and forwards VT `pause()`/`resume()` and `SYN_DROPPED`/disable `reset()`.
+   * Structured logging bridges cleanly onto `cosmic-comp`'s `tracing` subscriber using `LogSubsystem::tracing_target()` (`"libtouchpadphysics::engine"`, `"libtouchpadphysics::contacts"`, `"libtouchpadphysics::scroll"`, `"libtouchpadphysics::tap"`, `"libtouchpadphysics::gesture"`, `"libtouchpadphysics::assist"`). Query `tracing::enabled!(target: ..., Level::...)` on attach to derive `(LogLevel, LogSubsystems)` directly from `RUST_LOG` (for example `RUST_LOG=libtouchpadphysics=debug` or `RUST_LOG=libtouchpadphysics::tap=debug,libtouchpadphysics::assist=warn`), pass the max enabled level across enabled subsystems into `engine.set_log_filter()` and `hw.set_log_filter()`, and drain `engine.drain_logs()` / `hw.drain_logs()` at engine touchpoints and on `notify_fd` wakeups so `tracing` filters each record per target and level.
 
 ### Mapping to other Wayland compositors
 
