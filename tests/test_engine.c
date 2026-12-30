@@ -1768,7 +1768,13 @@ static void test_config_validation_and_version_macros(void) {
     max_deadbands.pointer_touchdown_mm = TPP_MAX_TOUCHDOWN_MM;
     max_deadbands.scroll_touchdown_mm = TPP_MAX_TOUCHDOWN_MM;
     max_deadbands.reversal_cushion_mm = TPP_MAX_REVERSAL_CUSHION_MM;
+    max_deadbands.scroll_friction_smooth_tau_s = TPP_MAX_FRICTION_SMOOTH_TAU_S;
     TPP_CHECK(tpp_config_validate(&max_deadbands));
+    TPP_CHECK_NEAR(cfg.scroll_friction_smooth_tau_s, TPP_DEFAULT_FRICTION_SMOOTH_TAU_S, 1e-12);
+
+    tpp_config_t zero_friction = cfg;
+    zero_friction.scroll_friction_smooth_tau_s = 0.0;
+    TPP_CHECK(tpp_config_validate(&zero_friction));
 
     /* Rejects NULL, non-positive/non-finite scales, negative/non-finite timeouts, and invalid enums. */
     TPP_CHECK(!tpp_config_validate(NULL));
@@ -1813,6 +1819,10 @@ static void test_config_validation_and_version_macros(void) {
         bad = cfg;
         bad.reversal_cushion_mm = bad_timeouts[i];
         TPP_CHECK(!tpp_config_validate(&bad));
+
+        bad = cfg;
+        bad.scroll_friction_smooth_tau_s = bad_timeouts[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
     }
 
     tpp_config_t over = cfg;
@@ -1823,6 +1833,9 @@ static void test_config_validation_and_version_macros(void) {
     TPP_CHECK(!tpp_config_validate(&over));
     over = cfg;
     over.reversal_cushion_mm = TPP_MAX_REVERSAL_CUSHION_MM + 0.001;
+    TPP_CHECK(!tpp_config_validate(&over));
+    over = cfg;
+    over.scroll_friction_smooth_tau_s = TPP_MAX_FRICTION_SMOOTH_TAU_S + 0.001;
     TPP_CHECK(!tpp_config_validate(&over));
 
     tpp_config_t bad_enum = cfg;
@@ -3606,9 +3619,57 @@ static void test_dwt_config_unknown_button_and_extreme_timeouts(void) {
     tpp_engine_destroy(eng_tap);
 }
 
+static void test_scroll_friction_hot_reload(void) {
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    tpp_engine_t *eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    uint64_t t = 1000000000ULL;
+    const uint64_t dt = 7000000ULL;
+    double y = 15.0;
+    for (int i = 0; i < 20; i++) {
+        tpp_contact_state_t st = (i == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 45.0, y, 0.6),
+            tpp_make_contact(2, st, 63.0, y, 0.6),
+        };
+        tpp_push_contacts(eng, t, t, cs, 2);
+        tick_vsync_at(eng, t + dt);
+        y += 0.20;
+        t += dt;
+    }
+
+    /* Changing an unrelated field mid-scroll keeps active scroll continuous without emitting stop. */
+    cfg.pointer_scale = 1.25;
+    tpp_event_batch_t cfg_batch;
+    TPP_REQUIRE(tpp_engine_set_config(eng, &cfg, &cfg_batch));
+    TPP_CHECK_EQ_U64(cfg_batch.count, 0);
+
+    /* Toggling scroll_friction_smooth_tau_s to 0.0 mid-scroll resets cleanly without a backward jump. */
+    cfg.scroll_friction_smooth_tau_s = 0.0;
+    TPP_REQUIRE(tpp_engine_set_config(eng, &cfg, &cfg_batch));
+    TPP_CHECK_EQ_U64(cfg_batch.count, 0);
+
+    tpp_contact_t cs[2] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 45.0, y, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_TOUCHING, 63.0, y, 0.6),
+    };
+    tpp_push_contacts(eng, t, t, cs, 2);
+    tpp_event_batch_t next = tick_vsync_at(eng, t + dt);
+    for (uint32_t i = 0; i < next.count; i++) {
+        if (next.events[i].type == TPP_EVENT_SCROLL) {
+            TPP_CHECK(next.events[i].data.scroll.dy >= -1e-9);
+        }
+    }
+
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
+    TPP_RUN_TEST(test_scroll_friction_hot_reload);
     TPP_RUN_TEST(test_pinch_lifecycle_coalescing_and_cancellation);
     TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);
     TPP_RUN_TEST(test_flat_accel_scroll_methods_and_resting_thumb);

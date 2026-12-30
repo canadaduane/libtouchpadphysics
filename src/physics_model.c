@@ -17,6 +17,15 @@
 #define TPP_MODEL_SMOOTH_WALL_EPS_MM         5e-4
 #define TPP_MODEL_SMOOTH_STOP_VEL_MM_S       0.04
 #define TPP_MODEL_SMOOTH_STOP_HOLD_S         0.060
+#define TPP_MODEL_FRICTION_TAU_MIN_S         0.004
+#define TPP_MODEL_FRICTION_V_FAST_EMA_S      0.012
+#define TPP_MODEL_FRICTION_FF_EMA_S          0.030
+#define TPP_MODEL_FRICTION_STILL_RELEASE_S   0.070
+#define TPP_MODEL_FRICTION_STILL_SPEED_MM_S  1.2
+#define TPP_MODEL_FRICTION_STILL_TAU_S       0.012
+#define TPP_MODEL_FRICTION_STILL_V_DECAY_S   0.020
+#define TPP_MODEL_FRICTION_REV_MIN_V_MM_S    1.5
+#define TPP_MODEL_FRICTION_LEAD_MIN_V_MM_S   0.5
 #define TPP_MODEL_DEADBAND_TAP_FLOOR_MM      0.05
 #define TPP_MODEL_MIN_ENTRY_VY_DT_S          0.002
 #define TPP_MODEL_MOMENTUM_MAX_SUBSTEP_S     0.002
@@ -325,6 +334,11 @@ bool tpp_params_default(tpp_params_t *params, size_t params_size) {
     params->scroll.curve.troot = 12.0;
     params->scroll.curve.max_gain = 40.0;
 
+    params->friction.velocity_ema_s = 0.120;
+    params->friction.feedforward_gain = 0.90;
+    params->friction.max_lead_mm = 0.25;
+    params->friction.reversal_snap_mm = 0.15;
+
     params->momentum.min_raw_mm_s = 33.5;
     params->momentum.axis_lock_ratio = 0.32;
     params->momentum.launch_ema_s = 0.0060;
@@ -419,6 +433,16 @@ bool tpp_params_validate(const tpp_params_t *params, size_t params_size) {
         !is_nonneg(scroll->low_rate_pt_s) ||
         !is_nonneg(scroll->low_knee_mm_s) ||
         !validate_curve(&scroll->curve)) {
+        return false;
+    }
+
+    const tpp_friction_params_t *friction = &params->friction;
+    if (!is_pos(friction->velocity_ema_s) ||
+        !isfinite(friction->feedforward_gain) ||
+        friction->feedforward_gain < 0.0 ||
+        friction->feedforward_gain > 1.0 ||
+        !is_nonneg(friction->max_lead_mm) ||
+        !is_nonneg(friction->reversal_snap_mm)) {
         return false;
     }
 
@@ -1636,9 +1660,177 @@ static bool find_break_touch_point(tpp_scroll_state_t state,
     return false;
 }
 
+static void scroll_friction_reset(tpp_scroll_friction_state_t *f, tpp_vec2_t raw_pos) {
+    memset(f, 0, sizeof(*f));
+    f->initialized = true;
+    f->p1_mm = raw_pos;
+    f->p2_mm = raw_pos;
+    f->prev_out_mm = raw_pos;
+}
+
+static void scroll_friction_seed_velocity(tpp_scroll_friction_state_t *f, tpp_vec2_t raw_vel_mm_s) {
+    f->v_fast_mm_s = raw_vel_mm_s;
+    f->v_slow_mm_s = raw_vel_mm_s;
+    if (raw_vel_mm_s.x > 1e-6) f->last_dir_x = 1;
+    else if (raw_vel_mm_s.x < -1e-6) f->last_dir_x = -1;
+    if (raw_vel_mm_s.y > 1e-6) f->last_dir_y = 1;
+    else if (raw_vel_mm_s.y < -1e-6) f->last_dir_y = -1;
+}
+
+static bool friction_axis_update_reversal(const tpp_friction_params_t *fp,
+                                          double raw_delta,
+                                          double raw_pos,
+                                          double v_fast,
+                                          double *v_slow,
+                                          double *rev_accum,
+                                          double *p1,
+                                          double *p2,
+                                          double *ff,
+                                          double *bias,
+                                          double *prev_out,
+                                          int8_t *last_dir) {
+    if (fabs(*v_slow) > TPP_MODEL_FRICTION_REV_MIN_V_MM_S && raw_delta * (*v_slow) < 0.0) {
+        *rev_accum += fabs(raw_delta);
+    } else if (raw_delta * (*v_slow) > 0.0) {
+        *rev_accum = fmax(0.0, *rev_accum - fabs(raw_delta));
+    }
+
+    if (fp->reversal_snap_mm > 0.0 && *rev_accum >= fp->reversal_snap_mm) {
+        double out = *prev_out + raw_delta;
+        *p1 = raw_pos;
+        *p2 = raw_pos;
+        *ff = 0.0;
+        *v_slow = v_fast;
+        *rev_accum = 0.0;
+        *bias = out - raw_pos;
+        *prev_out = out;
+        if (raw_delta > 0.0) *last_dir = 1;
+        else if (raw_delta < 0.0) *last_dir = -1;
+        return true;
+    }
+    return false;
+}
+
+static double friction_axis_finish(const tpp_friction_params_t *fp,
+                                   double tau_eff,
+                                   double dt_s,
+                                   double raw_pos,
+                                   double raw_delta,
+                                   double p2,
+                                   double v_slow,
+                                   double *ff,
+                                   double *bias,
+                                   double *prev_out,
+                                   int8_t *last_dir) {
+    double target_ff = fp->feedforward_gain * (2.0 * tau_eff) * v_slow;
+    *ff = zoh_1pole(*ff, target_ff, dt_s, TPP_MODEL_FRICTION_FF_EMA_S);
+    double base_out = p2 + *ff;
+
+    if (fabs(v_slow) > TPP_MODEL_FRICTION_LEAD_MIN_V_MM_S) {
+        double dir = (v_slow > 0.0) ? 1.0 : -1.0;
+        double lead = (base_out - raw_pos) * dir;
+        if (lead > fp->max_lead_mm) {
+            base_out = raw_pos + dir * fp->max_lead_mm;
+            *ff = base_out - p2;
+        }
+    }
+
+    double out = base_out + *bias;
+    double step = out - *prev_out;
+
+    /* No-recoil guard: never emit backward motion on stop or amplify tiny opposite jitters
+     * while feedforward decays; absorb the retreat into bias so relative output stays monotonic.
+     */
+    if (*last_dir > 0) {
+        double min_step = fmin(0.0, raw_delta);
+        if (step < min_step) {
+            double clamped = *prev_out + min_step;
+            *bias += clamped - out;
+            out = clamped;
+        } else if (step > 1e-9) {
+            *last_dir = 1;
+        } else if (step < -1e-9) {
+            *last_dir = -1;
+        }
+    } else if (*last_dir < 0) {
+        double max_step = fmax(0.0, raw_delta);
+        if (step > max_step) {
+            double clamped = *prev_out + max_step;
+            *bias += clamped - out;
+            out = clamped;
+        } else if (step > 1e-9) {
+            *last_dir = 1;
+        } else if (step < -1e-9) {
+            *last_dir = -1;
+        }
+    } else {
+        if (step > 1e-9) *last_dir = 1;
+        else if (step < -1e-9) *last_dir = -1;
+    }
+
+    *prev_out = out;
+    return out;
+}
+
+static tpp_vec2_t scroll_friction_step(const tpp_friction_params_t *fp,
+                                       double tau_target_s,
+                                       tpp_scroll_friction_state_t *f,
+                                       double dt_s,
+                                       tpp_vec2_t raw_pos,
+                                       tpp_vec2_t raw_delta) {
+    if (!f->initialized) {
+        scroll_friction_reset(f, raw_pos);
+        return raw_pos;
+    }
+
+    double v_raw_x = raw_delta.x / dt_s;
+    double v_raw_y = raw_delta.y / dt_s;
+
+    f->v_fast_mm_s.x = zoh_1pole(f->v_fast_mm_s.x, v_raw_x, dt_s, TPP_MODEL_FRICTION_V_FAST_EMA_S);
+    f->v_fast_mm_s.y = zoh_1pole(f->v_fast_mm_s.y, v_raw_y, dt_s, TPP_MODEL_FRICTION_V_FAST_EMA_S);
+
+    double v_fast_speed = hypot(f->v_fast_mm_s.x, f->v_fast_mm_s.y);
+    f->still_s = (v_fast_speed < TPP_MODEL_FRICTION_STILL_SPEED_MM_S) ? (f->still_s + dt_s) : 0.0;
+    bool still_released = (f->still_s >= TPP_MODEL_FRICTION_STILL_RELEASE_S);
+
+    double v_slow_tau = still_released ? TPP_MODEL_FRICTION_STILL_V_DECAY_S : fp->velocity_ema_s;
+    f->v_slow_mm_s.x = zoh_1pole(f->v_slow_mm_s.x, v_raw_x, dt_s, v_slow_tau);
+    f->v_slow_mm_s.y = zoh_1pole(f->v_slow_mm_s.y, v_raw_y, dt_s, v_slow_tau);
+
+    bool snap_x = friction_axis_update_reversal(fp, raw_delta.x, raw_pos.x, f->v_fast_mm_s.x,
+                                                &f->v_slow_mm_s.x, &f->rev_accum_mm.x,
+                                                &f->p1_mm.x, &f->p2_mm.x, &f->ff_mm.x,
+                                                &f->bias_mm.x, &f->prev_out_mm.x, &f->last_dir_x);
+    bool snap_y = friction_axis_update_reversal(fp, raw_delta.y, raw_pos.y, f->v_fast_mm_s.y,
+                                                &f->v_slow_mm_s.y, &f->rev_accum_mm.y,
+                                                &f->p1_mm.y, &f->p2_mm.y, &f->ff_mm.y,
+                                                &f->bias_mm.y, &f->prev_out_mm.y, &f->last_dir_y);
+
+    double tau_s = still_released ? fmin(tau_target_s, TPP_MODEL_FRICTION_STILL_TAU_S) : tau_target_s;
+    double tau_eff = fmax(TPP_MODEL_FRICTION_TAU_MIN_S, tau_s);
+
+    /* Any snapped axis already has p1 == p2 == raw_pos, so zoh_2pole_vec2 leaves it unchanged. */
+    zoh_2pole_vec2(&f->p1_mm, &f->p2_mm, raw_pos, dt_s, tau_eff);
+
+    tpp_vec2_t out;
+    out.x = snap_x
+        ? f->prev_out_mm.x
+        : friction_axis_finish(fp, tau_eff, dt_s, raw_pos.x, raw_delta.x, f->p2_mm.x,
+                               f->v_slow_mm_s.x, &f->ff_mm.x, &f->bias_mm.x,
+                               &f->prev_out_mm.x, &f->last_dir_x);
+    out.y = snap_y
+        ? f->prev_out_mm.y
+        : friction_axis_finish(fp, tau_eff, dt_s, raw_pos.y, raw_delta.y, f->p2_mm.y,
+                               f->v_slow_mm_s.y, &f->ff_mm.y, &f->bias_mm.y,
+                               &f->prev_out_mm.y, &f->last_dir_y);
+    return out;
+}
+
 static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_params,
+                                            const tpp_friction_params_t *friction_params,
                                             const tpp_momentum_params_t *mom_params,
                                             double reversal_cushion_mm,
+                                            double scroll_friction_tau_s,
                                             double natural_sign,
                                             tpp_scroll_fsm_t *scroll,
                                             uint64_t hw_t_ns,
@@ -1693,7 +1885,17 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_pa
                                    contacts, n_contacts, &break_point)) {
             double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
             if (dt_s >= TPP_MODEL_MIN_DT_S && dt_s <= TPP_MODEL_MAX_DT_S) {
-                tpp_vec2_t step = apply_axis_deadband(break_point, &active->anchor_mm,
+                tpp_vec2_t track_point = break_point;
+                if (scroll_friction_tau_s > 0.0 && active->friction.initialized) {
+                    tpp_vec2_t break_delta = {
+                        break_point.x - active->prev_centroid_mm.x,
+                        break_point.y - active->prev_centroid_mm.y
+                    };
+                    track_point = scroll_friction_step(friction_params, scroll_friction_tau_s,
+                                                       &active->friction, dt_s,
+                                                       break_point, break_delta);
+                }
+                tpp_vec2_t step = apply_axis_deadband(track_point, &active->anchor_mm,
                                                       reversal_cushion_mm);
                 tpp_vec2_t signed_step = scroll_vec_from_mm(step.x, step.y, natural_sign);
                 double gain = eval_scroll_gain(scroll_params, active->speed_ema_mm_s);
@@ -1750,21 +1952,25 @@ static bool same_contact_pair(const int32_t a[2], int32_t id0, int32_t id1) {
     return (a[0] == id0 && a[1] == id1) || (a[0] == id1 && a[1] == id0);
 }
 
-static void scroll_fsm_unlock(double reversal_cushion_mm,
+static void scroll_fsm_unlock(const tpp_momentum_params_t *mom_params,
+                              double reversal_cushion_mm,
                               double natural_sign,
                               tpp_scroll_fsm_t *scroll,
                               tpp_scroll_state_t active_state,
+                              uint64_t hw_t_ns,
                               tpp_vec2_t centroid,
                               const tpp_vec2_t *cancel_dir,
                               tpp_model_output_t *out) {
     tpp_scroll_active_t *active = &scroll->payload.active;
     double unlock_dx_mm = centroid.x - active->anchor_mm.x;
     double unlock_dy_mm = centroid.y - active->anchor_mm.y;
+    bool reversed_against_cancel = false;
     if (cancel_dir) {
         tpp_vec2_t scroll_mm = scroll_vec_from_mm(unlock_dx_mm, unlock_dy_mm, natural_sign);
         if (scroll_mm.x * cancel_dir->x + scroll_mm.y * cancel_dir->y < 0.0) {
             active->speed_ema_mm_s = 0.0;
             active->has_speed = true;
+            reversed_against_cancel = true;
         }
     }
     scroll->state = active_state;
@@ -1775,10 +1981,25 @@ static void scroll_fsm_unlock(double reversal_cushion_mm,
     else if (unlock_dx_mm < -1e-6) active->anchor_mm.x += deadband_mm;
     if (unlock_dy_mm > 1e-6) active->anchor_mm.y -= deadband_mm;
     else if (unlock_dy_mm < -1e-6) active->anchor_mm.y += deadband_mm;
+    scroll_friction_reset(&active->friction, centroid);
+    if (!reversed_against_cancel) {
+        double unlock_dt_s = tpp_ns_diff_s(hw_t_ns, active->touchdown_hw_ns);
+        if (unlock_dt_s >= TPP_MODEL_MIN_DT_S && unlock_dt_s <= TPP_MODEL_MAX_DT_S) {
+            tpp_vec2_t unlock_vel = { unlock_dx_mm / unlock_dt_s, unlock_dy_mm / unlock_dt_s };
+            scroll_friction_seed_velocity(&active->friction, unlock_vel);
+        } else if (mom_params->launch_slow_ema_s > 1e-6) {
+            tpp_vec2_t raw_vel = {
+                active->launch_vel_slow.x * natural_sign,
+                -active->launch_vel_slow.y * natural_sign
+            };
+            scroll_friction_seed_velocity(&active->friction, raw_vel);
+        }
+    }
     out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
 }
 
-static void scroll_try_unlock(const tpp_effective_deadbands_t *deadband,
+static void scroll_try_unlock(const tpp_momentum_params_t *mom_params,
+                              const tpp_effective_deadbands_t *deadband,
                               double natural_sign,
                               tpp_scroll_fsm_t *scroll,
                               tpp_scroll_state_t active_state,
@@ -1790,8 +2011,8 @@ static void scroll_try_unlock(const tpp_effective_deadbands_t *deadband,
     double dist = hypot(centroid.x - active->anchor_mm.x, centroid.y - active->anchor_mm.y);
     if (tpp_ns_diff_s(hw_t_ns, active->touchdown_hw_ns) >= active->hold_s &&
         dist >= deadband->scroll_touchdown_mm) {
-        scroll_fsm_unlock(deadband->reversal_cushion_mm, natural_sign, scroll, active_state,
-                          centroid, cancel_dir, out);
+        scroll_fsm_unlock(mom_params, deadband->reversal_cushion_mm, natural_sign, scroll,
+                          active_state, hw_t_ns, centroid, cancel_dir, out);
     } else {
         out->scroll_phase = TPP_MODEL_PHASE_MAY_BEGIN;
     }
@@ -1964,8 +2185,10 @@ static void pinch_step_active(const tpp_pinch_params_t *pinch_params,
 }
 
 static void scroll_active_track_point(const tpp_scroll_params_t *scroll_params,
+                                      const tpp_friction_params_t *friction_params,
                                       const tpp_momentum_params_t *mom_params,
                                       const tpp_effective_deadbands_t *deadband,
+                                      double scroll_friction_tau_s,
                                       double natural_sign,
                                       tpp_scroll_active_t *active,
                                       double dt_s,
@@ -1974,6 +2197,7 @@ static void scroll_active_track_point(const tpp_scroll_params_t *scroll_params,
                                       tpp_model_output_t *out) {
     if (dt_s > TPP_MODEL_MAX_DT_S) {
         scroll_active_reset_velocity(active);
+        scroll_friction_reset(&active->friction, centroid);
         active->anchor_mm = centroid;
         out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
         return;
@@ -1981,15 +2205,24 @@ static void scroll_active_track_point(const tpp_scroll_params_t *scroll_params,
 
     double raw_dx = centroid.x - active->prev_centroid_mm.x;
     double raw_dy = centroid.y - active->prev_centroid_mm.y;
-    double raw_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
     tpp_vec2_t signed_raw = scroll_vec_from_mm(raw_dx, raw_dy, natural_sign);
     tpp_vec2_t inst_vel = { signed_raw.x / dt_s, signed_raw.y / dt_s };
 
+    tpp_vec2_t track_pos = centroid;
+    double speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
+    if (scroll_friction_tau_s > 0.0) {
+        tpp_vec2_t prev_out = active->friction.initialized ? active->friction.prev_out_mm : centroid;
+        tpp_vec2_t raw_delta = { raw_dx, raw_dy };
+        track_pos = scroll_friction_step(friction_params, scroll_friction_tau_s,
+                                         &active->friction, dt_s, centroid, raw_delta);
+        speed_mm_s = hypot(track_pos.x - prev_out.x, track_pos.y - prev_out.y) / dt_s;
+    }
+
     update_speed_ema(&active->has_speed, &active->speed_ema_mm_s,
-                     raw_speed_mm_s, dt_s, scroll_params->speed_ema_s);
+                     speed_mm_s, dt_s, scroll_params->speed_ema_s);
 
     tpp_vec2_t step =
-        apply_axis_deadband(centroid, &active->anchor_mm,
+        apply_axis_deadband(track_pos, &active->anchor_mm,
                             deadband->reversal_cushion_mm);
     tpp_vec2_t signed_step = scroll_vec_from_mm(step.x, step.y, natural_sign);
 
@@ -2056,9 +2289,11 @@ static void scroll_hold_update_velocity(const tpp_scroll_params_t *scroll_params
 static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
                                 const tpp_palm_params_t *palm,
                                 const tpp_scroll_params_t *scroll_params,
+                                const tpp_friction_params_t *friction_params,
                                 const tpp_momentum_params_t *mom_params,
                                 const tpp_pinch_params_t *pinch_params,
                                 const tpp_effective_deadbands_t *deadband,
+                                double scroll_friction_tau_s,
                                 tpp_scroll_method_t scroll_method,
                                 bool pinch_enabled,
                                 double natural_sign,
@@ -2108,6 +2343,7 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
         pinch_init_hold_anchors(active, c0, c1);
         if (!needs_hold) {
             scroll->state = TPP_SCROLL_ACTIVE_TWO_FINGER;
+            scroll_friction_reset(&active->friction, centroid);
             out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
         } else if (pinch_only) {
             scroll->state = TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY;
@@ -2157,8 +2393,8 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
             return;
         }
         if (decision == TPP_TWO_FINGER_DECISION_SCROLL) {
-            scroll_fsm_unlock(deadband->reversal_cushion_mm, natural_sign, scroll,
-                              TPP_SCROLL_ACTIVE_TWO_FINGER, centroid, cancel_dir, out);
+            scroll_fsm_unlock(mom_params, deadband->reversal_cushion_mm, natural_sign, scroll,
+                              TPP_SCROLL_ACTIVE_TWO_FINGER, hw_t_ns, centroid, cancel_dir, out);
         } else {
             out->scroll_phase = scroll_allowed ? TPP_MODEL_PHASE_MAY_BEGIN : TPP_MODEL_PHASE_NONE;
         }
@@ -2173,6 +2409,7 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
             active->contact_ids[0] = c0->contact.id;
             active->contact_ids[1] = c1->contact.id;
             active->anchor_mm = centroid;
+            scroll_friction_reset(&active->friction, centroid);
             out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
         } else {
             double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
@@ -2180,7 +2417,8 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
                 out->scroll_phase = TPP_MODEL_PHASE_CHANGED;
                 return;
             }
-            scroll_active_track_point(scroll_params, mom_params, deadband, natural_sign,
+            scroll_active_track_point(scroll_params, friction_params, mom_params, deadband,
+                                      scroll_friction_tau_s, natural_sign,
                                       active, dt_s, centroid, min_size, out);
         }
         active->prev_hw_ns = hw_t_ns;
@@ -2195,8 +2433,10 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
 }
 
 static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
+                                 const tpp_friction_params_t *friction_params,
                                  const tpp_momentum_params_t *mom_params,
                                  const tpp_effective_deadbands_t *deadband,
+                                 double scroll_friction_tau_s,
                                  double natural_sign,
                                  tpp_scroll_fsm_t *scroll,
                                  uint64_t hw_t_ns,
@@ -2223,6 +2463,7 @@ static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
         active->prev_centroid_mm = point;
         if (!needs_hold) {
             scroll->state = TPP_SCROLL_ACTIVE_EDGE;
+            scroll_friction_reset(&active->friction, point);
             out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
         } else {
             scroll->state = TPP_SCROLL_HOLD_EDGE;
@@ -2249,6 +2490,9 @@ static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
         active->contact_ids[0] = c0->contact.id;
         active->contact_ids[1] = c0->contact.id;
         active->anchor_mm = point;
+        if (is_active) {
+            scroll_friction_reset(&active->friction, point);
+        }
         out->scroll_phase = is_active ? TPP_MODEL_PHASE_CHANGED : TPP_MODEL_PHASE_MAY_BEGIN;
     } else {
         double dt_s = tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns);
@@ -2259,10 +2503,11 @@ static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
         if (!is_active) {
             scroll_hold_update_velocity(scroll_params, mom_params, natural_sign,
                                         active, dt_s, point);
-            scroll_try_unlock(deadband, natural_sign, scroll, TPP_SCROLL_ACTIVE_EDGE,
+            scroll_try_unlock(mom_params, deadband, natural_sign, scroll, TPP_SCROLL_ACTIVE_EDGE,
                               hw_t_ns, point, cancel_dir, out);
         } else {
-            scroll_active_track_point(scroll_params, mom_params, deadband, natural_sign,
+            scroll_active_track_point(scroll_params, friction_params, mom_params, deadband,
+                                      scroll_friction_tau_s, natural_sign,
                                       active, dt_s, point, c0->contact.size, out);
         }
     }
@@ -2733,8 +2978,9 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                             model->mode == TPP_MODE_EDGE_SCROLL);
     if (was_scroll_mode && next_mode != model->mode) {
         tpp_scroll_release_t release =
-            scroll_fsm_exit(&model->params.scroll, &model->params.momentum,
+            scroll_fsm_exit(&model->params.scroll, &model->params.friction, &model->params.momentum,
                             eff_deadband.reversal_cushion_mm,
+                            model->scroll_friction_smooth_tau_s,
                             model->scroll_natural_sign, &model->scroll,
                             hw_t_ns, contacts, n_contacts, out);
         bool can_launch = (model->mode == TPP_MODE_EDGE_SCROLL)
@@ -2776,15 +3022,18 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                                                     eligible[0].contact.id,
                                                     eligible[1].contact.id);
             two_finger_fsm_step(&model->geometry, &model->params.palm,
-                                &model->params.scroll, &model->params.momentum,
-                                &model->params.pinch, &eff_deadband,
+                                &model->params.scroll, &model->params.friction,
+                                &model->params.momentum, &model->params.pinch, &eff_deadband,
+                                model->scroll_friction_smooth_tau_s,
                                 model->scroll_method, model->pinch_enabled,
                                 model->scroll_natural_sign, &model->scroll, hw_t_ns,
                                 &eligible[0], &eligible[1], cancel_dir, out);
             break;
         case TPP_MODE_EDGE_SCROLL:
-            edge_scroll_fsm_step(&model->params.scroll, &model->params.momentum,
-                                 &eff_deadband, model->scroll_natural_sign, &model->scroll, hw_t_ns,
+            edge_scroll_fsm_step(&model->params.scroll, &model->params.friction,
+                                 &model->params.momentum, &eff_deadband,
+                                 model->scroll_friction_smooth_tau_s,
+                                 model->scroll_natural_sign, &model->scroll, hw_t_ns,
                                  &eligible[0], cancel_dir, out);
             break;
         case TPP_MODE_GESTURE:
@@ -3055,6 +3304,18 @@ tpp_multifinger_drag_event_t tpp_model_set_multifinger_drag(tpp_model_t *model,
         return TPP_MULTIFINGER_DRAG_EVENT_END;
     }
     return TPP_MULTIFINGER_DRAG_EVENT_NONE;
+}
+
+void tpp_model_set_scroll_friction_tau_s(tpp_model_t *model, double tau_s) {
+    if (!model) return;
+    double clamped = clamp_d(tau_s, 0.0, TPP_MAX_FRICTION_SMOOTH_TAU_S);
+    if (clamped == model->scroll_friction_smooth_tau_s) return;
+    model->scroll_friction_smooth_tau_s = clamped;
+    if (scroll_state_is_active(model->scroll.state)) {
+        tpp_scroll_active_t *active = &model->scroll.payload.active;
+        scroll_friction_reset(&active->friction, active->prev_centroid_mm);
+        active->anchor_mm = active->prev_centroid_mm;
+    }
 }
 
 bool tpp_model_scroll_active(const tpp_model_t *model) {

@@ -77,6 +77,16 @@ typedef struct {
     uint8_t reserved[7];              /* always 0; pads struct to 8-byte boundary on 32-bit and 64-bit */
 } tpp_scroll_params_t;
 
+/* FSM 4: Velocity-feedforward zero-lag smoother for high-friction stick-slip chatter.
+ * Active when tpp_config_t.scroll_friction_smooth_tau_s > 0.0.
+ */
+typedef struct {
+    double velocity_ema_s;            /* slow feedforward velocity EMA time constant (> 0, s; default 0.120) */
+    double feedforward_gain;          /* steady-state lag cancellation gain k_ff ([0.0, 1.0]; default 0.90) */
+    double max_lead_mm;               /* max forward lead ahead of raw finger (>= 0, mm; 0.0 enforces zero lead; default 0.25) */
+    double reversal_snap_mm;          /* reverse travel to flush residual lag (>= 0, mm; 0 disables; default 0.15) */
+} tpp_friction_params_t;
+
 /* FSM 4: Inertial scroll momentum launch, ramp, and deceleration. */
 typedef struct {
     double min_raw_mm_s;              /* min lift speed required to launch momentum (mm/s) */
@@ -129,6 +139,7 @@ typedef struct {
     tpp_smooth_params_t smooth;
     tpp_pointer_params_t ptr;
     tpp_scroll_params_t scroll;
+    tpp_friction_params_t friction;
     tpp_momentum_params_t momentum;
     tpp_pinch_params_t pinch;
     tpp_telemetry_params_t telemetry;

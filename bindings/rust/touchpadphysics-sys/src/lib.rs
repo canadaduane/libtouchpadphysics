@@ -12,6 +12,8 @@ pub const TPP_MAX_LOOKBACK_NS: u64 = 100_000_000;
 pub const TPP_MAX_FIRMWARE_DEADBAND_MM: f64 = 2.0;
 pub const TPP_MAX_TOUCHDOWN_MM: f64 = 5.0;
 pub const TPP_MAX_REVERSAL_CUSHION_MM: f64 = 1.0;
+pub const TPP_DEFAULT_FRICTION_SMOOTH_TAU_S: f64 = 0.035;
+pub const TPP_MAX_FRICTION_SMOOTH_TAU_S: f64 = 0.100;
 
 pub const TPP_BTN_LEFT: u32 = 0x110;
 pub const TPP_BTN_RIGHT: u32 = 0x111;
@@ -144,6 +146,7 @@ pub struct tpp_config_t {
     pub pointer_touchdown_mm: f64,
     pub scroll_touchdown_mm: f64,
     pub reversal_cushion_mm: f64,
+    pub scroll_friction_smooth_tau_s: f64,
     pub tap_drag_lock: u32,
     pub tap_button_map: u32,
     pub click_method: u32,
@@ -537,6 +540,7 @@ mod tests {
             rust_abi_field!(tpp_config_t, pointer_touchdown_mm),
             rust_abi_field!(tpp_config_t, scroll_touchdown_mm),
             rust_abi_field!(tpp_config_t, reversal_cushion_mm),
+            rust_abi_field!(tpp_config_t, scroll_friction_smooth_tau_s),
             rust_abi_field!(tpp_config_t, tap_drag_lock),
             rust_abi_field!(tpp_config_t, tap_button_map),
             rust_abi_field!(tpp_config_t, click_method),
@@ -759,6 +763,8 @@ mod tests {
             rust_abi_f64!(TPP_MAX_FIRMWARE_DEADBAND_MM),
             rust_abi_f64!(TPP_MAX_TOUCHDOWN_MM),
             rust_abi_f64!(TPP_MAX_REVERSAL_CUSHION_MM),
+            rust_abi_f64!(TPP_DEFAULT_FRICTION_SMOOTH_TAU_S),
+            rust_abi_f64!(TPP_MAX_FRICTION_SMOOTH_TAU_S),
         ];
 
         let mut c_f64_len = 0usize;

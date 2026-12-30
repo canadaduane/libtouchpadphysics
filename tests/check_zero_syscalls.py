@@ -17,6 +17,7 @@ ALLOWED_UNDEFINED = {
     # Standard C11 libm math routines
     "atan2",
     "exp",
+    "fmax",
     "fmin",
     "hypot",
     "pow",

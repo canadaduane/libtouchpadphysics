@@ -26,6 +26,8 @@ pub const MAX_LOOKBACK_NS: u64 = sys::TPP_MAX_LOOKBACK_NS;
 pub const MAX_FIRMWARE_DEADBAND_MM: f64 = sys::TPP_MAX_FIRMWARE_DEADBAND_MM;
 pub const MAX_TOUCHDOWN_MM: f64 = sys::TPP_MAX_TOUCHDOWN_MM;
 pub const MAX_REVERSAL_CUSHION_MM: f64 = sys::TPP_MAX_REVERSAL_CUSHION_MM;
+pub const DEFAULT_FRICTION_SMOOTH_TAU_S: f64 = sys::TPP_DEFAULT_FRICTION_SMOOTH_TAU_S;
+pub const MAX_FRICTION_SMOOTH_TAU_S: f64 = sys::TPP_MAX_FRICTION_SMOOTH_TAU_S;
 
 macro_rules! bitflags_u32 {
     (
@@ -292,6 +294,7 @@ pub struct Config {
     pub pointer_touchdown_mm: f64,
     pub scroll_touchdown_mm: f64,
     pub reversal_cushion_mm: f64,
+    pub scroll_friction_smooth_tau_s: f64,
     pub tap_drag_lock: DragLock,
     pub tap_button_map: TapButtonMap,
     pub click_method: ClickMethod,
@@ -311,8 +314,9 @@ pub struct Config {
 impl Config {
     /// Returns `true` if `pointer_scale` and `scroll_scale` are finite and greater than zero,
     /// timeouts are finite and non-negative, `pointer_touchdown_mm` and `scroll_touchdown_mm`
-    /// lie in `[0.0, MAX_TOUCHDOWN_MM]`, and `reversal_cushion_mm` lies in
-    /// `[0.0, MAX_REVERSAL_CUSHION_MM]`.
+    /// lie in `[0.0, MAX_TOUCHDOWN_MM]`, `reversal_cushion_mm` lies in
+    /// `[0.0, MAX_REVERSAL_CUSHION_MM]`, and `scroll_friction_smooth_tau_s` lies in
+    /// `[0.0, MAX_FRICTION_SMOOTH_TAU_S]`.
     pub fn is_valid(&self) -> bool {
         let raw: sys::tpp_config_t = (*self).into();
         unsafe { sys::tpp_config_validate(&raw) }
@@ -341,6 +345,7 @@ impl From<Config> for sys::tpp_config_t {
             pointer_touchdown_mm: c.pointer_touchdown_mm,
             scroll_touchdown_mm: c.scroll_touchdown_mm,
             reversal_cushion_mm: c.reversal_cushion_mm,
+            scroll_friction_smooth_tau_s: c.scroll_friction_smooth_tau_s,
             tap_drag_lock: c.tap_drag_lock as u32,
             tap_button_map: c.tap_button_map as u32,
             click_method: c.click_method as u32,
@@ -371,6 +376,7 @@ impl From<sys::tpp_config_t> for Config {
             pointer_touchdown_mm: c.pointer_touchdown_mm,
             scroll_touchdown_mm: c.scroll_touchdown_mm,
             reversal_cushion_mm: c.reversal_cushion_mm,
+            scroll_friction_smooth_tau_s: c.scroll_friction_smooth_tau_s,
             tap_drag_lock: DragLock::from_raw(c.tap_drag_lock),
             tap_button_map: TapButtonMap::from_raw(c.tap_button_map),
             click_method: ClickMethod::from_raw(c.click_method),
@@ -1328,6 +1334,31 @@ mod tests {
 
         let default_cfg = Config::default();
         assert!(default_cfg.is_valid());
+        assert_eq!(
+            default_cfg.scroll_friction_smooth_tau_s,
+            DEFAULT_FRICTION_SMOOTH_TAU_S
+        );
+
+        let zero_friction_cfg = Config {
+            scroll_friction_smooth_tau_s: 0.0,
+            ..default_cfg
+        };
+        assert!(zero_friction_cfg.is_valid());
+
+        let max_friction_cfg = Config {
+            scroll_friction_smooth_tau_s: MAX_FRICTION_SMOOTH_TAU_S,
+            ..default_cfg
+        };
+        assert!(max_friction_cfg.is_valid());
+
+        for bad_tau in [-0.001, MAX_FRICTION_SMOOTH_TAU_S + 0.001, f64::NAN, f64::INFINITY] {
+            let bad_friction = Config {
+                scroll_friction_smooth_tau_s: bad_tau,
+                ..default_cfg
+            };
+            assert!(!bad_friction.is_valid());
+            assert!(Engine::new(sample_device(), Some(bad_friction)).is_none());
+        }
 
         let bad_scale = Config {
             pointer_scale: 0.0,
@@ -1393,6 +1424,7 @@ mod tests {
             pointer_touchdown_mm: 0.45,
             scroll_touchdown_mm: 0.80,
             reversal_cushion_mm: 0.10,
+            scroll_friction_smooth_tau_s: 0.025,
             tap_drag_lock: DragLock::Timeout,
             tap_button_map: TapButtonMap::LeftMiddleRight,
             click_method: ClickMethod::ButtonAreas,

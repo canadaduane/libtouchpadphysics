@@ -32,9 +32,11 @@ extern "C" {
 #define TPP_DEFAULT_LOOKBACK_NS 8500000ULL
 #define TPP_MAX_LOOKBACK_NS     100000000ULL
 
-#define TPP_MAX_FIRMWARE_DEADBAND_MM 2.0
-#define TPP_MAX_TOUCHDOWN_MM         5.0
-#define TPP_MAX_REVERSAL_CUSHION_MM  1.0
+#define TPP_MAX_FIRMWARE_DEADBAND_MM      2.0
+#define TPP_MAX_TOUCHDOWN_MM              5.0
+#define TPP_MAX_REVERSAL_CUSHION_MM       1.0
+#define TPP_DEFAULT_FRICTION_SMOOTH_TAU_S 0.035 /* default active-scroll stick-slip smoother tau (s) */
+#define TPP_MAX_FRICTION_SMOOTH_TAU_S     0.100 /* max scroll_friction_smooth_tau_s (s) */
 
 /* Standard Linux input-event-codes button values. */
 #define TPP_BTN_LEFT   0x110U
@@ -99,6 +101,7 @@ typedef struct {
     double pointer_touchdown_mm;     /* portable 1-finger unlock travel in mm (default 0.90; valid [0.0, TPP_MAX_TOUCHDOWN_MM]) */
     double scroll_touchdown_mm;      /* portable 2-finger/edge scroll unlock travel in mm (default 1.62; valid [0.0, TPP_MAX_TOUCHDOWN_MM]) */
     double reversal_cushion_mm;      /* portable direction-reversal deadband in mm (default 0.1875; valid [0.0, TPP_MAX_REVERSAL_CUSHION_MM]) */
+    double scroll_friction_smooth_tau_s; /* active-scroll stick-slip smoother tau in s (default 0.035; valid [0.0, TPP_MAX_FRICTION_SMOOTH_TAU_S], 0.0 disables) */
     uint32_t tap_drag_lock;          /* tpp_drag_lock_t (default TPP_DRAG_LOCK_NONE) */
     uint32_t tap_button_map;         /* tpp_tap_button_map_t (default TPP_TAP_MAP_LRM) */
     uint32_t click_method;           /* tpp_click_method_t (default TPP_CLICK_METHOD_CLICKFINGER) */
@@ -332,9 +335,10 @@ TPP_API bool tpp_device_info_validate(const tpp_device_info_t *dev);
 /* Populate default high-level configuration. */
 TPP_API void tpp_config_default(tpp_config_t *cfg);
 
-/* Return true if cfg is non-NULL, scales (> 0), timeouts (>= 0), and deadband targets
- * (touchdown in [0, TPP_MAX_TOUCHDOWN_MM], reversal_cushion in [0, TPP_MAX_REVERSAL_CUSHION_MM])
- * are finite, and enum fields hold valid values.
+/* Return true if cfg is non-NULL, scales (> 0), timeouts (>= 0), deadband targets
+ * (touchdown in [0, TPP_MAX_TOUCHDOWN_MM], reversal_cushion in [0, TPP_MAX_REVERSAL_CUSHION_MM]),
+ * and scroll_friction_smooth_tau_s (in [0, TPP_MAX_FRICTION_SMOOTH_TAU_S]) are finite,
+ * and enum fields hold valid values.
  */
 TPP_API bool tpp_config_validate(const tpp_config_t *cfg);
 
@@ -460,7 +464,7 @@ _Static_assert(offsetof(tpp_device_info_t, x_counts) == 32, "tpp_device_info_t.x
 _Static_assert(offsetof(tpp_device_info_t, y_counts) == 36, "tpp_device_info_t.y_counts");
 _Static_assert(offsetof(tpp_device_info_t, firmware_deadband_mm) == 40, "tpp_device_info_t.firmware_deadband_mm");
 
-_Static_assert(sizeof(tpp_config_t) == 104, "tpp_config_t size");
+_Static_assert(sizeof(tpp_config_t) == 112, "tpp_config_t size");
 _Static_assert(offsetof(tpp_config_t, pointer_scale) == 0, "tpp_config_t.pointer_scale");
 _Static_assert(offsetof(tpp_config_t, scroll_scale) == 8, "tpp_config_t.scroll_scale");
 _Static_assert(offsetof(tpp_config_t, dwt_timeout_s) == 16, "tpp_config_t.dwt_timeout_s");
@@ -470,20 +474,21 @@ _Static_assert(offsetof(tpp_config_t, multifinger_drag_timeout_s) == 40, "tpp_co
 _Static_assert(offsetof(tpp_config_t, pointer_touchdown_mm) == 48, "tpp_config_t.pointer_touchdown_mm");
 _Static_assert(offsetof(tpp_config_t, scroll_touchdown_mm) == 56, "tpp_config_t.scroll_touchdown_mm");
 _Static_assert(offsetof(tpp_config_t, reversal_cushion_mm) == 64, "tpp_config_t.reversal_cushion_mm");
-_Static_assert(offsetof(tpp_config_t, tap_drag_lock) == 72, "tpp_config_t.tap_drag_lock");
-_Static_assert(offsetof(tpp_config_t, tap_button_map) == 76, "tpp_config_t.tap_button_map");
-_Static_assert(offsetof(tpp_config_t, click_method) == 80, "tpp_config_t.click_method");
-_Static_assert(offsetof(tpp_config_t, accel_profile) == 84, "tpp_config_t.accel_profile");
-_Static_assert(offsetof(tpp_config_t, scroll_method) == 88, "tpp_config_t.scroll_method");
-_Static_assert(offsetof(tpp_config_t, multifinger_drag) == 92, "tpp_config_t.multifinger_drag");
-_Static_assert(offsetof(tpp_config_t, natural_scroll) == 96, "tpp_config_t.natural_scroll");
-_Static_assert(offsetof(tpp_config_t, tap_to_click) == 97, "tpp_config_t.tap_to_click");
-_Static_assert(offsetof(tpp_config_t, tap_drag) == 98, "tpp_config_t.tap_drag");
-_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 99, "tpp_config_t.momentum_enabled");
-_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 100, "tpp_config_t.disable_while_typing");
-_Static_assert(offsetof(tpp_config_t, left_handed) == 101, "tpp_config_t.left_handed");
-_Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 102, "tpp_config_t.middle_button_emulation");
-_Static_assert(offsetof(tpp_config_t, pinch_enabled) == 103, "tpp_config_t.pinch_enabled");
+_Static_assert(offsetof(tpp_config_t, scroll_friction_smooth_tau_s) == 72, "tpp_config_t.scroll_friction_smooth_tau_s");
+_Static_assert(offsetof(tpp_config_t, tap_drag_lock) == 80, "tpp_config_t.tap_drag_lock");
+_Static_assert(offsetof(tpp_config_t, tap_button_map) == 84, "tpp_config_t.tap_button_map");
+_Static_assert(offsetof(tpp_config_t, click_method) == 88, "tpp_config_t.click_method");
+_Static_assert(offsetof(tpp_config_t, accel_profile) == 92, "tpp_config_t.accel_profile");
+_Static_assert(offsetof(tpp_config_t, scroll_method) == 96, "tpp_config_t.scroll_method");
+_Static_assert(offsetof(tpp_config_t, multifinger_drag) == 100, "tpp_config_t.multifinger_drag");
+_Static_assert(offsetof(tpp_config_t, natural_scroll) == 104, "tpp_config_t.natural_scroll");
+_Static_assert(offsetof(tpp_config_t, tap_to_click) == 105, "tpp_config_t.tap_to_click");
+_Static_assert(offsetof(tpp_config_t, tap_drag) == 106, "tpp_config_t.tap_drag");
+_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 107, "tpp_config_t.momentum_enabled");
+_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 108, "tpp_config_t.disable_while_typing");
+_Static_assert(offsetof(tpp_config_t, left_handed) == 109, "tpp_config_t.left_handed");
+_Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 110, "tpp_config_t.middle_button_emulation");
+_Static_assert(offsetof(tpp_config_t, pinch_enabled) == 111, "tpp_config_t.pinch_enabled");
 
 _Static_assert(sizeof(tpp_contact_t) == 72, "tpp_contact_t size");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id");

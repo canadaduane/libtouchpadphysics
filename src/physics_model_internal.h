@@ -178,6 +178,21 @@ typedef struct {
 } tpp_scroll_cancel_memory_t;
 
 typedef struct {
+    bool initialized;
+    int8_t last_dir_x;
+    int8_t last_dir_y;
+    double still_s;
+    tpp_vec2_t p1_mm;
+    tpp_vec2_t p2_mm;
+    tpp_vec2_t ff_mm;
+    tpp_vec2_t bias_mm;
+    tpp_vec2_t prev_out_mm;
+    tpp_vec2_t v_fast_mm_s;
+    tpp_vec2_t v_slow_mm_s;
+    tpp_vec2_t rev_accum_mm;
+} tpp_scroll_friction_state_t;
+
+typedef struct {
     bool has_speed;
     int32_t contact_ids[2];
     uint64_t touchdown_hw_ns;
@@ -194,6 +209,7 @@ typedef struct {
     tpp_vec2_t launch_vel_stage2;
     tpp_vec2_t launch_vel_slow;
     tpp_vec2_t remainder_pt;
+    tpp_scroll_friction_state_t friction;
 } tpp_scroll_active_t;
 
 typedef struct {
@@ -269,6 +285,7 @@ typedef struct {
     double pointer_touchdown_mm;
     double scroll_touchdown_mm;
     double reversal_cushion_mm;
+    double scroll_friction_smooth_tau_s;
     double scroll_natural_sign;
     tpp_accel_profile_t accel_profile;
     tpp_scroll_method_t scroll_method;
@@ -303,6 +320,7 @@ void tpp_model_set_deadbands(tpp_model_t *model,
                              double pointer_touchdown_mm,
                              double scroll_touchdown_mm,
                              double reversal_cushion_mm);
+void tpp_model_set_scroll_friction_tau_s(tpp_model_t *model, double tau_s);
 void tpp_model_set_natural_scroll(tpp_model_t *model, bool natural_scroll);
 void tpp_model_set_accel_profile(tpp_model_t *model, tpp_accel_profile_t profile);
 void tpp_model_set_scroll_method(tpp_model_t *model, tpp_scroll_method_t method);

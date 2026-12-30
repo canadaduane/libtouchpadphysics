@@ -22,6 +22,7 @@ static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_config_t, pointer_touchdown_mm),
     TPP_ABI_FIELD(tpp_config_t, scroll_touchdown_mm),
     TPP_ABI_FIELD(tpp_config_t, reversal_cushion_mm),
+    TPP_ABI_FIELD(tpp_config_t, scroll_friction_smooth_tau_s),
     TPP_ABI_FIELD(tpp_config_t, tap_drag_lock),
     TPP_ABI_FIELD(tpp_config_t, tap_button_map),
     TPP_ABI_FIELD(tpp_config_t, click_method),
@@ -271,6 +272,8 @@ static const tpp_abi_f64_const_t k_sys_abi_f64_consts[] = {
     TPP_ABI_F64(TPP_MAX_FIRMWARE_DEADBAND_MM),
     TPP_ABI_F64(TPP_MAX_TOUCHDOWN_MM),
     TPP_ABI_F64(TPP_MAX_REVERSAL_CUSHION_MM),
+    TPP_ABI_F64(TPP_DEFAULT_FRICTION_SMOOTH_TAU_S),
+    TPP_ABI_F64(TPP_MAX_FRICTION_SMOOTH_TAU_S),
 };
 
 const tpp_abi_field_t *tpp_rust_sys_abi_fields(size_t *count_out) {

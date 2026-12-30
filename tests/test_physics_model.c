@@ -1211,6 +1211,38 @@ static void test_params_validate(void) {
     bad = p;
     bad.pinch.scroll_rel_ratio = 0.0;
     TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
+
+    /* Friction parameters require positive velocity_ema_s, gain in [0, 1], and non-negative mm bounds. */
+    tpp_params_t zero_bounds = p;
+    zero_bounds.friction.feedforward_gain = 0.0;
+    zero_bounds.friction.max_lead_mm = 0.0;
+    zero_bounds.friction.reversal_snap_mm = 0.0;
+    TPP_CHECK(tpp_params_validate(&zero_bounds, sizeof(zero_bounds)));
+
+    bad = p;
+    bad.friction.velocity_ema_s = 0.0;
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
+
+    for (int i = 0; i < 3; i++) {
+        bad = p;
+        bad.friction.velocity_ema_s = invalid_vals[i];
+        TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
+
+        bad = p;
+        bad.friction.feedforward_gain = invalid_vals[i];
+        TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
+
+        bad = p;
+        bad.friction.max_lead_mm = invalid_vals[i];
+        TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
+
+        bad = p;
+        bad.friction.reversal_snap_mm = invalid_vals[i];
+        TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
+    }
+    bad = p;
+    bad.friction.feedforward_gain = 1.001;
+    TPP_CHECK(!tpp_params_validate(&bad, sizeof(bad)));
 }
 
 static double run_pointer_sweep(tpp_accel_profile_t profile, double speed_mm_s) {
@@ -2920,9 +2952,257 @@ static void test_model_init_invalid_params_and_duplicate_gesture_ids(void) {
     TPP_CHECK_NEAR(out.gesture_dy_mm, 0.0, 1e-12);
 }
 
+static void run_chatter_scroll_sweep(double hz,
+                                     double tau_s,
+                                     double *total_pt_out,
+                                     double *vel_std_out) {
+    tpp_model_t m;
+    tpp_model_init(&m, 111.42, 73.0, true, NULL);
+    tpp_model_set_deadbands(&m, 0.90, 1.62, 0.0);
+    tpp_model_set_scroll_friction_tau_s(&m, tau_s);
+
+    const double dt_s = 1.0 / hz;
+    const uint64_t dt_ns = (uint64_t)llround(1e9 / hz);
+    const int n_steps = (int)llround(1.0 * hz);
+    const double base_v = 12.0;
+    const double freq_hz = 7.0;
+    const double amp_mm = 0.18;
+
+    double sum_v = 0.0;
+    double sum_v2 = 0.0;
+    int n_samples = 0;
+    double total_pt = 0.0;
+
+    for (int i = 0; i <= n_steps; i++) {
+        double t_s = i * dt_s;
+        uint64_t t_ns = 1000000000ULL + (uint64_t)i * dt_ns;
+        double y = 10.0 + base_v * t_s + amp_mm * sin(TPP_TWO_PI * freq_hz * t_s);
+        tpp_contact_state_t st = (i == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 45.0, y, 0.6),
+            tpp_make_contact(2, st, 63.0, y, 0.6),
+        };
+        tpp_model_output_t out = feed(&m, t_ns, t_ns, cs, 2);
+        if (t_s >= 0.30) {
+            double v_pt_s = -out.scroll_dy_pt / dt_s;
+            sum_v += v_pt_s;
+            sum_v2 += v_pt_s * v_pt_s;
+            n_samples++;
+            total_pt += -out.scroll_dy_pt;
+        }
+    }
+
+    double mean = (n_samples > 0) ? (sum_v / (double)n_samples) : 0.0;
+    double var = (n_samples > 0) ? fmax(0.0, (sum_v2 / (double)n_samples) - mean * mean) : 0.0;
+    *total_pt_out = total_pt;
+    *vel_std_out = sqrt(var);
+}
+
+static void test_scroll_friction_smoothing_invariants(void) {
+    /* 1. Bit-for-bit bypass when scroll_friction_smooth_tau_s == 0.0. */
+    {
+        tpp_model_t m_default;
+        tpp_model_t m_explicit_zero;
+        tpp_model_init(&m_default, 111.42, 73.0, true, NULL);
+        tpp_model_init(&m_explicit_zero, 111.42, 73.0, true, NULL);
+        tpp_model_set_scroll_friction_tau_s(&m_explicit_zero, 0.0);
+
+        for (int i = 0; i < 60; i++) {
+            uint64_t t_ns = 1000000000ULL + (uint64_t)i * 7000000ULL;
+            double y = 10.0 + 0.12 * i + 0.15 * sin(0.35 * i);
+            tpp_contact_state_t st = (i == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, st, 45.0, y, 0.6),
+                tpp_make_contact(2, st, 63.0, y, 0.6),
+            };
+            tpp_model_output_t a = feed(&m_default, t_ns, t_ns, cs, 2);
+            tpp_model_output_t b = feed(&m_explicit_zero, t_ns, t_ns, cs, 2);
+            TPP_CHECK(a.scroll_dx_pt == b.scroll_dx_pt);
+            TPP_CHECK(a.scroll_dy_pt == b.scroll_dy_pt);
+        }
+    }
+
+    /* 2. Chatter attenuation and rate invariance across 60, 90, 142, and 240 Hz. */
+    {
+        const double rates[4] = { 60.0, 90.0, 142.0, 240.0 };
+        double totals[4] = { 0 };
+        for (int r = 0; r < 4; r++) {
+            double raw_total = 0.0, raw_std = 0.0;
+            double sm_total = 0.0, sm_std = 0.0;
+            run_chatter_scroll_sweep(rates[r], 0.0, &raw_total, &raw_std);
+            run_chatter_scroll_sweep(rates[r], TPP_DEFAULT_FRICTION_SMOOTH_TAU_S,
+                                     &sm_total, &sm_std);
+            TPP_CHECK(raw_std > 10.0);
+            TPP_CHECK(sm_std < 0.65 * raw_std);
+            TPP_CHECK(fabs(sm_total - raw_total) / fmax(raw_total, 1.0) < 0.12);
+            totals[r] = sm_total;
+        }
+        for (int r = 1; r < 4; r++) {
+            TPP_CHECK(fabs(totals[r] - totals[0]) / fmax(totals[0], 1.0) < 0.08);
+        }
+    }
+
+    /* 3. Zero backward recoil on stop even with reversal_cushion_mm == 0 and fw deadband 0.40 mm,
+     * plus BREAK_TOUCH lift after a stop emits no bogus -bias_mm jump.
+     */
+    {
+        tpp_model_t m;
+        tpp_model_init(&m, 111.42, 73.0, true, NULL);
+        tpp_model_set_firmware_deadband_mm(&m, 0.40);
+        tpp_model_set_deadbands(&m, 0.90, 1.62, 0.1875);
+        tpp_model_set_scroll_friction_tau_s(&m, TPP_DEFAULT_FRICTION_SMOOTH_TAU_S);
+
+        const uint64_t dt_ns = 7000000ULL;
+        uint64_t t = 1000000000ULL;
+        double y = 15.0;
+        double forward_total = 0.0;
+        for (int i = 0; i < 45; i++) {
+            tpp_contact_state_t st = (i == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, st, 45.0, y, 0.6),
+                tpp_make_contact(2, st, 63.0, y, 0.6),
+            };
+            tpp_model_output_t out = feed(&m, t, t, cs, 2);
+            forward_total += -out.scroll_dy_pt;
+            y += 25.0 * 0.007;
+            t += dt_ns;
+        }
+        TPP_CHECK(forward_total > 20.0);
+
+        /* Hold stationary for 210 ms: must emit zero backward scroll (+scroll_dy_pt). */
+        double stop_y = y - 25.0 * 0.007;
+        for (int i = 0; i < 30; i++) {
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, TPP_CONTACT_TOUCHING, 45.0, stop_y, 0.6),
+                tpp_make_contact(2, TPP_CONTACT_TOUCHING, 63.0, stop_y, 0.6),
+            };
+            tpp_model_output_t out = feed(&m, t, t, cs, 2);
+            TPP_CHECK(out.scroll_dy_pt <= 1e-9);
+            t += dt_ns;
+        }
+
+        /* Lift with BREAK_TOUCH at the exact stationary stop_y: must not jump by -bias_mm. */
+        tpp_contact_t lift_cs[2] = {
+            tpp_make_contact(1, TPP_CONTACT_BREAK_TOUCH, 45.0, stop_y, 0.6),
+            tpp_make_contact(2, TPP_CONTACT_BREAK_TOUCH, 63.0, stop_y, 0.6),
+        };
+        tpp_model_output_t lift_out = feed(&m, t, t, lift_cs, 2);
+        TPP_CHECK_NEAR(lift_out.scroll_dy_pt, 0.0, 1e-9);
+    }
+
+    /* 4. Continuous reversal snap: no forward lurch and no single-frame spike on abrupt reversal. */
+    {
+        tpp_model_t m;
+        tpp_model_init(&m, 111.42, 73.0, true, NULL);
+        tpp_model_set_deadbands(&m, 0.90, 1.62, 0.0);
+        tpp_model_set_scroll_friction_tau_s(&m, TPP_DEFAULT_FRICTION_SMOOTH_TAU_S);
+
+        const uint64_t dt_ns = 7000000ULL;
+        uint64_t t = 1000000000ULL;
+        double y = 15.0;
+        for (int i = 0; i < 40; i++) {
+            tpp_contact_state_t st = (i == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, st, 45.0, y, 0.6),
+                tpp_make_contact(2, st, 63.0, y, 0.6),
+            };
+            (void)feed(&m, t, t, cs, 2);
+            y += 25.0 * 0.007;
+            t += dt_ns;
+        }
+
+        double max_rev_step = 0.0;
+        double steady_rev_sum = 0.0;
+        int steady_rev_n = 0;
+        for (int i = 0; i < 35; i++) {
+            y -= 20.0 * 0.007;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, TPP_CONTACT_TOUCHING, 45.0, y, 0.6),
+                tpp_make_contact(2, TPP_CONTACT_TOUCHING, 63.0, y, 0.6),
+            };
+            tpp_model_output_t out = feed(&m, t, t, cs, 2);
+            if (out.scroll_dy_pt > max_rev_step) max_rev_step = out.scroll_dy_pt;
+            if (i >= 15) {
+                steady_rev_sum += out.scroll_dy_pt;
+                steady_rev_n++;
+            }
+            t += dt_ns;
+        }
+        double steady_rev_mean = steady_rev_sum / (double)steady_rev_n;
+        TPP_CHECK(steady_rev_mean > 1.0);
+        TPP_CHECK(max_rev_step < 2.2 * steady_rev_mean);
+    }
+
+    /* 5. Raw momentum launch velocity is unchanged by friction smoothing. */
+    {
+        double launch_speeds[2] = { 0.0, 0.0 };
+        const double taus[2] = { 0.0, TPP_DEFAULT_FRICTION_SMOOTH_TAU_S };
+        for (int k = 0; k < 2; k++) {
+            tpp_model_t m;
+            tpp_model_init(&m, 111.42, 73.0, true, NULL);
+            tpp_model_set_scroll_friction_tau_s(&m, taus[k]);
+            uint64_t t = 1000000000ULL;
+            for (int i = 0; i < 16; i++) {
+                double y = 12.0 + 1.8 * i;
+                tpp_contact_state_t st = (i == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+                tpp_contact_t cs[2] = {
+                    tpp_make_contact(1, st, 45.0, y, 0.6),
+                    tpp_make_contact(2, st, 63.0, y, 0.6),
+                };
+                (void)feed(&m, t, t, cs, 2);
+                t += 7000000ULL;
+            }
+            tpp_model_output_t lift = feed(&m, t, t, NULL, 0);
+            TPP_CHECK(lift.in_momentum);
+            launch_speeds[k] = lift.momentum_speed_pt_s;
+        }
+        TPP_CHECK_NEAR(launch_speeds[0], launch_speeds[1], 1e-9);
+    }
+
+    /* 6. Diagonal 45-degree phase lock and edge scroll contact-swap reset. */
+    {
+        tpp_model_t m;
+        tpp_model_init(&m, 111.42, 73.0, true, NULL);
+        tpp_model_set_scroll_friction_tau_s(&m, TPP_DEFAULT_FRICTION_SMOOTH_TAU_S);
+        uint64_t t = 1000000000ULL;
+        for (int i = 0; i < 30; i++) {
+            double d = 0.14 * i + 0.10 * sin(0.4 * i);
+            tpp_contact_state_t st = (i == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, st, 35.0 + d, 20.0 + d, 0.6),
+                tpp_make_contact(2, st, 53.0 + d, 20.0 + d, 0.6),
+            };
+            tpp_model_output_t out = feed(&m, t, t, cs, 2);
+            if (out.scroll_phase == TPP_MODEL_PHASE_CHANGED) {
+                TPP_CHECK_NEAR(fabs(out.scroll_dx_pt), fabs(out.scroll_dy_pt), 1e-9);
+            }
+            t += 7000000ULL;
+        }
+
+        /* Edge scroll active tracking + contact ID swap resets cleanly without jump. */
+        tpp_model_init(&m, 111.42, 73.0, true, NULL);
+        tpp_model_set_scroll_method(&m, TPP_SCROLL_EDGE);
+        tpp_model_set_scroll_friction_tau_s(&m, TPP_DEFAULT_FRICTION_SMOOTH_TAU_S);
+        t = 2000000000ULL;
+        double edge_total = 0.0;
+        for (int i = 0; i < 20; i++) {
+            tpp_contact_state_t st = (i == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t c = tpp_make_contact(5, st, 108.0, 20.0 + 0.25 * i, 0.6);
+            tpp_model_output_t out = feed(&m, t, t, &c, 1);
+            edge_total += -out.scroll_dy_pt;
+            t += 7000000ULL;
+        }
+        TPP_CHECK(edge_total > 5.0);
+        tpp_contact_t swapped = tpp_make_contact(6, TPP_CONTACT_TOUCHING, 108.0, 50.0, 0.6);
+        tpp_model_output_t swap_out = feed(&m, t, t, &swapped, 1);
+        TPP_CHECK_NEAR(swap_out.scroll_dy_pt, 0.0, 1e-9);
+    }
+}
+
 int main(void) {
     TPP_RUN_TEST(test_bottom_strip_and_contact_predicates);
     TPP_RUN_TEST(test_model_init_invalid_params_and_duplicate_gesture_ids);
+    TPP_RUN_TEST(test_scroll_friction_smoothing_invariants);
     TPP_RUN_TEST(test_params_validate);
     TPP_RUN_TEST(test_deadband_config_and_firmware_compensation);
     TPP_RUN_TEST(test_pinch_classification_rotation_and_stability);
