@@ -69,6 +69,23 @@ typedef struct {
     uint32_t ram_height;
 } pixart_hires_snapshot_t;
 
+typedef enum {
+    PIXART_HIRES_CMD_ATTACH = 0,
+    PIXART_HIRES_CMD_UNLOAD,
+    PIXART_HIRES_CMD_STATUS,
+    PIXART_HIRES_CMD_UNINSTALL,
+    PIXART_HIRES_CMD_HELP,
+} pixart_hires_cmd_t;
+
+typedef struct {
+    pixart_hires_cmd_t cmd;
+    const char *obj_path;
+    const char *hid_dev_arg;
+    uint32_t hid_id;
+    bool force;
+    bool verbose;
+} pixart_hires_cli_t;
+
 /* -------------------- Pure functional core -------------------- */
 
 static uint16_t read_u16_le(const uint8_t *p) {
@@ -153,9 +170,10 @@ bool pixart_hires_pin_name_matches(const char *entry_name, uint32_t *hid_id_out)
 bool pixart_hires_elf_patch_hid_id(uint8_t *elf, size_t elf_len, int32_t hid_id) {
     if (!elf || elf_len < 64U || hid_id <= 0) return false;
 
-    /* ELF64 header magic, class=ELFCLASS64 (2), data=ELFDATA2LSB (1). */
+    /* ELF64 header magic, class=ELFCLASS64 (2), data=ELFDATA2LSB (1), machine=EM_BPF (247). */
     if (elf[0] != 0x7FU || elf[1] != 'E' || elf[2] != 'L' || elf[3] != 'F') return false;
     if (elf[4] != 2U || elf[5] != 1U) return false;
+    if (read_u16_le(elf + 18U) != 247U) return false;
 
     uint64_t e_shoff = read_u64_le(elf + 40U);
     uint16_t e_shentsize = read_u16_le(elf + 58U);
@@ -233,6 +251,100 @@ pixart_hires_sync_state_t pixart_hires_classify_status(const pixart_hires_snapsh
     return PIXART_HIRES_INCOMPLETE;
 }
 
+bool pixart_hires_parse_cli(int argc, const char *const *argv,
+                            pixart_hires_cli_t *out,
+                            const char **err_msg_out,
+                            const char **err_tok_out) {
+    if (err_msg_out) *err_msg_out = NULL;
+    if (err_tok_out) *err_tok_out = NULL;
+    if (!out || argc < 2 || !argv || !argv[1]) return false;
+
+    memset(out, 0, sizeof(*out));
+    out->obj_path = PIXART_HIRES_BPF_PATH;
+
+    const char *cmd = argv[1];
+    if (strcmp(cmd, "-h") == 0 || strcmp(cmd, "--help") == 0) {
+        out->cmd = PIXART_HIRES_CMD_HELP;
+        return true;
+    } else if (strcmp(cmd, "attach") == 0) {
+        out->cmd = PIXART_HIRES_CMD_ATTACH;
+    } else if (strcmp(cmd, "unload") == 0) {
+        out->cmd = PIXART_HIRES_CMD_UNLOAD;
+    } else if (strcmp(cmd, "status") == 0) {
+        out->cmd = PIXART_HIRES_CMD_STATUS;
+    } else if (strcmp(cmd, "uninstall") == 0) {
+        out->cmd = PIXART_HIRES_CMD_UNINSTALL;
+    } else {
+        if (err_msg_out) *err_msg_out = "unknown command";
+        if (err_tok_out) *err_tok_out = cmd;
+        return false;
+    }
+
+    for (int i = 2; i < argc; i++) {
+        const char *arg = argv[i];
+        if (!arg) {
+            if (err_msg_out) *err_msg_out = "unknown option";
+            if (err_tok_out) *err_tok_out = "";
+            return false;
+        }
+        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
+            out->cmd = PIXART_HIRES_CMD_HELP;
+            return true;
+        } else if (strcmp(arg, "--hid-dev") == 0) {
+            if (i + 1 >= argc || !argv[i + 1]) {
+                if (err_msg_out) *err_msg_out = "missing argument for";
+                if (err_tok_out) *err_tok_out = arg;
+                return false;
+            }
+            out->hid_dev_arg = argv[++i];
+        } else if (strcmp(arg, "--obj") == 0) {
+            if (out->cmd != PIXART_HIRES_CMD_ATTACH) {
+                if (err_msg_out) *err_msg_out = "option only valid for attach";
+                if (err_tok_out) *err_tok_out = arg;
+                return false;
+            }
+            if (i + 1 >= argc || !argv[i + 1]) {
+                if (err_msg_out) *err_msg_out = "missing argument for";
+                if (err_tok_out) *err_tok_out = arg;
+                return false;
+            }
+            out->obj_path = argv[++i];
+        } else if (strcmp(arg, "--force") == 0) {
+            if (out->cmd != PIXART_HIRES_CMD_ATTACH) {
+                if (err_msg_out) *err_msg_out = "option only valid for attach";
+                if (err_tok_out) *err_tok_out = arg;
+                return false;
+            }
+            out->force = true;
+        } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--verbose") == 0) {
+            if (out->cmd != PIXART_HIRES_CMD_ATTACH) {
+                if (err_msg_out) *err_msg_out = "option only valid for attach";
+                if (err_tok_out) *err_tok_out = arg;
+                return false;
+            }
+            out->verbose = true;
+        } else {
+            if (err_msg_out) *err_msg_out = "unknown option";
+            if (err_tok_out) *err_tok_out = arg;
+            return false;
+        }
+    }
+
+    if (out->hid_dev_arg) {
+        uint32_t hid_id = 0U;
+        if (!pixart_hires_parse_hid_devname(out->hid_dev_arg, &hid_id)) {
+            if (err_msg_out) {
+                *err_msg_out = "unsupported HID device (expected 0018:093A:0274.XXXX)";
+            }
+            if (err_tok_out) *err_tok_out = out->hid_dev_arg;
+            return false;
+        }
+        out->hid_id = hid_id;
+    }
+
+    return true;
+}
+
 /* -------------------- Imperative OS shell -------------------- */
 
 #ifndef TPP_PIXART_HIRES_NO_MAIN
@@ -294,8 +406,11 @@ static bool load_libbpf(libbpf_api_t *api) {
 }
 
 static void sleep_ns(long ns) {
-    struct timespec req = { .tv_sec = 0, .tv_nsec = ns };
-    (void)nanosleep(&req, NULL);
+    struct timespec req = { .tv_sec = ns / 1000000000L, .tv_nsec = ns % 1000000000L };
+    struct timespec rem = { 0, 0 };
+    while (nanosleep(&req, &rem) < 0 && errno == EINTR) {
+        req = rem;
+    }
 }
 
 static bool try_lock_hidraw(int fd) {
@@ -322,8 +437,12 @@ static bool hid_set_feature(int fd, const uint8_t *buf, size_t len) {
     uint8_t tmp[16];
     if (len == 0U || len > sizeof(tmp)) return false;
     for (int attempt = 0; attempt < PIXART_HIRES_IOCTL_RETRIES; attempt++) {
-        memcpy(tmp, buf, len);
-        if (ioctl(fd, HIDIOCSFEATURE(len), tmp) >= 0) return true;
+        int r;
+        do {
+            memcpy(tmp, buf, len);
+            r = ioctl(fd, HIDIOCSFEATURE(len), tmp);
+        } while (r < 0 && errno == EINTR);
+        if (r >= 0) return true;
         if (errno == ENODEV || errno == EBADF || errno == EACCES || errno == EPERM) return false;
         if (attempt + 1 < PIXART_HIRES_IOCTL_RETRIES) sleep_ns(PIXART_HIRES_IOCTL_SLEEP_NS);
     }
@@ -331,12 +450,18 @@ static bool hid_set_feature(int fd, const uint8_t *buf, size_t len) {
 }
 
 static bool hid_get_feature(int fd, uint8_t report_id, uint8_t *buf, size_t len) {
-    if (len == 0U) return false;
+    if (len == 0U || len > 16U) return false;
     for (int attempt = 0; attempt < PIXART_HIRES_IOCTL_RETRIES; attempt++) {
-        memset(buf, 0, len);
-        buf[0] = report_id;
-        if (ioctl(fd, HIDIOCGFEATURE(len), buf) >= 0) return true;
-        if (errno == ENODEV || errno == EBADF || errno == EACCES || errno == EPERM) return false;
+        int r;
+        do {
+            memset(buf, 0, len);
+            buf[0] = report_id;
+            r = ioctl(fd, HIDIOCGFEATURE(len), buf);
+        } while (r < 0 && errno == EINTR);
+        if (r >= (int)len) return true;
+        if (r < 0 && (errno == ENODEV || errno == EBADF || errno == EACCES || errno == EPERM)) {
+            return false;
+        }
         if (attempt + 1 < PIXART_HIRES_IOCTL_RETRIES) sleep_ns(PIXART_HIRES_IOCTL_SLEEP_NS);
     }
     return false;
@@ -371,6 +496,18 @@ static bool read_nav_dims_locked(int fd, uint32_t *w_out, uint32_t *h_out) {
     *w_out = ((uint32_t)w_hi << 8U) | (uint32_t)w_lo;
     *h_out = ((uint32_t)h_hi << 8U) | (uint32_t)h_lo;
     return true;
+}
+
+static bool write_nav_dims_locked(int fd, uint32_t width, uint32_t height) {
+    /* Write low byte first; high byte latches the 16-bit dimension in PixArt RAM. */
+    return write_user_reg(fd, PIXART_HIRES_USER_BANK_NAV, PIXART_HIRES_REG_WIDTH_LO,
+                          (uint8_t)(width & 0xFFU)) &&
+           write_user_reg(fd, PIXART_HIRES_USER_BANK_NAV, PIXART_HIRES_REG_WIDTH_HI,
+                          (uint8_t)((width >> 8U) & 0xFFU)) &&
+           write_user_reg(fd, PIXART_HIRES_USER_BANK_NAV, PIXART_HIRES_REG_HEIGHT_LO,
+                          (uint8_t)(height & 0xFFU)) &&
+           write_user_reg(fd, PIXART_HIRES_USER_BANK_NAV, PIXART_HIRES_REG_HEIGHT_HI,
+                          (uint8_t)((height >> 8U) & 0xFFU));
 }
 
 static bool discover_pixart_hid_dev(char *dev_name_out, size_t cap, uint32_t *hid_id_out) {
@@ -448,14 +585,7 @@ static bool restore_pixart_stock_ram(const char *hid_dev) {
         goto out;
     }
 
-    if (!write_user_reg(fd, PIXART_HIRES_USER_BANK_NAV, PIXART_HIRES_REG_WIDTH_LO,
-                        (uint8_t)(PIXART_HIRES_STOCK_WIDTH & 0xFFU)) ||
-        !write_user_reg(fd, PIXART_HIRES_USER_BANK_NAV, PIXART_HIRES_REG_WIDTH_HI,
-                        (uint8_t)((PIXART_HIRES_STOCK_WIDTH >> 8U) & 0xFFU)) ||
-        !write_user_reg(fd, PIXART_HIRES_USER_BANK_NAV, PIXART_HIRES_REG_HEIGHT_LO,
-                        (uint8_t)(PIXART_HIRES_STOCK_HEIGHT & 0xFFU)) ||
-        !write_user_reg(fd, PIXART_HIRES_USER_BANK_NAV, PIXART_HIRES_REG_HEIGHT_HI,
-                        (uint8_t)((PIXART_HIRES_STOCK_HEIGHT >> 8U) & 0xFFU))) {
+    if (!write_nav_dims_locked(fd, PIXART_HIRES_STOCK_WIDTH, PIXART_HIRES_STOCK_HEIGHT)) {
         goto out;
     }
 
@@ -534,12 +664,25 @@ static bool read_rdesc_mt_max(const char *hid_dev, uint32_t *x_max_out, uint32_t
     int n = snprintf(path, sizeof(path), "/sys/bus/hid/devices/%s/report_descriptor", hid_dev);
     if (n <= 0 || (size_t)n >= sizeof(path)) return false;
 
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return false;
     uint8_t buf[PIXART_HIRES_RDESC_LEN + 1U];
-    ssize_t r = read(fd, buf, sizeof(buf));
+    size_t off = 0U;
+    while (off < sizeof(buf)) {
+        ssize_t r = read(fd, buf + off, sizeof(buf) - off);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        if (r == 0) break;
+        off += (size_t)r;
+    }
     close(fd);
-    if (r != (ssize_t)PIXART_HIRES_RDESC_LEN) return false;
+    if (off != PIXART_HIRES_RDESC_LEN) return false;
 
     unsigned int x = 0U, y = 0U;
     if (!pixart_hires_rdesc_read_logical_max(buf, PIXART_HIRES_RDESC_LEN, &x, &y)) return false;
@@ -608,19 +751,36 @@ static void gather_snapshot(const char *hid_dev, uint32_t hid_id, bool allow_rde
 }
 
 static uint8_t *read_entire_file(const char *path, size_t *len_out) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return NULL;
 
     struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > 4 * 1024 * 1024) {
+    if (fstat(fd, &st) != 0) {
+        int err = errno;
         close(fd);
+        errno = err;
+        return NULL;
+    }
+    if (st.st_size <= 0) {
+        close(fd);
+        errno = EINVAL;
+        return NULL;
+    }
+    if (st.st_size > 4 * 1024 * 1024) {
+        close(fd);
+        errno = EFBIG;
         return NULL;
     }
 
     size_t sz = (size_t)st.st_size;
     uint8_t *buf = (uint8_t *)malloc(sz);
     if (!buf) {
+        int err = errno;
         close(fd);
+        errno = err;
         return NULL;
     }
 
@@ -629,8 +789,10 @@ static uint8_t *read_entire_file(const char *path, size_t *len_out) {
         ssize_t r = read(fd, buf + off, sz - off);
         if (r < 0) {
             if (errno == EINTR) continue;
+            int err = errno;
             free(buf);
             close(fd);
+            errno = err;
             return NULL;
         }
         if (r == 0) break;
@@ -639,6 +801,7 @@ static uint8_t *read_entire_file(const char *path, size_t *len_out) {
     close(fd);
     if (off != sz) {
         free(buf);
+        errno = EIO;
         return NULL;
     }
     *len_out = sz;
@@ -678,12 +841,28 @@ static bool resolve_target_hid(const char *hid_dev_arg, char *dev_out, size_t ca
 }
 
 static bool write_sysfs_string(const char *path, const char *val) {
-    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    int fd;
+    do {
+        fd = open(path, O_WRONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return false;
     size_t len = strlen(val);
-    ssize_t w = write(fd, val, len);
+    size_t off = 0U;
+    while (off < len) {
+        ssize_t w = write(fd, val + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        if (w == 0) {
+            close(fd);
+            return false;
+        }
+        off += (size_t)w;
+    }
     close(fd);
-    return w == (ssize_t)len;
+    return true;
 }
 
 /* Rebind parent i2c-hid driver so Linux re-reads the firmware report descriptor after RAM restore. */
@@ -728,8 +907,15 @@ out:
 static int cmd_unload(const char *hid_dev_arg, bool quiet_if_absent) {
     char hid_dev[PIXART_HIRES_PATH_MAX];
     uint32_t hid_id = 0U;
-    bool has_dev = hid_dev_arg ? resolve_target_hid(hid_dev_arg, hid_dev, sizeof(hid_dev), &hid_id)
-                               : discover_pixart_hid_dev(hid_dev, sizeof(hid_dev), &hid_id);
+    bool has_dev = false;
+    if (hid_dev_arg) {
+        if (!resolve_target_hid(hid_dev_arg, hid_dev, sizeof(hid_dev), &hid_id)) {
+            return 1;
+        }
+        has_dev = true;
+    } else {
+        has_dev = discover_pixart_hid_dev(hid_dev, sizeof(hid_dev), &hid_id);
+    }
 
     int removed = remove_pins(0U);
     if (removed < 0) {
@@ -825,15 +1011,15 @@ static int cmd_attach(const char *obj_path, const char *hid_dev_arg, bool force)
         bool has_pin_info = false;
         bool pin_present = check_pin_present(hid_id, &has_pin_info);
         if (has_pin_info && pin_present) {
-            uint32_t ex = 0U, ey = 0U;
-            if (read_evdev_mt_max(hid_dev, &ex, &ey) &&
-                ex == PIXART_HIRES_TARGET_X_MAX && ey == PIXART_HIRES_TARGET_Y_MAX) {
+            pixart_hires_snapshot_t cur;
+            gather_snapshot(hid_dev, hid_id, false, &cur, NULL);
+            if (pixart_hires_classify_status(&cur) == PIXART_HIRES_SYNC_8X) {
                 if (g_verbose) {
                     printf("Already attached to %s (%s)\n", hid_dev, pin_path);
                 }
                 return 0;
             }
-            /* Pin exists for this hid_id but descriptor is not 8x: unlink stale pin and retry. */
+            /* Pin exists for this hid_id but evdev/RAM are not synced at 8x: unlink and retry. */
             (void)unlink(pin_path);
         }
     }
@@ -1020,50 +1206,49 @@ static int cmd_uninstall(const char *hid_dev_arg) {
     return rc;
 }
 
-static void print_usage(const char *prog) {
-    fprintf(stderr,
+static void print_usage(FILE *out, const char *prog) {
+    fprintf(out,
             "Usage:\n"
             "  %s attach [--obj PATH] [--hid-dev 0018:093A:0274.XXXX] [--force] [-v]\n"
             "  %s unload [--hid-dev 0018:093A:0274.XXXX]\n"
             "  %s status [--hid-dev 0018:093A:0274.XXXX]\n"
-            "  %s uninstall [--hid-dev 0018:093A:0274.XXXX]\n",
-            prog, prog, prog, prog);
+            "  %s uninstall [--hid-dev 0018:093A:0274.XXXX]\n"
+            "  %s -h | --help\n",
+            prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
-        print_usage(argv[0]);
+    pixart_hires_cli_t cli;
+    const char *err_msg = NULL;
+    const char *err_tok = NULL;
+    if (!pixart_hires_parse_cli(argc, (const char *const *)argv, &cli, &err_msg, &err_tok)) {
+        if (err_msg && err_tok) {
+            fprintf(stderr, "error: %s '%s'\n", err_msg, err_tok);
+        } else if (err_msg) {
+            fprintf(stderr, "error: %s\n", err_msg);
+        }
+        print_usage(stderr, argv[0]);
         return 2;
     }
 
-    const char *cmd = argv[1];
-    const char *obj_path = PIXART_HIRES_BPF_PATH;
-    const char *hid_dev_arg = NULL;
-    bool force = false;
-
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--obj") == 0 && i + 1 < argc) {
-            obj_path = argv[++i];
-        } else if (strcmp(argv[i], "--hid-dev") == 0 && i + 1 < argc) {
-            hid_dev_arg = argv[++i];
-        } else if (strcmp(argv[i], "--force") == 0) {
-            force = true;
-        } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
-            g_verbose = true;
-        } else {
-            fprintf(stderr, "error: unknown option '%s'\n", argv[i]);
-            print_usage(argv[0]);
-            return 2;
-        }
+    if (cli.cmd == PIXART_HIRES_CMD_HELP) {
+        print_usage(stdout, argv[0]);
+        return 0;
     }
 
-    if (strcmp(cmd, "attach") == 0) return cmd_attach(obj_path, hid_dev_arg, force);
-    if (strcmp(cmd, "unload") == 0) return cmd_unload(hid_dev_arg, false);
-    if (strcmp(cmd, "status") == 0) return cmd_status(hid_dev_arg);
-    if (strcmp(cmd, "uninstall") == 0) return cmd_uninstall(hid_dev_arg);
-
-    fprintf(stderr, "error: unknown command '%s'\n", cmd);
-    print_usage(argv[0]);
+    g_verbose = cli.verbose;
+    switch (cli.cmd) {
+        case PIXART_HIRES_CMD_ATTACH:
+            return cmd_attach(cli.obj_path, cli.hid_dev_arg, cli.force);
+        case PIXART_HIRES_CMD_UNLOAD:
+            return cmd_unload(cli.hid_dev_arg, false);
+        case PIXART_HIRES_CMD_STATUS:
+            return cmd_status(cli.hid_dev_arg);
+        case PIXART_HIRES_CMD_UNINSTALL:
+            return cmd_uninstall(cli.hid_dev_arg);
+        case PIXART_HIRES_CMD_HELP:
+            return 0;
+    }
     return 2;
 }
 

@@ -118,6 +118,8 @@ static void test_rdesc_patch_and_fail_closed(void) {
                               PIXART_HIRES_LOGICAL_VAL_DELTA;
     buf[last_y_val] ^= 0x01U;
     memcpy(mutated_copy, buf, sizeof(buf));
+    CHECK(pixart_hires_rdesc_read_logical_max(NULL, PIXART_HIRES_RDESC_LEN, &rx, &ry) == 0);
+    CHECK(pixart_hires_rdesc_patch_8x(NULL, PIXART_HIRES_RDESC_LEN) == 0);
     CHECK(pixart_hires_rdesc_read_logical_max(buf, sizeof(buf), &rx, &ry) == 0);
     CHECK(pixart_hires_rdesc_patch_8x(buf, sizeof(buf)) == 0);
     CHECK(memcmp(buf, mutated_copy, sizeof(buf)) == 0);
@@ -178,6 +180,13 @@ static void test_elf_hid_id_patch_on_compiled_bpf_object(const char *bpf_obj_pat
     memcpy(bad_magic, orig, sizeof(bad_magic));
     bad_magic[0] = 0x00U;
     CHECK(pixart_hires_elf_patch_hid_id(bad_magic, sizeof(bad_magic), 2) == false);
+
+    uint8_t bad_machine[128];
+    memcpy(bad_machine, orig, sizeof(bad_machine));
+    /* Overwrite e_machine (offset 18) from EM_BPF (247) to EM_X86_64 (62). */
+    bad_machine[18] = 62U;
+    bad_machine[19] = 0U;
+    CHECK(pixart_hires_elf_patch_hid_id(bad_machine, sizeof(bad_machine), 2) == false);
 
     uint8_t oob_shoff[128];
     memcpy(oob_shoff, orig, sizeof(oob_shoff));
@@ -268,6 +277,14 @@ static void test_status_classification_matrix(void) {
     };
     CHECK(pixart_hires_classify_status(&s) == PIXART_HIRES_MISMATCH);
 
+    /* Stale pin present while evdev is 1x and RAM is unreadable. */
+    s = (pixart_hires_snapshot_t){
+        .has_pin_info = true, .pin_present = true,
+        .has_evdev = true, .evdev_x_max = 1337U, .evdev_y_max = 876U,
+        .has_ram = false,
+    };
+    CHECK(pixart_hires_classify_status(&s) == PIXART_HIRES_MISMATCH);
+
     /* Partial non-root visibility: RAM readable via uaccess, evdev/pin unreadable. */
     s = (pixart_hires_snapshot_t){
         .has_pin_info = false,
@@ -277,6 +294,112 @@ static void test_status_classification_matrix(void) {
     CHECK(pixart_hires_classify_status(&s) == PIXART_HIRES_INCOMPLETE);
 }
 
+static void test_cli_parsing(void) {
+    pixart_hires_cli_t cli;
+    const char *err_msg = NULL;
+    const char *err_tok = NULL;
+
+    /* Valid attach with all options. */
+    static const char *const argv_attach[] = {
+        "tpp-pixart-hires", "attach", "--obj", "/tmp/x.bpf.o",
+        "--hid-dev", "0018:093A:0274.0002", "--force", "-v",
+    };
+    CHECK(pixart_hires_parse_cli(8, argv_attach, &cli, &err_msg, &err_tok));
+    CHECK(cli.cmd == PIXART_HIRES_CMD_ATTACH);
+    CHECK(strcmp(cli.obj_path, "/tmp/x.bpf.o") == 0);
+    CHECK(strcmp(cli.hid_dev_arg, "0018:093A:0274.0002") == 0);
+    CHECK(cli.hid_id == 2U && cli.force && cli.verbose);
+
+    /* Valid attach defaults and --verbose alias. */
+    static const char *const argv_attach_def[] = { "tpp-pixart-hires", "attach", "--verbose" };
+    CHECK(pixart_hires_parse_cli(3, argv_attach_def, &cli, &err_msg, &err_tok));
+    CHECK(cli.cmd == PIXART_HIRES_CMD_ATTACH);
+    CHECK(strcmp(cli.obj_path, PIXART_HIRES_BPF_PATH) == 0);
+    CHECK(cli.hid_dev_arg == NULL && !cli.force && cli.verbose);
+
+    /* Valid unload, status, uninstall with and without --hid-dev. */
+    static const char *const argv_unload[] = {
+        "tpp-pixart-hires", "unload", "--hid-dev", "0018:093a:0274.000f",
+    };
+    CHECK(pixart_hires_parse_cli(4, argv_unload, &cli, &err_msg, &err_tok));
+    CHECK(cli.cmd == PIXART_HIRES_CMD_UNLOAD && cli.hid_id == 15U);
+
+    static const char *const argv_status[] = { "tpp-pixart-hires", "status" };
+    CHECK(pixart_hires_parse_cli(2, argv_status, &cli, &err_msg, &err_tok));
+    CHECK(cli.cmd == PIXART_HIRES_CMD_STATUS && cli.hid_dev_arg == NULL);
+
+    static const char *const argv_uninstall[] = { "tpp-pixart-hires", "uninstall" };
+    CHECK(pixart_hires_parse_cli(2, argv_uninstall, &cli, &err_msg, &err_tok));
+    CHECK(cli.cmd == PIXART_HIRES_CMD_UNINSTALL && cli.hid_dev_arg == NULL);
+
+    /* Help flags (top-level and after subcommand, even with invalid --hid-dev). */
+    static const char *const argv_h[] = { "tpp-pixart-hires", "-h" };
+    CHECK(pixart_hires_parse_cli(2, argv_h, &cli, &err_msg, &err_tok));
+    CHECK(cli.cmd == PIXART_HIRES_CMD_HELP);
+
+    static const char *const argv_sub_help[] = {
+        "tpp-pixart-hires", "attach", "--hid-dev", "bad", "--help",
+    };
+    CHECK(pixart_hires_parse_cli(5, argv_sub_help, &cli, &err_msg, &err_tok));
+    CHECK(cli.cmd == PIXART_HIRES_CMD_HELP);
+
+    /* Empty argv. */
+    static const char *const argv_empty[] = { "tpp-pixart-hires" };
+    CHECK(!pixart_hires_parse_cli(1, argv_empty, &cli, &err_msg, &err_tok));
+    CHECK(err_msg == NULL);
+
+    /* Unknown command. */
+    static const char *const argv_bad_cmd[] = { "tpp-pixart-hires", "bogus" };
+    CHECK(!pixart_hires_parse_cli(2, argv_bad_cmd, &cli, &err_msg, &err_tok));
+    CHECK(err_msg && strcmp(err_msg, "unknown command") == 0);
+    CHECK(err_tok && strcmp(err_tok, "bogus") == 0);
+
+    /* Missing option values. */
+    static const char *const argv_missing_obj[] = { "tpp-pixart-hires", "attach", "--obj" };
+    CHECK(!pixart_hires_parse_cli(3, argv_missing_obj, &cli, &err_msg, &err_tok));
+    CHECK(err_msg && strcmp(err_msg, "missing argument for") == 0);
+    CHECK(err_tok && strcmp(err_tok, "--obj") == 0);
+
+    static const char *const argv_missing_dev[] = { "tpp-pixart-hires", "status", "--hid-dev" };
+    CHECK(!pixart_hires_parse_cli(3, argv_missing_dev, &cli, &err_msg, &err_tok));
+    CHECK(err_msg && strcmp(err_msg, "missing argument for") == 0);
+    CHECK(err_tok && strcmp(err_tok, "--hid-dev") == 0);
+
+    /* Attach-only flags rejected on non-attach subcommands. */
+    static const char *const argv_status_force[] = { "tpp-pixart-hires", "status", "--force" };
+    CHECK(!pixart_hires_parse_cli(3, argv_status_force, &cli, &err_msg, &err_tok));
+    CHECK(err_msg && strcmp(err_msg, "option only valid for attach") == 0);
+
+    static const char *const argv_unload_obj[] = {
+        "tpp-pixart-hires", "unload", "--obj", "/tmp/x.bpf.o",
+    };
+    CHECK(!pixart_hires_parse_cli(4, argv_unload_obj, &cli, &err_msg, &err_tok));
+    CHECK(err_msg && strcmp(err_msg, "option only valid for attach") == 0);
+
+    static const char *const argv_uninstall_v[] = { "tpp-pixart-hires", "uninstall", "-v" };
+    CHECK(!pixart_hires_parse_cli(3, argv_uninstall_v, &cli, &err_msg, &err_tok));
+    CHECK(err_msg && strcmp(err_msg, "option only valid for attach") == 0);
+
+    /* Unknown option. */
+    static const char *const argv_unknown_opt[] = { "tpp-pixart-hires", "status", "--nope" };
+    CHECK(!pixart_hires_parse_cli(3, argv_unknown_opt, &cli, &err_msg, &err_tok));
+    CHECK(err_msg && strcmp(err_msg, "unknown option") == 0);
+
+    /* Invalid --hid-dev rejected across subcommands in the pure parser. */
+    static const char *const argv_bad_dev_unload[] = {
+        "tpp-pixart-hires", "unload", "--hid-dev", "typo",
+    };
+    CHECK(!pixart_hires_parse_cli(4, argv_bad_dev_unload, &cli, &err_msg, &err_tok));
+    CHECK(err_msg && strstr(err_msg, "unsupported HID device") != NULL);
+    CHECK(err_tok && strcmp(err_tok, "typo") == 0);
+
+    static const char *const argv_bad_dev_uninstall[] = {
+        "tpp-pixart-hires", "uninstall", "--hid-dev", "0018:093A:0274.0000",
+    };
+    CHECK(!pixart_hires_parse_cli(4, argv_bad_dev_uninstall, &cli, &err_msg, &err_tok));
+    CHECK(err_msg && strstr(err_msg, "unsupported HID device") != NULL);
+}
+
 int main(int argc, char **argv) {
     const char *bpf_obj = (argc >= 2) ? argv[1] : "./pixart_pixa3854_hires.bpf.o";
 
@@ -284,6 +407,7 @@ int main(int argc, char **argv) {
     test_elf_hid_id_patch_on_compiled_bpf_object(bpf_obj);
     test_hid_devname_and_pin_name_parsing();
     test_status_classification_matrix();
+    test_cli_parsing();
 
     if (g_failures != 0) {
         fprintf(stderr, "FAILED: %d check(s) failed\n", g_failures);

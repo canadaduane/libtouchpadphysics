@@ -73,7 +73,7 @@ struct pixart_hires_bpf_state {
     __s32 last_hw_err;
 };
 
-struct pixart_hires_bpf_state state = {};
+struct pixart_hires_bpf_state state = { 0 };
 
 static __always_inline int read_user_reg(struct hid_bpf_ctx *ctx, __u8 bank, __u8 addr,
                                          __u8 *val_out) {
@@ -95,8 +95,8 @@ static __always_inline int read_user_reg(struct hid_bpf_ctx *ctx, __u8 bank, __u
     buf[3] = 0x00;
 
     ret = hid_bpf_hw_request(ctx, buf, sizeof(buf), HID_FEATURE_REPORT, HID_REQ_GET_REPORT);
-    if (ret < 0)
-        return ret;
+    if (ret < (int)sizeof(buf))
+        return (ret < 0) ? ret : -5;
 
     *val_out = buf[3];
     return 0;

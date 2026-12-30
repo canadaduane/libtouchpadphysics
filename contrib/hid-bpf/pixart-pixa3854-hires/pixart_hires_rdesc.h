@@ -44,6 +44,33 @@
 #define PIXART_HIRES_Y_SIG_OFF0         144U
 #define PIXART_HIRES_LOGICAL_VAL_DELTA  4U /* bytes from Physical Max tag to u32 Logical Max value */
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(PIXART_HIRES_STOCK_WIDTH == PIXART_HIRES_STOCK_X_MAX + 1U,
+               "stock width must equal stock X max + 1");
+_Static_assert(PIXART_HIRES_STOCK_HEIGHT == PIXART_HIRES_STOCK_Y_MAX + 1U,
+               "stock height must equal stock Y max + 1");
+_Static_assert(PIXART_HIRES_TARGET_WIDTH == PIXART_HIRES_TARGET_X_MAX + 1U,
+               "target width must equal target X max + 1");
+_Static_assert(PIXART_HIRES_TARGET_HEIGHT == PIXART_HIRES_TARGET_Y_MAX + 1U,
+               "target height must equal target Y max + 1");
+_Static_assert(PIXART_HIRES_STOCK_WIDTH <= 0xFFFFU && PIXART_HIRES_STOCK_HEIGHT <= 0xFFFFU &&
+               PIXART_HIRES_TARGET_WIDTH <= 0xFFFFU && PIXART_HIRES_TARGET_HEIGHT <= 0xFFFFU,
+               "User Bank 2 dimensions must fit in 16-bit registers");
+_Static_assert(PIXART_HIRES_FINGER_COUNT > 0U, "at least one finger slot is required");
+_Static_assert(PIXART_HIRES_LOGICAL_VAL_DELTA == 4U,
+               "Logical Max value must immediately follow the 4-byte signature");
+_Static_assert(PIXART_HIRES_X_SIG_OFF0 + PIXART_HIRES_LOGICAL_VAL_DELTA + 4U <=
+               PIXART_HIRES_Y_SIG_OFF0,
+               "X signature and Logical Max must precede Y field");
+_Static_assert(PIXART_HIRES_Y_SIG_OFF0 + PIXART_HIRES_LOGICAL_VAL_DELTA + 4U <=
+               PIXART_HIRES_X_SIG_OFF0 + PIXART_HIRES_FINGER_STRIDE,
+               "Y signature and Logical Max must fit within finger stride");
+_Static_assert(PIXART_HIRES_Y_SIG_OFF0 +
+               (PIXART_HIRES_FINGER_COUNT - 1U) * PIXART_HIRES_FINGER_STRIDE +
+               PIXART_HIRES_LOGICAL_VAL_DELTA + 4U <= PIXART_HIRES_RDESC_LEN,
+               "all finger slots must fit inside PIXART_HIRES_RDESC_LEN");
+#endif
+
 /* Read the uniform X/Y Logical Maximum across all 5 finger slots of a 687-byte PIXA3854
  * report descriptor. Returns 1 if all 5 slots match the Physical Max signature and share
  * one Logical Max pair, 0 otherwise.
@@ -125,13 +152,13 @@ static __inline__ int pixart_hires_rdesc_patch_8x(unsigned char *rdesc, unsigned
 
         rdesc[xv + 0U] = (unsigned char)(PIXART_HIRES_TARGET_X_MAX & 0xFFU);
         rdesc[xv + 1U] = (unsigned char)((PIXART_HIRES_TARGET_X_MAX >> 8U) & 0xFFU);
-        rdesc[xv + 2U] = 0x00U;
-        rdesc[xv + 3U] = 0x00U;
+        rdesc[xv + 2U] = (unsigned char)((PIXART_HIRES_TARGET_X_MAX >> 16U) & 0xFFU);
+        rdesc[xv + 3U] = (unsigned char)((PIXART_HIRES_TARGET_X_MAX >> 24U) & 0xFFU);
 
         rdesc[yv + 0U] = (unsigned char)(PIXART_HIRES_TARGET_Y_MAX & 0xFFU);
         rdesc[yv + 1U] = (unsigned char)((PIXART_HIRES_TARGET_Y_MAX >> 8U) & 0xFFU);
-        rdesc[yv + 2U] = 0x00U;
-        rdesc[yv + 3U] = 0x00U;
+        rdesc[yv + 2U] = (unsigned char)((PIXART_HIRES_TARGET_Y_MAX >> 16U) & 0xFFU);
+        rdesc[yv + 3U] = (unsigned char)((PIXART_HIRES_TARGET_Y_MAX >> 24U) & 0xFFU);
     }
     return 1;
 }
