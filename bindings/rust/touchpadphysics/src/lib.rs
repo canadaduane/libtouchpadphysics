@@ -1,10 +1,15 @@
+//! Safe Rust bindings to `libtouchpadphysics` with zero external system dependencies.
+//!
+//! Provides [`Engine`] for VSync-paced touchpad physics, [`EvdevDecoder`] for pure Type B
+//! multitouch decoding, and Linux `evdev` ioctl helpers for capability probing and slot sync.
+
 mod evdev;
 mod inline_buf;
 
 use core::fmt;
 use core::iter::FusedIterator;
 use core::mem::MaybeUninit;
-use core::ops::{BitAnd, BitOr, BitOrAssign};
+use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 use core::ptr::NonNull;
 
 use touchpadphysics_sys as sys;
@@ -12,6 +17,7 @@ use touchpadphysics_sys as sys;
 pub use evdev::*;
 use inline_buf::{InlineBuf, InlineBufIntoIter};
 
+pub const MAX_CONTACTS: usize = sys::TPP_MAX_CONTACTS;
 pub const BTN_LEFT: u32 = sys::TPP_BTN_LEFT;
 pub const BTN_RIGHT: u32 = sys::TPP_BTN_RIGHT;
 pub const BTN_MIDDLE: u32 = sys::TPP_BTN_MIDDLE;
@@ -20,6 +26,84 @@ pub const MAX_LOOKBACK_NS: u64 = sys::TPP_MAX_LOOKBACK_NS;
 pub const MAX_FIRMWARE_DEADBAND_MM: f64 = sys::TPP_MAX_FIRMWARE_DEADBAND_MM;
 pub const MAX_TOUCHDOWN_MM: f64 = sys::TPP_MAX_TOUCHDOWN_MM;
 pub const MAX_REVERSAL_CUSHION_MM: f64 = sys::TPP_MAX_REVERSAL_CUSHION_MM;
+
+macro_rules! bitflags_u32 {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            const ALL = $all:expr;
+            $(
+                $cvis:vis const $cname:ident = $cval:expr;
+            )*
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+        $vis struct $name(u32);
+
+        impl $name {
+            pub const NONE: Self = Self(0);
+            pub const ALL: Self = Self($all);
+            $(
+                $cvis const $cname: Self = Self($cval);
+            )*
+
+            /// Constructs flags from a raw bitmask, clearing any unrecognized bits outside
+            /// [`Self::ALL`].
+            pub const fn from_bits(bits: u32) -> Self {
+                Self(bits & Self::ALL.0)
+            }
+
+            pub const fn bits(self) -> u32 {
+                self.0
+            }
+
+            pub const fn is_empty(self) -> bool {
+                self.0 == 0
+            }
+
+            pub const fn contains(self, other: Self) -> bool {
+                (self.0 & other.0) == other.0
+            }
+        }
+
+        impl BitOr for $name {
+            type Output = Self;
+
+            fn bitor(self, rhs: Self) -> Self::Output {
+                Self(self.0 | rhs.0)
+            }
+        }
+
+        impl BitOrAssign for $name {
+            fn bitor_assign(&mut self, rhs: Self) {
+                self.0 |= rhs.0;
+            }
+        }
+
+        impl BitAnd for $name {
+            type Output = Self;
+
+            fn bitand(self, rhs: Self) -> Self::Output {
+                Self(self.0 & rhs.0)
+            }
+        }
+
+        impl BitAndAssign for $name {
+            fn bitand_assign(&mut self, rhs: Self) {
+                self.0 &= rhs.0;
+            }
+        }
+
+        impl Not for $name {
+            type Output = Self;
+
+            fn not(self) -> Self::Output {
+                Self(!self.0 & Self::ALL.0)
+            }
+        }
+    };
+}
 
 /// Physical touchpad geometry and timing configuration passed to [`Engine::new`] and
 /// [`EvdevDecoder::new`].
@@ -331,55 +415,63 @@ impl ContactState {
     }
 }
 
-/// Bitmask of populated physical geometry and firmware classification fields on [`Contact`].
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
-pub struct ContactFlags(u32);
-
-impl ContactFlags {
-    pub const NONE: Self = Self(0);
-    pub const HAS_SIZE: Self = Self(sys::TPP_CONTACT_HAS_SIZE);
-    pub const HAS_ELLIPSE: Self = Self(sys::TPP_CONTACT_HAS_ELLIPSE);
-    pub const HAS_ORIENTATION: Self = Self(sys::TPP_CONTACT_HAS_ORIENTATION);
-    pub const HAS_PRESSURE: Self = Self(sys::TPP_CONTACT_HAS_PRESSURE);
-    pub const FW_PALM: Self = Self(sys::TPP_CONTACT_FW_PALM);
-    pub const TELEMETRY_MASK: Self = Self(sys::TPP_CONTACT_TELEMETRY_FLAGS_MASK);
-
-    pub const fn from_bits(bits: u32) -> Self {
-        Self(bits)
-    }
-
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    pub const fn contains(self, other: Self) -> bool {
-        (self.0 & other.0) == other.0
+bitflags_u32! {
+    /// Bitmask of populated physical geometry and firmware classification fields on [`Contact`]
+    /// and [`ContactTelemetry`].
+    pub struct ContactFlags {
+        const ALL = sys::TPP_CONTACT_HAS_SIZE | sys::TPP_CONTACT_TELEMETRY_FLAGS_MASK;
+        pub const HAS_SIZE = sys::TPP_CONTACT_HAS_SIZE;
+        pub const HAS_ELLIPSE = sys::TPP_CONTACT_HAS_ELLIPSE;
+        pub const HAS_ORIENTATION = sys::TPP_CONTACT_HAS_ORIENTATION;
+        pub const HAS_PRESSURE = sys::TPP_CONTACT_HAS_PRESSURE;
+        pub const FW_PALM = sys::TPP_CONTACT_FW_PALM;
+        pub const TELEMETRY_MASK = sys::TPP_CONTACT_TELEMETRY_FLAGS_MASK;
     }
 }
 
-impl BitOr for ContactFlags {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self::Output {
-        Self(self.0 | rhs.0)
+fn set_ellipse_fields(
+    flags: &mut u32,
+    major: &mut f64,
+    minor: &mut f64,
+    major_mm: f64,
+    minor_mm: f64,
+) {
+    if major_mm.is_finite() && major_mm > 0.0 && minor_mm.is_finite() && minor_mm > 0.0 {
+        *major = major_mm;
+        *minor = minor_mm;
+        *flags |= sys::TPP_CONTACT_HAS_ELLIPSE;
+    } else {
+        *major = 0.0;
+        *minor = 0.0;
+        *flags &= !sys::TPP_CONTACT_HAS_ELLIPSE;
     }
 }
 
-impl BitOrAssign for ContactFlags {
-    fn bitor_assign(&mut self, rhs: Self) {
-        self.0 |= rhs.0;
+fn set_orientation_field(flags: &mut u32, orientation: &mut f64, orientation_rad: f64) {
+    if orientation_rad.is_finite() {
+        *orientation = orientation_rad;
+        *flags |= sys::TPP_CONTACT_HAS_ORIENTATION;
+    } else {
+        *orientation = 0.0;
+        *flags &= !sys::TPP_CONTACT_HAS_ORIENTATION;
     }
 }
 
-impl BitAnd for ContactFlags {
-    type Output = Self;
+fn set_pressure_field(flags: &mut u32, pressure: &mut f64, value: f64) {
+    if value.is_finite() && value >= 0.0 {
+        *pressure = value;
+        *flags |= sys::TPP_CONTACT_HAS_PRESSURE;
+    } else {
+        *pressure = 0.0;
+        *flags &= !sys::TPP_CONTACT_HAS_PRESSURE;
+    }
+}
 
-    fn bitand(self, rhs: Self) -> Self::Output {
-        Self(self.0 & rhs.0)
+fn set_fw_palm_flag(flags: &mut u32, is_palm: bool) {
+    if is_palm {
+        *flags |= sys::TPP_CONTACT_FW_PALM;
+    } else {
+        *flags &= !sys::TPP_CONTACT_FW_PALM;
     }
 }
 
@@ -394,20 +486,16 @@ impl Contact {
         Self(raw)
     }
 
-    pub fn new(id: i32, state: ContactState, x_mm: f64, y_mm: f64, size: f64) -> Self {
-        let flags = if size.is_finite() && size > 0.0 {
-            sys::TPP_CONTACT_HAS_SIZE
-        } else {
-            0
-        };
+    /// Creates a contact with no optional geometry or pressure metadata populated.
+    pub fn new(id: i32, state: ContactState, x_mm: f64, y_mm: f64) -> Self {
         Self(sys::tpp_contact_t {
             id,
             state: state as u32,
-            flags,
+            flags: 0,
             reserved: 0,
             x_mm,
             y_mm,
-            size,
+            size: 0.0,
             major_mm: 0.0,
             minor_mm: 0.0,
             orientation_rad: 0.0,
@@ -415,31 +503,53 @@ impl Contact {
         })
     }
 
-    pub fn with_ellipse(mut self, major_mm: f64, minor_mm: f64) -> Self {
-        self.0.major_mm = major_mm;
-        self.0.minor_mm = minor_mm;
-        self.0.flags |= sys::TPP_CONTACT_HAS_ELLIPSE;
-        self
-    }
-
-    pub fn with_orientation(mut self, orientation_rad: f64) -> Self {
-        self.0.orientation_rad = orientation_rad;
-        self.0.flags |= sys::TPP_CONTACT_HAS_ORIENTATION;
-        self
-    }
-
-    pub fn with_pressure(mut self, pressure: f64) -> Self {
-        self.0.pressure = pressure;
-        self.0.flags |= sys::TPP_CONTACT_HAS_PRESSURE;
-        self
-    }
-
-    pub fn with_fw_palm(mut self, is_palm: bool) -> Self {
-        if is_palm {
-            self.0.flags |= sys::TPP_CONTACT_FW_PALM;
+    /// Sets normalized contact area when `size` is finite and greater than zero; otherwise clears
+    /// [`ContactFlags::HAS_SIZE`] and zeros the field.
+    pub fn with_size(mut self, size: f64) -> Self {
+        if size.is_finite() && size > 0.0 {
+            self.0.size = size;
+            self.0.flags |= sys::TPP_CONTACT_HAS_SIZE;
         } else {
-            self.0.flags &= !sys::TPP_CONTACT_FW_PALM;
+            self.0.size = 0.0;
+            self.0.flags &= !sys::TPP_CONTACT_HAS_SIZE;
         }
+        self
+    }
+
+    /// Sets physical contact ellipse axes in millimeters when both are finite and greater than
+    /// zero; otherwise clears [`ContactFlags::HAS_ELLIPSE`] and zeros both fields.
+    pub fn with_ellipse(mut self, major_mm: f64, minor_mm: f64) -> Self {
+        set_ellipse_fields(
+            &mut self.0.flags,
+            &mut self.0.major_mm,
+            &mut self.0.minor_mm,
+            major_mm,
+            minor_mm,
+        );
+        self
+    }
+
+    /// Sets ellipse major-axis angle in radians when finite; otherwise clears
+    /// [`ContactFlags::HAS_ORIENTATION`] and zeros the field.
+    pub fn with_orientation(mut self, orientation_rad: f64) -> Self {
+        set_orientation_field(
+            &mut self.0.flags,
+            &mut self.0.orientation_rad,
+            orientation_rad,
+        );
+        self
+    }
+
+    /// Sets calibrated contact pressure when finite and non-negative; otherwise clears
+    /// [`ContactFlags::HAS_PRESSURE`] and zeros the field.
+    pub fn with_pressure(mut self, pressure: f64) -> Self {
+        set_pressure_field(&mut self.0.flags, &mut self.0.pressure, pressure);
+        self
+    }
+
+    /// Sets or clears [`ContactFlags::FW_PALM`].
+    pub fn with_fw_palm(mut self, is_palm: bool) -> Self {
+        set_fw_palm_flag(&mut self.0.flags, is_palm);
         self
     }
 
@@ -463,8 +573,10 @@ impl Contact {
         self.0.y_mm
     }
 
-    pub fn size(&self) -> f64 {
-        self.0.size
+    pub fn size(&self) -> Option<f64> {
+        self.flags()
+            .contains(ContactFlags::HAS_SIZE)
+            .then_some(self.0.size)
     }
 
     pub fn major_mm(&self) -> Option<f64> {
@@ -598,24 +710,54 @@ impl ContactTelemetry {
         &self.0
     }
 
-    pub fn new(
-        contact_id: i32,
-        flags: ContactFlags,
-        sample_time_ns: u64,
-        major_mm: f64,
-        minor_mm: f64,
-        orientation_rad: f64,
-        pressure: f64,
-    ) -> Self {
+    /// Creates an empty telemetry record for `contact_id` sampled at `sample_time_ns`.
+    pub fn new(contact_id: i32, sample_time_ns: u64) -> Self {
         Self(sys::tpp_contact_telemetry_t {
             contact_id,
-            flags: (flags & ContactFlags::TELEMETRY_MASK).bits(),
+            flags: 0,
             sample_time_ns,
+            major_mm: 0.0,
+            minor_mm: 0.0,
+            orientation_rad: 0.0,
+            pressure: 0.0,
+        })
+    }
+
+    /// Sets physical contact ellipse axes in millimeters when both are finite and greater than
+    /// zero; otherwise clears [`ContactFlags::HAS_ELLIPSE`] and zeros both fields.
+    pub fn with_ellipse(mut self, major_mm: f64, minor_mm: f64) -> Self {
+        set_ellipse_fields(
+            &mut self.0.flags,
+            &mut self.0.major_mm,
+            &mut self.0.minor_mm,
             major_mm,
             minor_mm,
+        );
+        self
+    }
+
+    /// Sets ellipse major-axis angle in radians when finite; otherwise clears
+    /// [`ContactFlags::HAS_ORIENTATION`] and zeros the field.
+    pub fn with_orientation(mut self, orientation_rad: f64) -> Self {
+        set_orientation_field(
+            &mut self.0.flags,
+            &mut self.0.orientation_rad,
             orientation_rad,
-            pressure,
-        })
+        );
+        self
+    }
+
+    /// Sets calibrated contact pressure when finite and non-negative; otherwise clears
+    /// [`ContactFlags::HAS_PRESSURE`] and zeros the field.
+    pub fn with_pressure(mut self, pressure: f64) -> Self {
+        set_pressure_field(&mut self.0.flags, &mut self.0.pressure, pressure);
+        self
+    }
+
+    /// Sets or clears [`ContactFlags::FW_PALM`].
+    pub fn with_fw_palm(mut self, is_palm: bool) -> Self {
+        set_fw_palm_flag(&mut self.0.flags, is_palm);
+        self
     }
 
     pub fn contact_id(&self) -> i32 {
@@ -630,20 +772,32 @@ impl ContactTelemetry {
         self.0.sample_time_ns
     }
 
-    pub fn major_mm(&self) -> f64 {
-        self.0.major_mm
+    pub fn major_mm(&self) -> Option<f64> {
+        self.flags()
+            .contains(ContactFlags::HAS_ELLIPSE)
+            .then_some(self.0.major_mm)
     }
 
-    pub fn minor_mm(&self) -> f64 {
-        self.0.minor_mm
+    pub fn minor_mm(&self) -> Option<f64> {
+        self.flags()
+            .contains(ContactFlags::HAS_ELLIPSE)
+            .then_some(self.0.minor_mm)
     }
 
-    pub fn orientation_rad(&self) -> f64 {
-        self.0.orientation_rad
+    pub fn orientation_rad(&self) -> Option<f64> {
+        self.flags()
+            .contains(ContactFlags::HAS_ORIENTATION)
+            .then_some(self.0.orientation_rad)
     }
 
-    pub fn pressure(&self) -> f64 {
-        self.0.pressure
+    pub fn pressure(&self) -> Option<f64> {
+        self.flags()
+            .contains(ContactFlags::HAS_PRESSURE)
+            .then_some(self.0.pressure)
+    }
+
+    pub fn is_fw_palm(&self) -> bool {
+        self.flags().contains(ContactFlags::FW_PALM)
     }
 }
 
@@ -670,11 +824,12 @@ impl Phase {
 }
 
 /// Reason an active or inertial scroll sequence ended in [`Event::ScrollStop`].
+#[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ScrollStopReason {
-    Natural,
-    TouchCaught,
-    Cancelled,
+    Natural = sys::TPP_SCROLL_STOP_NATURAL,
+    TouchCaught = sys::TPP_SCROLL_STOP_TOUCH_CAUGHT,
+    Cancelled = sys::TPP_SCROLL_STOP_CANCELLED,
 }
 
 impl ScrollStopReason {
@@ -687,49 +842,14 @@ impl ScrollStopReason {
     }
 }
 
-/// Bitmask of held keyboard modifiers passed to [`Engine::set_modifiers`].
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
-pub struct Modifiers(u32);
-
-impl Modifiers {
-    pub const NONE: Self = Self(sys::TPP_MOD_NONE);
-    pub const CTRL: Self = Self(sys::TPP_MOD_CTRL);
-    pub const ALT: Self = Self(sys::TPP_MOD_ALT);
-    pub const SUPER: Self = Self(sys::TPP_MOD_SUPER);
-    pub const SHIFT: Self = Self(sys::TPP_MOD_SHIFT);
-
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    pub const fn contains(self, other: Self) -> bool {
-        (self.0 & other.0) == other.0
-    }
-}
-
-impl BitOr for Modifiers {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self::Output {
-        Self(self.0 | rhs.0)
-    }
-}
-
-impl BitOrAssign for Modifiers {
-    fn bitor_assign(&mut self, rhs: Self) {
-        self.0 |= rhs.0;
-    }
-}
-
-impl BitAnd for Modifiers {
-    type Output = Self;
-
-    fn bitand(self, rhs: Self) -> Self::Output {
-        Self(self.0 & rhs.0)
+bitflags_u32! {
+    /// Bitmask of held keyboard modifiers passed to [`Engine::set_modifiers`].
+    pub struct Modifiers {
+        const ALL = sys::TPP_MOD_CTRL | sys::TPP_MOD_ALT | sys::TPP_MOD_SUPER | sys::TPP_MOD_SHIFT;
+        pub const CTRL = sys::TPP_MOD_CTRL;
+        pub const ALT = sys::TPP_MOD_ALT;
+        pub const SUPER = sys::TPP_MOD_SUPER;
+        pub const SHIFT = sys::TPP_MOD_SHIFT;
     }
 }
 
@@ -865,6 +985,7 @@ impl Event {
 }
 
 /// Zero-allocation ordered batch of up to 16 events returned by mutating [`Engine`] methods.
+#[must_use = "dispatch emitted events and check need_vsync_tick"]
 #[derive(Debug, Copy, Clone, Default, PartialEq)]
 pub struct EventBatch {
     events: InlineBuf<Event, { sys::TPP_MAX_EVENTS }>,
@@ -959,7 +1080,7 @@ impl From<sys::tpp_event_batch_t> for EventBatch {
     }
 }
 
-/// Stateful touchpad physics engine producing pointer, button, scroll, and swipe events.
+/// Stateful touchpad physics engine producing pointer, button, scroll, swipe, and pinch events.
 pub struct Engine {
     ptr: NonNull<sys::tpp_engine_t>,
 }
@@ -976,8 +1097,8 @@ impl fmt::Debug for Engine {
 impl Engine {
     /// Creates an engine instance for `dev` and optional `cfg`.
     ///
-    /// Passing `None` applies [`Config::default`]. Returns `None` if `dev` has non-positive or
-    /// non-finite dimensions, or if `cfg` fails [`Config::is_valid`].
+    /// Passing `None` applies [`Config::default`]. Returns `None` if `dev` fails
+    /// [`DeviceInfo::is_valid`] or `cfg` fails [`Config::is_valid`].
     pub fn new(dev: DeviceInfo, cfg: Option<Config>) -> Option<Self> {
         let raw_dev: sys::tpp_device_info_t = dev.into();
         let raw_cfg = cfg.map(sys::tpp_config_t::from);
@@ -1028,8 +1149,9 @@ impl Engine {
     /// When a `SYN_REPORT` frame includes both contacts and physical button transitions, call
     /// `push_contacts` before [`Engine::push_button`]. `t_ns` must use the same monotonic clock
     /// (`CLOCK_MONOTONIC`) as `now_ns` and `target_present_ns` in [`Engine::tick_vsync`]. Pass
-    /// `t_ns` for `hw_t_ns` when no separate hardware sensor clock exists. Returns `true` while
-    /// the caller must schedule [`Engine::tick_vsync`] on each VBlank.
+    /// `t_ns` for `hw_t_ns` when no separate hardware sensor clock exists. Slices longer than
+    /// [`MAX_CONTACTS`] are truncated. Returns `true` while the caller must schedule
+    /// [`Engine::tick_vsync`] on each VBlank.
     pub fn push_contacts(&mut self, t_ns: u64, hw_t_ns: u64, contacts: &[Contact]) -> bool {
         let count = contacts.len().min(sys::TPP_MAX_CONTACTS) as i32;
         let ptr = if count == 0 {
@@ -1074,6 +1196,8 @@ impl Engine {
 
     /// Cancels active momentum when pointer focus changes or a surface unmaps, emitting
     /// [`Event::ScrollStop`] with [`ScrollStopReason::Cancelled`].
+    ///
+    /// Leaves active drags held so dragging across windows keeps [`BTN_LEFT`] pressed.
     pub fn notify_focus_changed(&mut self) -> EventBatch {
         unsafe {
             Self::collect_batch(|out| {
@@ -1094,8 +1218,8 @@ impl Engine {
         }
     }
 
-    /// Returns `true` while contacts are active or buffered, a tap-drag release timer is pending,
-    /// or momentum is coasting.
+    /// Returns `true` while contacts are active or buffered, momentum is coasting, or a tap,
+    /// button, or drag timer is pending.
     pub fn need_vsync_tick(&self) -> bool {
         unsafe { sys::tpp_need_vsync_tick(self.ptr.as_ptr()) }
     }
@@ -1110,6 +1234,8 @@ impl Engine {
     }
 
     /// Reports the attached hardware assist driver's observed p95 latency and margin.
+    ///
+    /// Pass `(0, 0)` when no hardware assist is attached or when the driver is in error backoff.
     pub fn set_telemetry_latency(&mut self, observed_tail_ns: u64, margin_ns: u64) {
         unsafe {
             sys::tpp_engine_set_telemetry_latency(self.ptr.as_ptr(), observed_tail_ns, margin_ns);
@@ -1289,6 +1415,8 @@ mod tests {
 
     #[test]
     fn enums_modifiers_and_inline_batch_contract() {
+        assert_eq!(MAX_CONTACTS, sys::TPP_MAX_CONTACTS);
+
         let all_states = [
             ContactState::NotTouching,
             ContactState::StartInRange,
@@ -1298,13 +1426,74 @@ mod tests {
             ContactState::BreakTouch,
         ];
         for state in all_states {
-            let c = Contact::new(1, state, 10.0, 20.0, 0.5);
-            assert_eq!(c.id(), 1);
-            assert_eq!(c.state(), state);
-            assert_eq!(c.x_mm(), 10.0);
-            assert_eq!(c.y_mm(), 20.0);
-            assert_eq!(c.size(), 0.5);
+            let bare = Contact::new(1, state, 10.0, 20.0);
+            assert_eq!(bare.id(), 1);
+            assert_eq!(bare.state(), state);
+            assert_eq!(bare.x_mm(), 10.0);
+            assert_eq!(bare.y_mm(), 20.0);
+            assert_eq!(bare.size(), None);
+            assert_eq!(bare.flags(), ContactFlags::NONE);
+
+            let c = bare.with_size(0.5);
+            assert_eq!(c.size(), Some(0.5));
+            assert!(c.flags().contains(ContactFlags::HAS_SIZE));
         }
+
+        // Contact builder validation: valid values populate flags; invalid values clear and zero.
+        let valid_c = Contact::new(7, ContactState::Touching, 12.0, 18.0)
+            .with_size(1.2)
+            .with_ellipse(9.5, 6.2)
+            .with_orientation(0.4)
+            .with_pressure(0.8)
+            .with_fw_palm(true);
+        assert_eq!(valid_c.size(), Some(1.2));
+        assert_eq!(valid_c.major_mm(), Some(9.5));
+        assert_eq!(valid_c.minor_mm(), Some(6.2));
+        assert_eq!(valid_c.orientation_rad(), Some(0.4));
+        assert_eq!(valid_c.pressure(), Some(0.8));
+        assert!(valid_c.is_fw_palm());
+
+        let cleared_c = valid_c
+            .with_size(0.0)
+            .with_ellipse(f64::NAN, 5.0)
+            .with_orientation(f64::INFINITY)
+            .with_pressure(-0.1)
+            .with_fw_palm(false);
+        assert_eq!(cleared_c.flags(), ContactFlags::NONE);
+        assert_eq!(cleared_c.size(), None);
+        assert_eq!(cleared_c.major_mm(), None);
+        assert_eq!(cleared_c.minor_mm(), None);
+        assert_eq!(cleared_c.orientation_rad(), None);
+        assert_eq!(cleared_c.pressure(), None);
+        assert!(!cleared_c.is_fw_palm());
+        assert_eq!(cleared_c.with_pressure(0.0).pressure(), Some(0.0));
+
+        // ContactTelemetry builder validation and Option<f64> accessors.
+        let valid_tel = ContactTelemetry::new(7, 500)
+            .with_ellipse(24.0, 14.0)
+            .with_orientation(-0.25)
+            .with_pressure(0.35)
+            .with_fw_palm(true);
+        assert_eq!(valid_tel.contact_id(), 7);
+        assert_eq!(valid_tel.sample_time_ns(), 500);
+        assert_eq!(valid_tel.major_mm(), Some(24.0));
+        assert_eq!(valid_tel.minor_mm(), Some(14.0));
+        assert_eq!(valid_tel.orientation_rad(), Some(-0.25));
+        assert_eq!(valid_tel.pressure(), Some(0.35));
+        assert!(valid_tel.is_fw_palm());
+        assert!(!valid_tel.flags().contains(ContactFlags::HAS_SIZE));
+
+        let cleared_tel = valid_tel
+            .with_ellipse(10.0, 0.0)
+            .with_orientation(f64::NAN)
+            .with_pressure(f64::NEG_INFINITY)
+            .with_fw_palm(false);
+        assert_eq!(cleared_tel.flags(), ContactFlags::NONE);
+        assert_eq!(cleared_tel.major_mm(), None);
+        assert_eq!(cleared_tel.minor_mm(), None);
+        assert_eq!(cleared_tel.orientation_rad(), None);
+        assert_eq!(cleared_tel.pressure(), None);
+        assert!(!cleared_tel.is_fw_palm());
         assert_eq!(ContactState::from_raw(u32::MAX), ContactState::NotTouching);
         assert_eq!(ContactState::from_raw(99), ContactState::NotTouching);
 
@@ -1393,6 +1582,15 @@ mod tests {
         assert_eq!(Phase::from_raw(Phase::Ended as u32), Phase::Ended);
         assert_eq!(Phase::from_raw(99), Phase::None);
 
+        assert_eq!(ScrollStopReason::Natural as u32, sys::TPP_SCROLL_STOP_NATURAL);
+        assert_eq!(
+            ScrollStopReason::TouchCaught as u32,
+            sys::TPP_SCROLL_STOP_TOUCH_CAUGHT
+        );
+        assert_eq!(
+            ScrollStopReason::Cancelled as u32,
+            sys::TPP_SCROLL_STOP_CANCELLED
+        );
         assert_eq!(
             ScrollStopReason::from_raw(sys::TPP_SCROLL_STOP_NATURAL),
             ScrollStopReason::Natural
@@ -1410,6 +1608,8 @@ mod tests {
         assert_eq!(Modifiers::default(), Modifiers::NONE);
         assert!(Modifiers::NONE.is_empty());
         assert_eq!(Modifiers::NONE.bits(), 0);
+        assert_eq!(Modifiers::from_bits(u32::MAX), Modifiers::ALL);
+        assert_eq!(!Modifiers::NONE, Modifiers::ALL);
 
         let mut mods = Modifiers::SHIFT;
         mods |= Modifiers::CTRL;
@@ -1420,6 +1620,17 @@ mod tests {
         assert_eq!(mods & Modifiers::CTRL, Modifiers::CTRL);
         assert_eq!(mods & Modifiers::ALT, Modifiers::NONE);
         assert_eq!(mods.bits(), sys::TPP_MOD_SHIFT | sys::TPP_MOD_CTRL);
+        assert_eq!(!!mods, mods);
+        assert_eq!(mods | !mods, Modifiers::ALL);
+        mods &= !Modifiers::CTRL;
+        assert_eq!(mods, Modifiers::SHIFT);
+
+        assert_eq!(ContactFlags::from_bits(u32::MAX), ContactFlags::ALL);
+        assert_eq!(!ContactFlags::NONE, ContactFlags::ALL);
+        let mut cflags = ContactFlags::HAS_ELLIPSE | ContactFlags::FW_PALM;
+        assert_eq!(!!cflags, cflags);
+        cflags &= !ContactFlags::FW_PALM;
+        assert_eq!(cflags, ContactFlags::HAS_ELLIPSE);
 
         assert_eq!(
             TelemetryReason::from_raw(sys::TPP_TELEMETRY_REASON_TAP_VERIFY),
@@ -1597,7 +1808,11 @@ mod tests {
                 ContactState::Touching
             };
             let ts = t + k * sensor_dt;
-            eng.push_contacts(ts, ts, &[Contact::new(1, st, 40.0 + k as f64 * 2.0, 40.0, 0.5)]);
+            eng.push_contacts(
+                ts,
+                ts,
+                &[Contact::new(1, st, 40.0 + k as f64 * 2.0, 40.0).with_size(0.5)],
+            );
         }
         let mut v = t + vsync_dt;
         for _ in 0..5 {
@@ -1623,8 +1838,8 @@ mod tests {
                 ts,
                 ts,
                 &[
-                    Contact::new(10, st, 50.0, y, 0.5),
-                    Contact::new(11, st, 68.0, y, 0.5),
+                    Contact::new(10, st, 50.0, y).with_size(0.5),
+                    Contact::new(11, st, 68.0, y).with_size(0.5),
                 ],
             );
         }
@@ -1657,9 +1872,9 @@ mod tests {
                 ts,
                 ts,
                 &[
-                    Contact::new(20, st, x, 40.0, 0.5),
-                    Contact::new(21, st, x + 15.0, 40.0, 0.5),
-                    Contact::new(22, st, x + 30.0, 40.0, 0.5),
+                    Contact::new(20, st, x, 40.0).with_size(0.5),
+                    Contact::new(21, st, x + 15.0, 40.0).with_size(0.5),
+                    Contact::new(22, st, x + 30.0, 40.0).with_size(0.5),
                 ],
             );
         }
@@ -1684,7 +1899,7 @@ mod tests {
         let mut eng = Engine::new(sample_device(), None).expect("valid engine");
         eng.set_telemetry_latency(52_000_000, 12_000_000);
         let t0 = 1_000_000_000u64;
-        eng.push_contacts(t0, t0, &[Contact::new(42, ContactState::MakeTouch, 60.0, 30.0, 0.0)]);
+        eng.push_contacts(t0, t0, &[Contact::new(42, ContactState::MakeTouch, 60.0, 30.0)]);
         let demand = eng.telemetry_demand();
         assert_eq!(demand.len(), 1);
         assert_eq!(demand.targets()[0].contact_id(), 42);
@@ -1697,20 +1912,19 @@ mod tests {
         let _ = eng.tick_vsync(t0 + 36_000_000, t0 + 36_000_000);
         assert!(eng.need_vsync_tick());
 
-        let palm = ContactTelemetry::new(
-            42,
-            ContactFlags::HAS_SIZE | ContactFlags::HAS_ELLIPSE | ContactFlags::HAS_PRESSURE,
-            t0 + 51_000_000,
-            26.0,
-            15.0,
-            0.0,
-            0.14,
-        );
+        let palm = ContactTelemetry::new(42, t0 + 51_000_000)
+            .with_ellipse(26.0, 15.0)
+            .with_pressure(0.14);
         assert!(!palm.flags().contains(ContactFlags::HAS_SIZE));
         assert_eq!(
             palm.flags(),
             ContactFlags::HAS_ELLIPSE | ContactFlags::HAS_PRESSURE
         );
+        assert_eq!(palm.major_mm(), Some(26.0));
+        assert_eq!(palm.minor_mm(), Some(15.0));
+        assert_eq!(palm.pressure(), Some(0.14));
+        assert_eq!(palm.orientation_rad(), None);
+        assert!(!palm.is_fw_palm());
         let batch = eng.push_contact_telemetry(&[palm]);
         assert!(batch.is_empty());
         assert!(!eng.need_vsync_tick());
@@ -1787,6 +2001,15 @@ mod tests {
             .contacts()
             .iter()
             .any(|c| c.id() == 22 && (c.x_mm() - 90.0).abs() < 1e-6));
+
+        // EvdevSlotSync::default() / inactive() clears an active slot rather than creating ID 0.
+        assert_eq!(EvdevSlotSync::default(), EvdevSlotSync::inactive());
+        assert_eq!(EvdevSlotSync::default().tracking_id, -1);
+        dec.sync_slot(1, EvdevSlotSync::default());
+        let after_inactive = dec
+            .feed(EV_SYN, SYN_REPORT, 0, t + 1_500)
+            .expect("post-inactive-sync frame");
+        assert!(!after_inactive.contacts().iter().any(|c| c.id() == 22 || c.id() == 0));
 
         dec.reset();
         let cleared = dec

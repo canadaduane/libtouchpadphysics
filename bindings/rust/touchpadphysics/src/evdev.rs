@@ -52,7 +52,7 @@ pub struct EvdevCaps {
 }
 
 /// Snapshot of one MT slot's cached kernel attributes for [`EvdevDecoder::sync_slot`].
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct EvdevSlotSync {
     pub tracking_id: i32,
     pub raw_x: i32,
@@ -62,6 +62,28 @@ pub struct EvdevSlotSync {
     pub orientation: i32,
     pub distance: i32,
     pub tool_type: i32,
+}
+
+impl EvdevSlotSync {
+    /// Returns an inactive MT slot snapshot (`tracking_id = -1`).
+    pub const fn inactive() -> Self {
+        Self {
+            tracking_id: -1,
+            raw_x: 0,
+            raw_y: 0,
+            touch_major: 0,
+            touch_minor: 0,
+            orientation: 0,
+            distance: 0,
+            tool_type: MT_TOOL_FINGER,
+        }
+    }
+}
+
+impl Default for EvdevSlotSync {
+    fn default() -> Self {
+        Self::inactive()
+    }
 }
 
 impl From<EvdevSlotSync> for sys::tpp_evdev_slot_sync_t {
@@ -236,7 +258,8 @@ impl EvdevDecoder {
 
     /// Synchronizes one MT slot after device open or `SYN_DROPPED` recovery.
     ///
-    /// Pass `state.tracking_id < 0` to mark the slot inactive.
+    /// Pass [`EvdevSlotSync::inactive`] (or any state with `tracking_id < 0`) to mark the slot
+    /// inactive.
     pub fn sync_slot(&mut self, slot: i32, state: EvdevSlotSync) {
         let raw: sys::tpp_evdev_slot_sync_t = state.into();
         unsafe {
@@ -294,6 +317,15 @@ impl Drop for EvdevDecoder {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn check_errno(rc: core::ffi::c_int) -> std::io::Result<()> {
+    if rc < 0 {
+        Err(std::io::Error::from_raw_os_error(rc.saturating_neg()))
+    } else {
+        Ok(())
+    }
+}
+
 /// Queries Linux evdev multitouch capabilities from `fd` via `EVIOCG*` ioctls.
 ///
 /// Returns an OS error if an ioctl fails or `fd` is not an indirect Type B multitouch touchpad.
@@ -308,9 +340,7 @@ pub fn evdev_caps_from_fd(
     let rc = unsafe {
         sys::tpp_rust_evdev_caps_from_fd(fd.as_raw_fd(), caps.as_mut_ptr(), dev.as_mut_ptr())
     };
-    if rc < 0 {
-        return Err(std::io::Error::from_raw_os_error(-rc));
-    }
+    check_errno(rc)?;
     unsafe { Ok((caps.assume_init().into(), dev.assume_init().into())) }
 }
 
@@ -329,10 +359,7 @@ pub fn evdev_sync_from_fd(
     let raw_caps: sys::tpp_evdev_caps_t = (*caps).into();
     let rc =
         unsafe { sys::tpp_rust_evdev_sync_from_fd(fd.as_raw_fd(), &raw_caps, dec.ptr.as_ptr()) };
-    if rc < 0 {
-        return Err(std::io::Error::from_raw_os_error(-rc));
-    }
-    Ok(())
+    check_errno(rc)
 }
 
 /// Configures evdev event timestamps on `fd` to use `CLOCK_MONOTONIC` via `EVIOCSCLOCKID`.
@@ -341,8 +368,5 @@ pub fn evdev_set_monotonic_clock(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Re
     use std::os::fd::AsRawFd;
 
     let rc = unsafe { sys::tpp_rust_evdev_set_monotonic_clock(fd.as_raw_fd()) };
-    if rc < 0 {
-        return Err(std::io::Error::from_raw_os_error(-rc));
-    }
-    Ok(())
+    check_errno(rc)
 }

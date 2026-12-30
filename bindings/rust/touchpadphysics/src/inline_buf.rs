@@ -11,9 +11,10 @@ pub(crate) struct InlineBuf<T: Copy, const N: usize> {
 
 impl<T: Copy, const N: usize> InlineBuf<T, N> {
     pub(crate) const fn new() -> Self {
-        // SAFETY: An array of `MaybeUninit<T>` requires no element initialization.
-        let buf = unsafe { MaybeUninit::<[MaybeUninit<T>; N]>::uninit().assume_init() };
-        Self { buf, len: 0 }
+        Self {
+            buf: [const { MaybeUninit::uninit() }; N],
+            len: 0,
+        }
     }
 
     pub(crate) fn push(&mut self, value: T) {
