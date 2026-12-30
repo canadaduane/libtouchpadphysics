@@ -3199,8 +3199,62 @@ static void test_scroll_friction_smoothing_invariants(void) {
     }
 }
 
+static void test_physics_model_standalone_log_records(void) {
+    tpp_model_t model;
+    tpp_log_ring_t ring;
+    tpp_log_ring_init(&ring);
+    tpp_log_ring_set_filter(&ring, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
+
+    tpp_model_init(&model, 120.0, 80.0, true, NULL);
+    tpp_model_set_log(&model, &ring);
+
+    /* 1. Large-ellipse palm emits PALM_LOCKED once with ELLIPSE reason and host t_ns. */
+    tpp_contact_t palm = tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.0);
+    palm.flags = TPP_CONTACT_HAS_ELLIPSE;
+    palm.major_mm = 26.0;
+    palm.minor_mm = 18.0;
+    tpp_model_output_t out;
+    tpp_model_feed_frame_hw(&model, 1000000000ULL, 10000000ULL, &palm, 1, &out);
+    palm.state = TPP_CONTACT_TOUCHING;
+    tpp_model_feed_frame_hw(&model, 1010000000ULL, 20000000ULL, &palm, 1, &out);
+
+    /* 2. Wide pair span (> 80 mm interior) drops edge-closer contact and logs PAIR_SPAN_DROPPED. */
+    tpp_contact_t wide[2] = {
+        tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 15.0, 40.0, 0.6),
+        tpp_make_contact(21, TPP_CONTACT_MAKE_TOUCH, 105.0, 40.0, 0.6),
+    };
+    tpp_model_feed_frame_hw(&model, 1020000000ULL, 30000000ULL, wide, 2, &out);
+
+    tpp_log_record_t recs[32];
+    uint32_t dropped = 0U;
+    uint32_t n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+
+    int palm_count = 0;
+    int pair_drop_count = 0;
+    int mode_change_count = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 10) {
+            palm_count++;
+            TPP_CHECK_EQ_U64(recs[i].t_ns, 1000000000ULL);
+            TPP_CHECK_EQ_U64(recs[i].data.palm.reason, TPP_LOG_PALM_REASON_ELLIPSE);
+            TPP_CHECK(!recs[i].data.palm.from_async_telemetry);
+        } else if (recs[i].kind == TPP_LOG_PAIR_SPAN_DROPPED) {
+            pair_drop_count++;
+            TPP_CHECK_EQ_U64(recs[i].t_ns, 1020000000ULL);
+            TPP_CHECK(recs[i].data.pair_span.span_mm > recs[i].data.pair_span.max_span_mm);
+        } else if (recs[i].kind == TPP_LOG_MODE_CHANGED) {
+            mode_change_count++;
+        }
+    }
+    TPP_CHECK_EQ_I64(palm_count, 1);
+    TPP_CHECK_EQ_I64(pair_drop_count, 1);
+    TPP_CHECK(mode_change_count >= 1);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_bottom_strip_and_contact_predicates);
+    TPP_RUN_TEST(test_physics_model_standalone_log_records);
     TPP_RUN_TEST(test_model_init_invalid_params_and_duplicate_gesture_ids);
     TPP_RUN_TEST(test_scroll_friction_smoothing_invariants);
     TPP_RUN_TEST(test_params_validate);

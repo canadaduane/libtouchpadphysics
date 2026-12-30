@@ -1210,7 +1210,7 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(222), NULL, 0, &ctx0, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);
     TPP_CHECK(tpp_tap_click_needs_tick(&tap, &cfg));
-    n = tpp_tap_click_on_telemetry(&tap, 1, false, false, btns, 4);
+    n = tpp_tap_click_on_telemetry(&tap, MS(240), 1, false, false, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
@@ -1221,7 +1221,7 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(300), &c1, 1, &ctx1, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(322), NULL, 0, &ctx0, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);
-    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, 1, true, false, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(340), 1, true, false, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
     TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(500), btns, 4, NULL), 0);
 
@@ -1423,6 +1423,52 @@ static void test_pending_verify_info_and_query_helpers(void) {
     TPP_CHECK(!tpp_tap_click_pending_verify_info(&tap, MS(400), MS(180), &info));
 }
 
+static void test_tap_click_standalone_log_records(void) {
+    tpp_config_t cfg = make_cfg(false);
+
+    tpp_tap_click_t tap;
+    tpp_log_ring_t ring;
+    tpp_log_ring_init(&ring);
+    tpp_log_ring_set_filter(&ring, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP);
+    tpp_tap_click_init(&tap);
+    tpp_tap_click_set_log(&tap, &ring);
+
+    tpp_contact_t c1 = tpp_make_contact(7, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    tpp_tap_frame_ctx_t ctx1 = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx0 = make_ctx(0);
+    ctx1.verify_window_ns = MS(65);
+    ctx0.verify_window_ns = MS(65);
+    tpp_event_button_t btns[4];
+
+    /* Enter VERIFY_WAIT then early-release via clean async telemetry. */
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), &c1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(120), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(135), 7, false, false, btns, 4), 2);
+
+    /* Next tap cancelled asynchronously as palm. */
+    tpp_contact_t c2 = tpp_make_contact(8, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(200), &c2, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(215), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(230), 8, true, false, btns, 4), 0);
+
+    tpp_log_record_t recs[16];
+    uint32_t dropped = 0U;
+    uint32_t n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 4U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_VERIFY_WAIT);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, 7);
+    TPP_CHECK_EQ_U64(recs[0].t_ns, MS(120));
+    TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TAP_EARLY_RELEASED);
+    TPP_CHECK_EQ_I64(recs[1].contact_id, 7);
+    TPP_CHECK_EQ_U64(recs[1].t_ns, MS(135));
+    TPP_CHECK_EQ_U64(recs[2].kind, TPP_LOG_TAP_VERIFY_WAIT);
+    TPP_CHECK_EQ_U64(recs[3].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[3].contact_id, 8);
+    TPP_CHECK_EQ_U64(recs[3].t_ns, MS(230));
+    TPP_CHECK_EQ_U64(recs[3].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_ASYNC_PALM);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_tap_thresholds_mapping_and_disqualification);
     TPP_RUN_TEST(test_deferred_tap_drag_multitap_and_config_guards);
@@ -1436,6 +1482,7 @@ int main(void) {
     TPP_RUN_TEST(test_tap_verify_wait_early_release_cancel_and_fail_open);
     TPP_RUN_TEST(test_dead_state_clears_anchors_and_nonfinite_guards);
     TPP_RUN_TEST(test_pending_verify_info_and_query_helpers);
+    TPP_RUN_TEST(test_tap_click_standalone_log_records);
 
     int rc = tpp_test_finish();
     if (rc == 0) {

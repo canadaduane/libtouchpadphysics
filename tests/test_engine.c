@@ -3800,10 +3800,142 @@ static void test_log_ring_filter_overflow_reset_and_formatter(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_core_fsm_structured_log_events(void) {
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    cfg.tap_drag = false;
+    cfg.multifinger_drag = TPP_MULTIFINGER_DRAG_3_FINGERS;
+    tpp_engine_t *eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
+
+    /* 1. DWT suppression logs TPP_LOG_DWT_SUPPRESSED with dt_since_key_s. */
+    uint64_t t = 1000000000ULL;
+    tpp_notify_typing_activity(eng, t);
+    tpp_contact_t dwt_c = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.6);
+    tpp_push_contacts(eng, t + 50000000ULL, t + 50000000ULL, &dwt_c, 1);
+    tick_vsync_at(eng, t + 70000000ULL);
+    tpp_push_contacts(eng, t + 80000000ULL, t + 80000000ULL, NULL, 0);
+    tick_vsync_at(eng, t + 100000000ULL);
+
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+    uint32_t dropped = 0U;
+    uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    int dwt_logs = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_DWT_SUPPRESSED) {
+            dwt_logs++;
+            TPP_CHECK_EQ_I64(recs[i].contact_id, 1);
+            TPP_CHECK_NEAR(recs[i].data.dwt.dt_since_key_s, 0.050, 0.010);
+        }
+    }
+    TPP_CHECK_EQ_I64(dwt_logs, 1);
+
+    /* 2. Pre-VSync async palm rejection logs PALM_LOCKED once (real physical reason, no dup FW_PALM). */
+    t = 2000000000ULL;
+    tpp_contact_t graze = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t, t, &graze, 1);
+    tpp_contact_telemetry_t tel;
+    memset(&tel, 0, sizeof(tel));
+    tel.contact_id = 2;
+    tel.flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
+    tel.sample_time_ns = t + 3000000ULL;
+    tel.major_mm = 25.0;
+    tel.minor_mm = 16.0;
+    tel.pressure = 0.15;
+    tpp_push_contact_telemetry(eng, &tel, 1, NULL);
+    /* First VSync tick enriches contact with FW_PALM; must NOT emit a second PALM_LOCKED. */
+    tick_vsync_at(eng, t + 16000000ULL);
+    tpp_push_contacts(eng, t + 25000000ULL, t + 25000000ULL, NULL, 0);
+    tick_vsync_at(eng, t + 40000000ULL);
+
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    int palm_logs = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 2) {
+            palm_logs++;
+            TPP_CHECK_EQ_U64(recs[i].t_ns, t + 3000000ULL);
+            TPP_CHECK_EQ_U64(recs[i].data.palm.reason, TPP_LOG_PALM_REASON_ELLIPSE);
+            TPP_CHECK(recs[i].data.palm.from_async_telemetry);
+        }
+    }
+    TPP_CHECK_EQ_I64(palm_logs, 1);
+
+    /* 3. Two-finger flick launches momentum, then modifier cancels it. */
+    t = 3000000000ULL;
+    const uint64_t dt = 7000000ULL;
+    for (int k = 0; k < 14; k++) {
+        uint64_t ts = t + (uint64_t)k * dt;
+        double y = 12.0 + 180.0 * ((double)(ts - t) / 1e9);
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(30, st, 50.0, y, 0.6),
+            tpp_make_contact(31, st, 68.0, y, 0.6),
+        };
+        tpp_push_contacts(eng, ts, ts, cs, 2);
+        tick_vsync_at(eng, ts + 12000000ULL);
+    }
+    uint64_t t_lift = t + 14ULL * dt;
+    tpp_push_contacts(eng, t_lift, t_lift, NULL, 0);
+    tick_vsync_at(eng, t_lift + 15000000ULL);
+    tpp_set_modifiers(eng, TPP_MOD_CTRL, NULL);
+
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    int pinch_classified = 0;
+    int mom_launch = 0;
+    int mom_cancel = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_PINCH_CLASSIFIED && !recs[i].data.pinch.is_pinch) {
+            pinch_classified++;
+        } else if (recs[i].kind == TPP_LOG_SCROLL_MOMENTUM_LAUNCH) {
+            mom_launch++;
+            TPP_CHECK(recs[i].data.momentum.speed_pt_s > 0.0);
+        } else if (recs[i].kind == TPP_LOG_SCROLL_MOMENTUM_CANCEL) {
+            mom_cancel++;
+            TPP_CHECK_EQ_U64(recs[i].t_ns, 0ULL);
+            TPP_CHECK_EQ_U64(recs[i].data.momentum.reason, TPP_SCROLL_STOP_CANCELLED);
+        }
+    }
+    TPP_CHECK(pinch_classified >= 1);
+    TPP_CHECK_EQ_I64(mom_launch, 1);
+    TPP_CHECK_EQ_I64(mom_cancel, 1);
+
+    /* 4. Three-finger drag logs ARMED -> ACTIVE transitions. */
+    tpp_set_modifiers(eng, TPP_MOD_NONE, NULL);
+    t = 4000000000ULL;
+    for (int k = 0; k < 8; k++) {
+        uint64_t ts = t + (uint64_t)k * 8000000ULL;
+        double x = 35.0 + (double)k * 1.0;
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[3] = {
+            tpp_make_contact(40, st, x, 40.0, 0.6),
+            tpp_make_contact(41, st, x + 16.0, 40.0, 0.6),
+            tpp_make_contact(42, st, x + 32.0, 40.0, 0.6),
+        };
+        tpp_push_contacts(eng, ts, ts, cs, 3);
+        tick_vsync_at(eng, ts + 12000000ULL);
+    }
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    int mf_armed = 0;
+    int mf_active = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_MULTIFINGER_DRAG_STATE) {
+            if (recs[i].data.state_change.to_state == TPP_LOG_MF_DRAG_ARMED) mf_armed++;
+            if (recs[i].data.state_change.to_state == TPP_LOG_MF_DRAG_ACTIVE) mf_active++;
+        }
+    }
+    TPP_CHECK_EQ_I64(mf_armed, 1);
+    TPP_CHECK_EQ_I64(mf_active, 1);
+
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
     TPP_RUN_TEST(test_log_ring_filter_overflow_reset_and_formatter);
+    TPP_RUN_TEST(test_core_fsm_structured_log_events);
     TPP_RUN_TEST(test_scroll_friction_hot_reload);
     TPP_RUN_TEST(test_pinch_lifecycle_coalescing_and_cancellation);
     TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);

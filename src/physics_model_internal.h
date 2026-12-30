@@ -7,6 +7,7 @@
 
 #include "touchpadphysics.h"
 #include "touchpadphysics-tuning.h"
+#include "log_internal.h"
 #include "tpp_internal.h"
 
 #ifdef __cplusplus
@@ -302,6 +303,9 @@ typedef struct {
     tpp_scroll_fsm_t scroll;
     tpp_gesture_fsm_t gesture;
     tpp_multifinger_drag_fsm_t multifinger_drag;
+    tpp_log_ring_t *log;
+    int32_t pre_logged_palm_ids[TPP_MAX_CONTACTS];
+    int n_pre_logged_palm_ids;
 } tpp_model_t;
 
 /* FFI size helpers used by optional tools/replay_traces.py. */
@@ -314,6 +318,7 @@ void tpp_model_init(tpp_model_t *model,
                     bool natural_scroll,
                     const tpp_params_t *params);
 void tpp_model_init_macos_default(tpp_model_t *model);
+void tpp_model_set_log(tpp_model_t *model, tpp_log_ring_t *log);
 void tpp_model_set_step_mm(tpp_model_t *model, double x_step_mm, double y_step_mm);
 void tpp_model_set_firmware_deadband_mm(tpp_model_t *model, double firmware_deadband_mm);
 void tpp_model_set_deadbands(tpp_model_t *model,
@@ -353,6 +358,12 @@ bool tpp_model_in_momentum(const tpp_model_t *model);
 bool tpp_model_multifinger_drag_needs_tick(const tpp_model_t *model);
 bool tpp_model_pointer_tracking(const tpp_model_t *model);
 int tpp_model_eligible_fingers(const tpp_model_t *model);
+/* Returns 0 when metrics do not indicate a palm, or a tpp_log_palm_reason_t value. */
+uint32_t tpp_model_classify_palm_metrics(const tpp_palm_params_t *palm,
+                                         uint32_t flags,
+                                         double size,
+                                         double major_mm,
+                                         double pressure);
 bool tpp_model_is_palm_by_metrics(const tpp_palm_params_t *palm,
                                   uint32_t flags,
                                   double size,

@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "touchpadphysics.h"
+#include "log_internal.h"
 #include "tpp_internal.h"
 
 #ifdef __cplusplus
@@ -99,10 +100,14 @@ typedef struct {
     tpp_middle_emu_state_t middle_emu_state;
     uint64_t middle_emu_down_ns;
     uint32_t middle_emu_pending_virtual;
+    tpp_log_ring_t *log;
 } tpp_tap_click_t;
 
 /* Initialize (or reset) tap/click arbiter state. */
 void tpp_tap_click_init(tpp_tap_click_t *tap);
+
+/* Attach or detach a non-owning log ring (NULL disables tap-click logging). */
+void tpp_tap_click_set_log(tpp_tap_click_t *tap, tpp_log_ring_t *log);
 
 /* Advance the tap/drag/drag-lock FSM for one contact frame and emit button events. */
 int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
@@ -142,6 +147,7 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
 
 /* Apply async hardware telemetry for an anchored contact (cancel palm or early-release verified tap). */
 int tpp_tap_click_on_telemetry(tpp_tap_click_t *tap,
+                               uint64_t sample_time_ns,
                                int32_t contact_id,
                                bool is_palm,
                                bool has_live_non_palm,
