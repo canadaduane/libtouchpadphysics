@@ -108,3 +108,24 @@ Putting shared 2D heatmap segmentation, adaptive 20-sample latency tracking, and
 * Core `libtouchpadphysics.so` stays strictly zero-syscall and communicates with any assist driver only through pure data (`tpp_telemetry_demand_t` and `tpp_contact_telemetry_t`).
 * Users on un-patched kernels get physical contact geometry today with a one-line `udev` `TAG+="uaccess"` rule instead of waiting for upstream kernel HID drivers (see [hardware-assist.md](hardware-assist.md)).
 * Whenever a kernel driver already provides native `ABS_MT_TOUCH_MAJOR` and `ABS_MT_TOUCH_MINOR` (or adds it in the future), `evdev_decoder.c` sets `TPP_CONTACT_HAS_ELLIPSE` directly on the contact and core `libtouchpadphysics` uses it with zero extra hardware polling.
+
+---
+
+## 7. Why add lag-compensated smoothing for stick-slip scroll friction?
+
+High-resolution touchpads (`0.01 mm/count`, such as macOS glass or `PIXA3854` unlocked to `96 cpi`) eliminate quantization stair-stepping, yet dry or high-friction fingers still show `5` to `15 Hz` stick-slip judder during slow and medium two-finger scrolling. Skin catches on the pad surface for `1` to `2` VSync frames, then releases in a burst, producing frozen frames and visible velocity ripple even at exact `60 Hz` VSync pacing.
+
+Two straightforward filtering designs fail on real fingers:
+1. **Plain low-pass filter (steady-state phase lag).** A 1-pole or 2-pole filter with a `35 ms` time constant trails the finger by `35` to `70 ms`, making scrolling feel rubbery and causing visible coasting after fingers stop.
+2. **Unconstrained velocity feedforward (backward recoil on stop).** Adding velocity feedforward cancels steady-state lag, but as fingers brake to a halt the estimated velocity drops faster than the filtered position catches up, pulling the scroll output backward by a fraction of a millimeter. On touchpads with a `0.40 mm` firmware deadband (which reduces the effective `reversal_cushion_mm` to `0.0`), that recoil shows up directly on screen.
+
+`libtouchpadphysics` solves both in `scroll_friction_step()` (`scroll_friction_smooth_tau_s`, default `0.035 s` in `tpp_config_default()`, `0.0` to bypass bit-for-bit):
+
+* **Critically damped 2-pole filter with clamped velocity feedforward** attenuates `5` to `15 Hz` stick-slip ripple while matching steady-speed finger position with near-zero lag.
+* **Per-axis `bias_mm` no-recoil guard** prevents filtered output from moving opposite the raw delta (zero backward recoil on stop) and absorbs intentional direction reversals continuously via `reversal_snap_mm` without a forward lurch or speed-EMA spike.
+* **Raw momentum launch.** Lift-off velocity stays unfiltered so flick inertia and macOS trace parity (`tau_s = 0.0`) remain untouched.
+
+Offline replay on a recorded `PIXA3854` `96 cpi` friction session (`firmware_deadband_mm = 0.40 mm`, `tau_s = 0.035 s`) measured:
+* **Frozen frames:** down from `5.8%` to `0.6%` (`free_scroll_2f`), `4.9%` to `0.0%` (`scroll_slow_2f`), and `3.7%` to `0.6%` (`scroll_med_2f`).
+* **Velocity ripple (CV):** down from `0.438` to `0.371`, `0.604` to `0.471`, and `0.469` to `0.357` across continuous strokes.
+* **Backward recoil on stops and stepped reversals:** `0` events across all strokes.
