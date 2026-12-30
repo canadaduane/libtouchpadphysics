@@ -42,24 +42,30 @@ static void test_timing_error_backoff_and_resume_reset(void) {
     TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), MS(48));
 
     /* Errors 1 and 2 do not trigger backoff yet (threshold = 3). */
+    TPP_CHECK(!tpp_assist_timing_in_backoff(NULL));
+    TPP_CHECK(!tpp_assist_timing_in_backoff(&timing));
     tpp_assist_timing_observe_err(&timing, MS(2000));
     tpp_assist_timing_observe_err(&timing, MS(2100));
+    TPP_CHECK(!tpp_assist_timing_in_backoff(&timing));
     TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), MS(48));
     TPP_CHECK(tpp_assist_timing_should_launch(&timing, MS(2150), MS(2400)));
 
     /* Error 3 triggers 500 ms backoff and reports 0 tail so engine disables grace waits. */
     tpp_assist_timing_observe_err(&timing, MS(2200));
+    TPP_CHECK(tpp_assist_timing_in_backoff(&timing));
     TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), 0ULL);
     TPP_CHECK(!tpp_assist_timing_should_launch(&timing, MS(2500), MS(3000)));
     TPP_CHECK(tpp_assist_timing_should_launch(&timing, MS(2700), MS(3000)));
 
     /* Error 4 doubles backoff to 1000 ms. */
     tpp_assist_timing_observe_err(&timing, MS(2700));
+    TPP_CHECK(tpp_assist_timing_in_backoff(&timing));
     TPP_CHECK(!tpp_assist_timing_should_launch(&timing, MS(3500), MS(4000)));
     TPP_CHECK(tpp_assist_timing_should_launch(&timing, MS(3700), MS(4000)));
 
     /* Reset (e.g. suspend/resume) clears backoff while preserving learned 48 ms latency. */
     tpp_assist_timing_reset(&timing);
+    TPP_CHECK(!tpp_assist_timing_in_backoff(&timing));
     TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), MS(48));
     TPP_CHECK(tpp_assist_timing_should_launch(&timing, MS(3710), MS(4000)));
 

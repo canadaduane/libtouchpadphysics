@@ -49,8 +49,11 @@
 typedef struct {
     uint32_t n_chunks;
     uint32_t total_bytes;
+    uint32_t rows_read;
     int n_targets;
     bool should_read;
+    bool is_reprobe;
+    uint64_t reprobe_elapsed_ns;
     tpp_telemetry_target_t targets[TPP_MAX_CONTACTS];
 } tpp_pixart_read_plan_t;
 

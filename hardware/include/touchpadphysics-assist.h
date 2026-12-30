@@ -74,6 +74,9 @@ TPP_API void tpp_assist_timing_observe_ok(tpp_assist_timing_t *timing,
 /* Record a failed read at monotonic timestamp now_ns, advancing exponential error backoff. */
 TPP_API void tpp_assist_timing_observe_err(tpp_assist_timing_t *timing, uint64_t now_ns);
 
+/* Return true when consecutive errors have reached error_backoff_threshold. */
+TPP_API bool tpp_assist_timing_in_backoff(const tpp_assist_timing_t *timing);
+
 /* Return observed 95th-percentile read latency (or initial estimate when empty, or 0 in error backoff). */
 TPP_API uint64_t tpp_assist_timing_observed_tail_ns(const tpp_assist_timing_t *timing);
 

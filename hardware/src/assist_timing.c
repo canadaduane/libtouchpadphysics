@@ -19,6 +19,10 @@ static bool timing_in_backoff(const tpp_assist_timing_t *timing) {
            timing->consecutive_errors >= timing->params.error_backoff_threshold;
 }
 
+bool tpp_assist_timing_in_backoff(const tpp_assist_timing_t *timing) {
+    return timing != NULL && timing_in_backoff(timing);
+}
+
 static uint32_t timing_sample_count(const tpp_assist_timing_t *timing) {
     return (timing->sample_count <= TPP_ASSIST_TIMING_WINDOW)
         ? timing->sample_count : TPP_ASSIST_TIMING_WINDOW;

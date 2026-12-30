@@ -92,15 +92,20 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     tpp_pixart_read_plan_t plan;
     tpp_pixart_plan_read(&demand, fulfilled, 1, &timing, MS(600), &geom, &opts, &plan);
     TPP_CHECK(plan.should_read);
+    TPP_CHECK(!plan.is_reprobe);
+    TPP_CHECK_EQ_U64(plan.reprobe_elapsed_ns, 0ULL);
     TPP_CHECK_EQ_I64(plan.n_targets, 1);
     TPP_CHECK_EQ_I64(plan.targets[0].contact_id, 10);
+    TPP_CHECK_EQ_U64(plan.rows_read, 5U);
     TPP_CHECK_EQ_U64(plan.n_chunks, 2U);
     TPP_CHECK_EQ_U64(plan.total_bytes, 512U);
 
     /* 2. Bottom-edge palm reads all 5 chunks (1102 bytes). */
     tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
     TPP_CHECK(plan.should_read);
+    TPP_CHECK(!plan.is_reprobe);
     TPP_CHECK_EQ_I64(plan.n_targets, 2);
+    TPP_CHECK_EQ_U64(plan.rows_read, 19U);
     TPP_CHECK_EQ_U64(plan.n_chunks, 5U);
     TPP_CHECK_EQ_U64(plan.total_bytes, 1102U);
 
@@ -109,15 +114,25 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     full_opts.allow_partial_reads = false;
     tpp_pixart_plan_read(&demand, fulfilled, 1, &timing, MS(600), &geom, &full_opts, &plan);
     TPP_CHECK(plan.should_read);
+    TPP_CHECK_EQ_U64(plan.rows_read, 19U);
     TPP_CHECK_EQ_U64(plan.n_chunks, 5U);
     TPP_CHECK_EQ_U64(plan.total_bytes, 1102U);
 
-    /* 4. Tight deadline (< observed_min_ns = 50 ms) skips launching right after recent read. */
+    /* 4. Tight deadline (< observed_min_ns = 50 ms) skips launching right after recent read,
+     *    then launches as a periodic re-probe once reprobe_interval_ns (5000 ms) has elapsed.
+     */
     demand.count = 1;
     demand.targets[0].deadline_ns = MS(540);
     tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(510), &geom, &opts, &plan);
     TPP_CHECK(!plan.should_read);
+    TPP_CHECK(!plan.is_reprobe);
     TPP_CHECK_EQ_I64(plan.n_targets, 0);
+
+    demand.targets[0].deadline_ns = MS(5530);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(5500), &geom, &opts, &plan);
+    TPP_CHECK(plan.should_read);
+    TPP_CHECK(plan.is_reprobe);
+    TPP_CHECK_EQ_U64(plan.reprobe_elapsed_ns, MS(5000));
 
     /* 5. Invalid geometry (non-positive / NaN height, oversized grid) produces no read plan. */
     demand.targets[0].deadline_ns = MS(1000);

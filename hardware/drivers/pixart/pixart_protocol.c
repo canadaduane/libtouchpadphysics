@@ -157,6 +157,15 @@ void tpp_pixart_plan_read(const tpp_telemetry_demand_t *demand,
         return;
     }
 
+    uint64_t remaining = best_deadline - now_ns;
+    uint64_t min_ns = tpp_assist_timing_observed_min_ns(timing);
+    if (remaining < min_ns) {
+        plan_out->is_reprobe = true;
+        plan_out->reprobe_elapsed_ns =
+            (timing->has_attempt && now_ns >= timing->last_attempt_ns)
+                ? (now_ns - timing->last_attempt_ns) : 0ULL;
+    }
+
     uint32_t rows_to_read = geom->rows;
     if (opts->allow_partial_reads) {
         uint64_t needed_rows = (uint64_t)max_row + 1ULL + (uint64_t)opts->partial_row_margin;
@@ -175,6 +184,7 @@ void tpp_pixart_plan_read(const tpp_telemetry_demand_t *demand,
     plan_out->should_read = true;
     plan_out->n_chunks = n_chunks;
     plan_out->total_bytes = capped_bytes;
+    plan_out->rows_read = rows_to_read;
 }
 
 uint32_t tpp_pixart_unpack_sram(const uint8_t *raw_bytes,
