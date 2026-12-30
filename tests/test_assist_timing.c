@@ -133,6 +133,13 @@ static void test_backoff_edge_cases_ring_bounds_and_probe_invalid_args(void) {
     TPP_CHECK(tpp_assist_probe_evdev("", &valid_dev, NULL, 0, &st) == NULL);
     TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
 
+    const char *bad_sysnames[4] = { ".", "..", "../passwd", "input/event0" };
+    for (int i = 0; i < 4; i++) {
+        st = TPP_ASSIST_PROBE_OK;
+        TPP_CHECK(tpp_assist_probe_evdev(bad_sysnames[i], &valid_dev, NULL, 0, &st) == NULL);
+        TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+    }
+
     st = TPP_ASSIST_PROBE_OK;
     TPP_CHECK(tpp_assist_probe_evdev("event999", &bad_dev, NULL, 0, &st) == NULL);
     TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);

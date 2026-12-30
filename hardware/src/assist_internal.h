@@ -3,8 +3,15 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "touchpadphysics-assist.h"
+
+static inline bool tpp_assist_is_valid_evdev_sysname(const char *sysname) {
+    if (!sysname || sysname[0] == '\0') return false;
+    if (strcmp(sysname, ".") == 0 || strcmp(sysname, "..") == 0) return false;
+    return strchr(sysname, '/') == NULL;
+}
 
 typedef struct {
     const char *name;

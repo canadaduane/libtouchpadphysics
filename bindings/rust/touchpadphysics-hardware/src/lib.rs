@@ -406,6 +406,10 @@ mod tests {
             HardwareAssist::probe_evdev("bad\0name", dev, Some(opts)).unwrap_err(),
             AssistProbeError::InvalidArgs
         );
+        assert_eq!(
+            HardwareAssist::probe_evdev("../event0", dev, Some(opts)).unwrap_err(),
+            AssistProbeError::InvalidArgs
+        );
         let mut bad_dev = dev;
         bad_dev.width_mm = 0.0;
         assert_eq!(

@@ -51,7 +51,7 @@ tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
                                      size_t opts_size,
                                      tpp_assist_probe_status_t *status_out) {
     if (status_out) *status_out = TPP_ASSIST_PROBE_INVALID_ARGS;
-    if (!evdev_sysname || evdev_sysname[0] == '\0' || !tpp_device_info_validate(dev)) {
+    if (!tpp_assist_is_valid_evdev_sysname(evdev_sysname) || !tpp_device_info_validate(dev)) {
         return NULL;
     }
 
