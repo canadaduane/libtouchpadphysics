@@ -13,7 +13,9 @@ use std::ffi::CString;
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
 
-use touchpadphysics::{ContactTelemetry, DeviceInfo, TelemetryDemand};
+use touchpadphysics::{
+    ContactTelemetry, DeviceInfo, LogBatch, LogLevel, LogRecord, LogSubsystems, TelemetryDemand,
+};
 use touchpadphysics_sys as sys;
 
 #[allow(non_camel_case_types)]
@@ -64,6 +66,14 @@ mod ffi {
         pub reserved: [u8; 3],
     }
 
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub struct tpp_assist_probe_result_t {
+        pub status: u32,
+        pub reserved: u32,
+        pub detail: sys::tpp_log_record_t,
+    }
+
     extern "C" {
         pub fn tpp_assist_options_default(
             opts: *mut tpp_assist_options_t,
@@ -78,7 +88,8 @@ mod ffi {
             dev: *const sys::tpp_device_info_t,
             opts: *const tpp_assist_options_t,
             opts_size: usize,
-            status_out: *mut u32,
+            result_out: *mut tpp_assist_probe_result_t,
+            result_size: usize,
         ) -> *mut tpp_assist_t;
         pub fn tpp_assist_destroy(assist: *mut tpp_assist_t);
         pub fn tpp_assist_driver_name(assist: *const tpp_assist_t) -> *const c_char;
@@ -102,13 +113,24 @@ mod ffi {
         pub fn tpp_assist_pause(assist: *mut tpp_assist_t);
         pub fn tpp_assist_resume(assist: *mut tpp_assist_t);
         pub fn tpp_assist_reset(assist: *mut tpp_assist_t);
+        pub fn tpp_assist_set_log_filter(
+            assist: *mut tpp_assist_t,
+            level: u32,
+            subsystem_mask: u32,
+        );
+        pub fn tpp_assist_drain_logs(
+            assist: *mut tpp_assist_t,
+            out_records: *mut sys::tpp_log_record_t,
+            max_records: u32,
+            dropped_out: *mut u32,
+        ) -> u32;
     }
 }
 
-/// Reason a hardware assist probe did not attach a driver.
+/// Category of failure returned when a hardware assist probe does not attach a driver.
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum AssistProbeError {
+pub enum AssistProbeErrorKind {
     /// Touchpad hardware has no matching sensor assist driver.
     Unsupported = ffi::TPP_ASSIST_PROBE_UNSUPPORTED,
     /// Matching hardware was found, but the current process lacks permission to open its hidraw node.
@@ -119,7 +141,7 @@ pub enum AssistProbeError {
     InvalidArgs = ffi::TPP_ASSIST_PROBE_INVALID_ARGS,
 }
 
-impl AssistProbeError {
+impl AssistProbeErrorKind {
     fn from_raw(status: u32) -> Self {
         match status {
             ffi::TPP_ASSIST_PROBE_NO_PERMISSION => Self::NoPermission,
@@ -128,17 +150,43 @@ impl AssistProbeError {
             _ => Self::Unsupported,
         }
     }
-}
 
-impl fmt::Display for AssistProbeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let msg = match self {
+    const fn message(self) -> &'static str {
+        match self {
             Self::Unsupported => "touchpad hardware has no matching sensor assist driver",
             Self::NoPermission => "permission denied opening touchpad hidraw device",
             Self::IoError => "I/O error while probing touchpad sensor assist hardware",
             Self::InvalidArgs => "invalid device info, options, or evdev sysname",
-        };
-        f.write_str(msg)
+        }
+    }
+}
+
+impl fmt::Display for AssistProbeErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+/// Structured error returned when [`HardwareAssist::probe_evdev`] fails to attach a driver.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct AssistProbeError {
+    pub kind: AssistProbeErrorKind,
+    pub detail: Option<LogRecord>,
+}
+
+impl AssistProbeError {
+    pub const fn new(kind: AssistProbeErrorKind, detail: Option<LogRecord>) -> Self {
+        Self { kind, detail }
+    }
+}
+
+impl fmt::Display for AssistProbeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.kind.message())?;
+        if let Some(detail) = self.detail {
+            write!(f, " ({detail})")?;
+        }
+        Ok(())
     }
 }
 
@@ -302,7 +350,8 @@ impl HardwareAssist {
         dev: DeviceInfo,
         opts: Option<AssistOptions>,
     ) -> Result<Self, AssistProbeError> {
-        let c_sysname = CString::new(evdev_sysname).map_err(|_| AssistProbeError::InvalidArgs)?;
+        let c_sysname = CString::new(evdev_sysname)
+            .map_err(|_| AssistProbeError::new(AssistProbeErrorKind::InvalidArgs, None))?;
         let raw_dev: sys::tpp_device_info_t = dev.into();
         let raw_opts = opts.map(ffi::tpp_assist_options_t::from);
         let (opts_ptr, opts_size) = match &raw_opts {
@@ -312,19 +361,26 @@ impl HardwareAssist {
             ),
             None => (core::ptr::null(), 0),
         };
-        let mut status: u32 = ffi::TPP_ASSIST_PROBE_UNSUPPORTED;
+        let mut result = MaybeUninit::<ffi::tpp_assist_probe_result_t>::zeroed();
         let ptr = unsafe {
             ffi::tpp_assist_probe_evdev(
                 c_sysname.as_ptr(),
                 &raw_dev,
                 opts_ptr,
                 opts_size,
-                &mut status,
+                result.as_mut_ptr(),
+                size_of::<ffi::tpp_assist_probe_result_t>(),
             )
         };
         match NonNull::new(ptr) {
             Some(ptr) => Ok(Self { ptr }),
-            None => Err(AssistProbeError::from_raw(status)),
+            None => {
+                let result = unsafe { result.assume_init() };
+                Err(AssistProbeError::new(
+                    AssistProbeErrorKind::from_raw(result.status),
+                    LogRecord::from_raw(result.detail),
+                ))
+            }
         }
     }
 
@@ -406,6 +462,38 @@ impl HardwareAssist {
     pub fn reset(&mut self) {
         unsafe { ffi::tpp_assist_reset(self.ptr.as_ptr()) };
     }
+
+    /// Configures pull-based structured diagnostic logging on the assist worker
+    /// (default: [`LogLevel::Off`]).
+    pub fn set_log_filter(&mut self, level: LogLevel, subsystems: LogSubsystems) {
+        unsafe {
+            ffi::tpp_assist_set_log_filter(self.ptr.as_ptr(), level as u32, subsystems.bits());
+        }
+    }
+
+    /// Drains buffered structured log records from the assist worker into a stack-allocated
+    /// [`LogBatch`].
+    ///
+    /// Canonical `notify_fd` wakeup order: [`Self::poll_into`], then [`Self::latency`], then
+    /// `drain_logs`.
+    pub fn drain_logs(&mut self) -> LogBatch {
+        let mut raw = [const { MaybeUninit::<sys::tpp_log_record_t>::uninit() };
+            sys::TPP_LOG_RING_CAPACITY];
+        let mut dropped = 0u32;
+        let count = unsafe {
+            ffi::tpp_assist_drain_logs(
+                self.ptr.as_ptr(),
+                raw.as_mut_ptr() as *mut sys::tpp_log_record_t,
+                sys::TPP_LOG_RING_CAPACITY as u32,
+                &mut dropped,
+            )
+        } as usize;
+        let count = count.min(sys::TPP_LOG_RING_CAPACITY);
+        let initialized = unsafe {
+            core::slice::from_raw_parts(raw.as_ptr() as *const sys::tpp_log_record_t, count)
+        };
+        LogBatch::from_raw_slice(initialized, dropped)
+    }
 }
 
 impl Drop for HardwareAssist {
@@ -452,6 +540,9 @@ mod tests {
             rust_abi_field!(tpp_assist_options_t, partial_row_margin),
             rust_abi_field!(tpp_assist_options_t, allow_partial_reads),
             rust_abi_field!(tpp_assist_options_t, reserved),
+            rust_abi_field!(tpp_assist_probe_result_t, status),
+            rust_abi_field!(tpp_assist_probe_result_t, reserved),
+            rust_abi_field!(tpp_assist_probe_result_t, detail),
         ];
 
         let mut c_len = 0usize;
@@ -476,29 +567,54 @@ mod tests {
         assert_error::<AssistProbeError>();
 
         assert_eq!(
-            AssistProbeError::Unsupported as u32,
+            AssistProbeErrorKind::Unsupported as u32,
             ffi::TPP_ASSIST_PROBE_UNSUPPORTED
         );
         assert_eq!(
-            AssistProbeError::NoPermission as u32,
+            AssistProbeErrorKind::NoPermission as u32,
             ffi::TPP_ASSIST_PROBE_NO_PERMISSION
         );
         assert_eq!(
-            AssistProbeError::IoError as u32,
+            AssistProbeErrorKind::IoError as u32,
             ffi::TPP_ASSIST_PROBE_IO_ERROR
         );
         assert_eq!(
-            AssistProbeError::InvalidArgs as u32,
+            AssistProbeErrorKind::InvalidArgs as u32,
             ffi::TPP_ASSIST_PROBE_INVALID_ARGS
         );
-        for err in [
-            AssistProbeError::Unsupported,
-            AssistProbeError::NoPermission,
-            AssistProbeError::IoError,
-            AssistProbeError::InvalidArgs,
+        for kind in [
+            AssistProbeErrorKind::Unsupported,
+            AssistProbeErrorKind::NoPermission,
+            AssistProbeErrorKind::IoError,
+            AssistProbeErrorKind::InvalidArgs,
         ] {
-            assert!(!err.to_string().is_empty());
+            assert!(!AssistProbeError::new(kind, None).to_string().is_empty());
         }
+
+        let sample_raw = sys::tpp_log_record_t {
+            t_ns: 0,
+            level: sys::TPP_LOG_WARN,
+            subsystem: sys::TPP_LOG_SUBSYS_ASSIST,
+            kind: sys::TPP_LOG_ASSIST_PROBE_FAIL,
+            contact_id: sys::TPP_LOG_CONTACT_ID_NONE,
+            data: sys::tpp_log_data_t {
+                assist_probe: sys::tpp_log_assist_probe_t {
+                    step: sys::TPP_LOG_ASSIST_PROBE_FLOCK,
+                    os_errno: 11,
+                    part_id: 0,
+                    rows: 0,
+                    cols: 0,
+                    reserved: 0,
+                },
+            },
+        };
+        let detailed_err = AssistProbeError::new(
+            AssistProbeErrorKind::IoError,
+            LogRecord::from_raw(sample_raw),
+        );
+        assert!(detailed_err.detail.is_some());
+        assert!(detailed_err.to_string().contains("step=flock"));
+        assert!(detailed_err.to_string().contains("errno=11"));
 
         let opts = AssistOptions::default();
         assert!(opts.is_valid());
@@ -544,25 +660,34 @@ mod tests {
         };
         let err = HardwareAssist::probe_evdev("nonexistent_event999", dev, Some(opts))
             .expect_err("nonexistent evdev must not attach");
-        assert_eq!(err, AssistProbeError::Unsupported);
+        assert_eq!(err.kind, AssistProbeErrorKind::Unsupported);
+        assert!(err.detail.is_none());
 
         assert_eq!(
-            HardwareAssist::probe_evdev("nonexistent_event999", dev, Some(bad)).unwrap_err(),
-            AssistProbeError::InvalidArgs
+            HardwareAssist::probe_evdev("nonexistent_event999", dev, Some(bad))
+                .unwrap_err()
+                .kind,
+            AssistProbeErrorKind::InvalidArgs
         );
         assert_eq!(
-            HardwareAssist::probe_evdev("bad\0name", dev, Some(opts)).unwrap_err(),
-            AssistProbeError::InvalidArgs
+            HardwareAssist::probe_evdev("bad\0name", dev, Some(opts))
+                .unwrap_err()
+                .kind,
+            AssistProbeErrorKind::InvalidArgs
         );
         assert_eq!(
-            HardwareAssist::probe_evdev("../event0", dev, Some(opts)).unwrap_err(),
-            AssistProbeError::InvalidArgs
+            HardwareAssist::probe_evdev("../event0", dev, Some(opts))
+                .unwrap_err()
+                .kind,
+            AssistProbeErrorKind::InvalidArgs
         );
         let mut bad_dev = dev;
         bad_dev.width_mm = 0.0;
         assert_eq!(
-            HardwareAssist::probe_evdev("nonexistent_event999", bad_dev, Some(opts)).unwrap_err(),
-            AssistProbeError::InvalidArgs
+            HardwareAssist::probe_evdev("nonexistent_event999", bad_dev, Some(opts))
+                .unwrap_err()
+                .kind,
+            AssistProbeErrorKind::InvalidArgs
         );
     }
 }

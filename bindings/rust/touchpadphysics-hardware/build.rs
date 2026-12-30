@@ -36,6 +36,7 @@ fn main() {
 
     let headers = [
         core_inc.join("touchpadphysics.h"),
+        core_inc.join("touchpadphysics-log.h"),
         hw_inc.join("touchpadphysics-heatmap.h"),
         hw_inc.join("touchpadphysics-assist.h"),
         hw_src.join("assist_internal.h"),

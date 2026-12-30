@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "touchpadphysics-assist.h"
 #include "tpp_test.h"
 
@@ -74,10 +76,12 @@ static void test_timing_error_backoff_and_resume_reset(void) {
     TPP_CHECK(!tpp_assist_options_default(&opts, sizeof(opts) - 1));
     TPP_CHECK(tpp_assist_options_default(&opts, sizeof(opts)));
     TPP_CHECK(tpp_assist_options_validate(&opts, sizeof(opts)));
-    tpp_assist_probe_status_t st = TPP_ASSIST_PROBE_OK;
+    tpp_assist_probe_result_t res;
     tpp_device_info_t dev = { .width_mm = 111.4, .height_mm = 73.0 };
-    TPP_CHECK(tpp_assist_probe_evdev("event999", &dev, NULL, 0, &st) == NULL);
-    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_UNSUPPORTED);
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &dev, NULL, 0, &res, sizeof(res)) == NULL);
+    TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_UNSUPPORTED);
+    TPP_CHECK_EQ_U64(res.detail.kind, 0U);
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &dev, NULL, 0, NULL, 0) == NULL);
     TPP_CHECK_NEAR(tpp_assist_firmware_deadband_mm(NULL), 0.0, 1e-9);
 }
 
@@ -131,40 +135,48 @@ static void test_backoff_edge_cases_ring_bounds_and_probe_invalid_args(void) {
     tpp_assist_options_t bad_opts = opts;
     bad_opts.heatmap.saddle_ratio = 2.0;
 
-    tpp_assist_probe_status_t st = TPP_ASSIST_PROBE_OK;
-    TPP_CHECK(tpp_assist_probe_evdev(NULL, &valid_dev, NULL, 0, &st) == NULL);
-    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+    tpp_assist_probe_result_t res;
+    memset(&res, 0, sizeof(res));
+    res.status = TPP_ASSIST_PROBE_OK;
+    /* Mismatched result_size rejects without mutating caller memory. */
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, NULL, 0, &res, sizeof(res) - 1) == NULL);
+    TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_OK);
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, NULL, 0, NULL, sizeof(res)) == NULL);
 
-    st = TPP_ASSIST_PROBE_OK;
-    TPP_CHECK(tpp_assist_probe_evdev("", &valid_dev, NULL, 0, &st) == NULL);
-    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+    TPP_CHECK(tpp_assist_probe_evdev(NULL, &valid_dev, NULL, 0, &res, sizeof(res)) == NULL);
+    TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_INVALID_ARGS);
+
+    TPP_CHECK(tpp_assist_probe_evdev("", &valid_dev, NULL, 0, &res, sizeof(res)) == NULL);
+    TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_INVALID_ARGS);
 
     const char *bad_sysnames[4] = { ".", "..", "../passwd", "input/event0" };
     for (int i = 0; i < 4; i++) {
-        st = TPP_ASSIST_PROBE_OK;
-        TPP_CHECK(tpp_assist_probe_evdev(bad_sysnames[i], &valid_dev, NULL, 0, &st) == NULL);
-        TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+        TPP_CHECK(tpp_assist_probe_evdev(bad_sysnames[i], &valid_dev, NULL, 0, &res, sizeof(res)) == NULL);
+        TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_INVALID_ARGS);
     }
 
-    st = TPP_ASSIST_PROBE_OK;
-    TPP_CHECK(tpp_assist_probe_evdev("event999", &bad_dev, NULL, 0, &st) == NULL);
-    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &bad_dev, NULL, 0, &res, sizeof(res)) == NULL);
+    TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_INVALID_ARGS);
 
-    st = TPP_ASSIST_PROBE_OK;
-    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, &bad_opts, sizeof(bad_opts), &st) == NULL);
-    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, &bad_opts, sizeof(bad_opts), &res, sizeof(res)) == NULL);
+    TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_INVALID_ARGS);
 
-    st = TPP_ASSIST_PROBE_OK;
-    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, &opts, sizeof(opts) - 1, &st) == NULL);
-    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, &opts, sizeof(opts) - 1, &res, sizeof(res)) == NULL);
+    TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_INVALID_ARGS);
 
-    st = TPP_ASSIST_PROBE_OK;
-    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, NULL, sizeof(opts), &st) == NULL);
-    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, NULL, sizeof(opts), &res, sizeof(res)) == NULL);
+    TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_INVALID_ARGS);
 
-    st = TPP_ASSIST_PROBE_OK;
-    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, &opts, sizeof(opts), &st) == NULL);
-    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_UNSUPPORTED);
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, &opts, sizeof(opts), &res, sizeof(res)) == NULL);
+    TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_UNSUPPORTED);
+    TPP_CHECK_EQ_U64(res.detail.kind, 0U);
+
+    /* Null-safe assist log APIs. */
+    tpp_log_record_t log_recs[4];
+    uint32_t dropped = 77U;
+    tpp_assist_set_log_filter(NULL, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
+    TPP_CHECK_EQ_U64(tpp_assist_drain_logs(NULL, log_recs, 4U, &dropped), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
 }
 
 int main(void) {

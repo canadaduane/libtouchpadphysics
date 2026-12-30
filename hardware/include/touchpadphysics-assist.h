@@ -53,6 +53,12 @@ typedef enum {
     TPP_ASSIST_PROBE_INVALID_ARGS = 4
 } tpp_assist_probe_status_t;
 
+typedef struct {
+    uint32_t status;         /* tpp_assist_probe_status_t */
+    uint32_t reserved;       /* always 0 */
+    tpp_log_record_t detail; /* detail.kind == 0 when absent; populated on probe failure */
+} tpp_assist_probe_result_t;
+
 typedef struct tpp_assist tpp_assist_t;
 
 /* Populate default timing tracker parameters. */
@@ -98,14 +104,16 @@ TPP_API bool tpp_assist_options_default(tpp_assist_options_t *opts, size_t opts_
 TPP_API bool tpp_assist_options_validate(const tpp_assist_options_t *opts, size_t opts_size);
 
 /* Probe registered hardware assist drivers for a Linux evdev sysname (e.g. "event6").
- * Pass opts == NULL and opts_size == 0 to apply defaults. Returns NULL when no driver attaches
- * and writes a diagnostic status into status_out (if non-NULL).
+ * Pass opts == NULL and opts_size == 0 to apply defaults.
+ * Pass result_out == NULL and result_size == 0 if probe diagnostics are not needed, or pass
+ * result_size == sizeof(tpp_assist_probe_result_t). Returns NULL when no driver attaches.
  */
 TPP_API tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
                                              const tpp_device_info_t *dev,
                                              const tpp_assist_options_t *opts,
                                              size_t opts_size,
-                                             tpp_assist_probe_status_t *status_out);
+                                             tpp_assist_probe_result_t *result_out,
+                                             size_t result_size);
 
 TPP_API void tpp_assist_destroy(tpp_assist_t *assist);
 
@@ -138,6 +146,20 @@ TPP_API void tpp_assist_pause(tpp_assist_t *assist);
 TPP_API void tpp_assist_resume(tpp_assist_t *assist);
 TPP_API void tpp_assist_reset(tpp_assist_t *assist);
 
+/* Configure structured pull-based diagnostic logging on the assist worker (default: TPP_LOG_OFF). */
+TPP_API void tpp_assist_set_log_filter(tpp_assist_t *assist,
+                                       uint32_t level,
+                                       uint32_t subsystem_mask);
+
+/* Drain up to max_records buffered assist log entries in FIFO order.
+ * Canonical notify_fd wakeup order: tpp_assist_poll() -> tpp_assist_get_latency() ->
+ * tpp_assist_drain_logs(). Re-signals notify_fd if unread log records remain after a partial drain.
+ */
+TPP_API uint32_t tpp_assist_drain_logs(tpp_assist_t *assist,
+                                       tpp_log_record_t *out_records,
+                                       uint32_t max_records,
+                                       uint32_t *dropped_out);
+
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(tpp_assist_timing_params_t) == 48, "tpp_assist_timing_params_t size");
 _Static_assert(offsetof(tpp_assist_timing_params_t, initial_estimate_ns) == 0, "tpp_assist_timing_params_t.initial_estimate_ns");
@@ -165,6 +187,11 @@ _Static_assert(offsetof(tpp_assist_options_t, timing) == 32, "tpp_assist_options
 _Static_assert(offsetof(tpp_assist_options_t, partial_row_margin) == 80, "tpp_assist_options_t.partial_row_margin");
 _Static_assert(offsetof(tpp_assist_options_t, allow_partial_reads) == 84, "tpp_assist_options_t.allow_partial_reads");
 _Static_assert(offsetof(tpp_assist_options_t, reserved) == 85, "tpp_assist_options_t.reserved");
+
+_Static_assert(sizeof(tpp_assist_probe_result_t) == 72, "tpp_assist_probe_result_t size");
+_Static_assert(offsetof(tpp_assist_probe_result_t, status) == 0, "tpp_assist_probe_result_t.status");
+_Static_assert(offsetof(tpp_assist_probe_result_t, reserved) == 4, "tpp_assist_probe_result_t.reserved");
+_Static_assert(offsetof(tpp_assist_probe_result_t, detail) == 8, "tpp_assist_probe_result_t.detail");
 #endif
 
 #ifdef __cplusplus

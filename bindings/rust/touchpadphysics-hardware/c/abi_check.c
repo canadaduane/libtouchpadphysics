@@ -26,6 +26,10 @@ static const tpp_abi_field_t k_hw_abi_fields[] = {
     TPP_ABI_FIELD(tpp_assist_options_t, partial_row_margin),
     TPP_ABI_FIELD(tpp_assist_options_t, allow_partial_reads),
     TPP_ABI_FIELD(tpp_assist_options_t, reserved),
+
+    TPP_ABI_FIELD(tpp_assist_probe_result_t, status),
+    TPP_ABI_FIELD(tpp_assist_probe_result_t, reserved),
+    TPP_ABI_FIELD(tpp_assist_probe_result_t, detail),
 };
 
 static const tpp_abi_u64_const_t k_hw_abi_u64_consts[] = {
