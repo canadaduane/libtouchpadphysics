@@ -23,6 +23,8 @@ extern "C" {
 #  endif
 #endif
 
+#include "touchpadphysics-log.h"
+
 #define TPP_VERSION_MAJOR 0
 #define TPP_VERSION_MINOR 1
 #define TPP_VERSION_PATCH 0
@@ -451,6 +453,24 @@ TPP_API bool tpp_push_contact_telemetry(tpp_engine_t *eng,
                                         const tpp_contact_telemetry_t *items,
                                         int32_t n_items,
                                         tpp_event_batch_t *out);
+
+/* Configure structured pull-based diagnostic logging (default: TPP_LOG_OFF).
+ * Invalid levels above TPP_LOG_TRACE are treated as TPP_LOG_OFF.
+ * subsystem_mask is a bitmask of tpp_log_subsystem_t values (e.g. TPP_LOG_SUBSYS_ALL).
+ */
+TPP_API void tpp_engine_set_log_filter(tpp_engine_t *eng,
+                                       uint32_t level,
+                                       uint32_t subsystem_mask);
+
+/* Drain up to max_records buffered log entries in FIFO order.
+ * When out_records == NULL or max_records == 0, leaves the ring untouched, writes 0 to
+ * *dropped_out (if non-NULL), and returns 0. Otherwise writes and resets the count of
+ * records overwritten due to ring overflow into *dropped_out (if non-NULL).
+ */
+TPP_API uint32_t tpp_engine_drain_logs(tpp_engine_t *eng,
+                                       tpp_log_record_t *out_records,
+                                       uint32_t max_records,
+                                       uint32_t *dropped_out);
 
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 /* Complete C11 ABI layout assertions shared with Rust bindings and trace replay tooling. */

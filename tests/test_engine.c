@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "touchpadphysics.h"
+#include "touchpadphysics-log-fmt.h"
 #include "touchpadphysics-tuning.h"
 #include "tpp_test.h"
 
@@ -3666,9 +3667,143 @@ static void test_scroll_friction_hot_reload(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_log_ring_filter_overflow_reset_and_formatter(void) {
+    /* Static name lookups never return NULL. */
+    TPP_CHECK(strcmp(tpp_log_level_name(TPP_LOG_OFF), "OFF") == 0);
+    TPP_CHECK(strcmp(tpp_log_level_name(TPP_LOG_WARN), "WARN") == 0);
+    TPP_CHECK(strcmp(tpp_log_level_name(99U), "UNKNOWN") == 0);
+    TPP_CHECK(strcmp(tpp_log_subsystem_name(TPP_LOG_SUBSYS_ENGINE), "engine") == 0);
+    TPP_CHECK(strcmp(tpp_log_subsystem_name(TPP_LOG_SUBSYS_ASSIST), "assist") == 0);
+    TPP_CHECK(strcmp(tpp_log_subsystem_name(0U), "unknown") == 0);
+    TPP_CHECK(strcmp(tpp_log_kind_name(TPP_LOG_CONFIG_REJECTED), "config_rejected") == 0);
+    TPP_CHECK(strcmp(tpp_log_kind_name(TPP_LOG_ASSIST_REPROBE), "assist_reprobe") == 0);
+    TPP_CHECK(strcmp(tpp_log_kind_name(0U), "unknown") == 0);
+
+    /* Null engine handling. */
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+    uint32_t dropped = 123U;
+    tpp_engine_set_log_filter(NULL, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
+    TPP_CHECK_EQ_U64(tpp_engine_drain_logs(NULL, recs, 8U, &dropped), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    tpp_engine_t *eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+
+    /* Default TPP_LOG_OFF emits nothing. */
+    tpp_config_t bad_cfg = cfg;
+    bad_cfg.pointer_scale = -1.0;
+    TPP_CHECK(!tpp_engine_set_config(eng, &bad_cfg, NULL));
+    tpp_engine_set_telemetry_latency(eng, 30000000ULL, 12000000ULL);
+    TPP_CHECK_EQ_U64(tpp_engine_drain_logs(eng, recs, 8U, &dropped), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+
+    /* Invalid level (> TRACE) disables logging cleanly. */
+    tpp_engine_set_log_filter(eng, 99U, TPP_LOG_SUBSYS_ALL);
+    TPP_CHECK(!tpp_engine_set_config(eng, &bad_cfg, NULL));
+    TPP_CHECK_EQ_U64(tpp_engine_drain_logs(eng, recs, 8U, &dropped), 0U);
+
+    /* Subsystem bitmask filtering: CONTACTS-only skips ENGINE records. */
+    tpp_engine_set_log_filter(eng, TPP_LOG_TRACE, TPP_LOG_SUBSYS_CONTACTS);
+    TPP_CHECK(!tpp_engine_set_config(eng, &bad_cfg, NULL));
+    TPP_CHECK_EQ_U64(tpp_engine_drain_logs(eng, recs, 8U, &dropped), 0U);
+
+    /* Enable DEBUG on ENGINE and verify CONFIG_REJECTED, TELEMETRY_WINDOW_CHANGED, and RESET. */
+    tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ENGINE);
+    TPP_CHECK(!tpp_engine_set_config(eng, &bad_cfg, NULL));
+    /* Fail-open tail (> 80 ms ceiling) triggers TELEMETRY_WINDOW_CHANGED with failed_open = true. */
+    tpp_engine_set_telemetry_latency(eng, 95000000ULL, 12000000ULL);
+    /* Reset preserves unread logs and appends ENGINE_RESET. */
+    tpp_engine_reset(eng, NULL);
+
+    /* Zero-capacity or NULL out buffer leaves ring untouched and reports 0 dropped. */
+    dropped = 99U;
+    TPP_CHECK_EQ_U64(tpp_engine_drain_logs(eng, NULL, 8U, &dropped), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    dropped = 99U;
+    TPP_CHECK_EQ_U64(tpp_engine_drain_logs(eng, recs, 0U, &dropped), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+
+    uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    TPP_REQUIRE(n == 3U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    TPP_CHECK_EQ_U64(recs[0].t_ns, 0ULL);
+    TPP_CHECK_EQ_U64(recs[0].level, TPP_LOG_WARN);
+    TPP_CHECK_EQ_U64(recs[0].subsystem, TPP_LOG_SUBSYS_ENGINE);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_CONFIG_REJECTED);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, TPP_LOG_CONTACT_ID_NONE);
+
+    TPP_CHECK_EQ_U64(recs[1].t_ns, 0ULL);
+    TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TELEMETRY_WINDOW_CHANGED);
+    TPP_CHECK_EQ_U64(recs[1].data.telemetry_window.observed_tail_ns, 95000000ULL);
+    TPP_CHECK_EQ_U64(recs[1].data.telemetry_window.verify_window_ns, 0ULL);
+    TPP_CHECK(recs[1].data.telemetry_window.failed_open);
+
+    TPP_CHECK_EQ_U64(recs[2].t_ns, 0ULL);
+    TPP_CHECK_EQ_U64(recs[2].kind, TPP_LOG_ENGINE_RESET);
+
+    /* Verify header-only C formatter produces non-empty output and handles invalid args. */
+    char fmt_buf[256];
+    TPP_CHECK_EQ_I64(tpp_log_record_format(NULL, fmt_buf, sizeof(fmt_buf)), -1);
+    TPP_CHECK_EQ_I64(tpp_log_record_format(&recs[0], NULL, sizeof(fmt_buf)), -1);
+    TPP_CHECK_EQ_I64(tpp_log_record_format(&recs[0], fmt_buf, 0U), -1);
+    for (uint32_t i = 0U; i < n; i++) {
+        int len = tpp_log_record_format(&recs[i], fmt_buf, sizeof(fmt_buf));
+        TPP_CHECK(len > 0);
+        TPP_CHECK(strstr(fmt_buf, tpp_log_kind_name(recs[i].kind)) != NULL);
+    }
+
+    /* Ring overflow overwrites oldest entries and reports exact dropped count on drain. */
+    for (uint32_t i = 0U; i < TPP_LOG_RING_CAPACITY + 5U; i++) {
+        TPP_CHECK(!tpp_engine_set_config(eng, &bad_cfg, NULL));
+    }
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    TPP_CHECK_EQ_U64(n, TPP_LOG_RING_CAPACITY);
+    TPP_CHECK_EQ_U64(dropped, 5U);
+    /* Subsequent drain resets dropped count. */
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    TPP_CHECK_EQ_U64(n, 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+
+    /* First overflow in a saturated batch logs TPP_LOG_EVENT_BATCH_OVERFLOW once. */
+    tpp_engine_set_log_filter(eng, TPP_LOG_WARN, TPP_LOG_SUBSYS_ENGINE);
+    uint64_t t = 5000000000ULL;
+    tpp_contact_t cs3[3] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 30.0, 40.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_TOUCHING, 48.0, 40.0, 0.6),
+        tpp_make_contact(3, TPP_CONTACT_TOUCHING, 66.0, 40.0, 0.6),
+    };
+    tpp_contact_t cs4[4] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 30.0, 40.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_TOUCHING, 48.0, 40.0, 0.6),
+        tpp_make_contact(3, TPP_CONTACT_TOUCHING, 66.0, 40.0, 0.6),
+        tpp_make_contact(4, TPP_CONTACT_TOUCHING, 84.0, 40.0, 0.6),
+    };
+    for (int k = 0; k < 10; k++) {
+        uint64_t ts = t + (uint64_t)k * 1000000ULL;
+        if ((k % 2) == 0) {
+            tpp_push_contacts(eng, ts, ts, cs3, 3);
+        } else {
+            tpp_push_contacts(eng, ts, ts, cs4, 4);
+        }
+    }
+    tpp_event_batch_t ov;
+    tpp_tick_vsync(eng, t + 30000000ULL, t + 30000000ULL, &ov);
+    TPP_CHECK(ov.overflow);
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    TPP_REQUIRE(n == 1U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_EVENT_BATCH_OVERFLOW);
+    TPP_CHECK(recs[0].data.overflow.dropped_event_type == TPP_EVENT_GESTURE_SWIPE_BEGIN ||
+              recs[0].data.overflow.dropped_event_type == TPP_EVENT_GESTURE_SWIPE_END);
+
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
+    TPP_RUN_TEST(test_log_ring_filter_overflow_reset_and_formatter);
     TPP_RUN_TEST(test_scroll_friction_hot_reload);
     TPP_RUN_TEST(test_pinch_lifecycle_coalescing_and_cancellation);
     TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);

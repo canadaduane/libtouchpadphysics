@@ -28,6 +28,7 @@ lib_sources = files(
   'src/tap_click.c',
   'src/engine.c',
   'src/evdev_decoder.c',
+  'src/log.c',
 )
 
 libtouchpadphysics = both_libraries(
@@ -43,6 +44,8 @@ libtouchpadphysics = both_libraries(
 
 install_headers(
   'include/touchpadphysics.h',
+  'include/touchpadphysics-log.h',
+  'include/touchpadphysics-log-fmt.h',
   'include/touchpadphysics-tuning.h',
   'include/touchpadphysics-evdev.h',
   'include/touchpadphysics-evdev-linux.h',

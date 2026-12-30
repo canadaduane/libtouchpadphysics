@@ -1,0 +1,258 @@
+#ifndef TOUCHPADPHYSICS_LOG_FMT_H
+#define TOUCHPADPHYSICS_LOG_FMT_H
+
+/* Optional header-only snprintf formatter for C/C++ compositor shells.
+ * Never included by libtouchpadphysics.so so the core stays free of stdio imports.
+ */
+
+#include <inttypes.h>
+#include <stddef.h>
+#include <stdio.h>
+
+#include "touchpadphysics-log.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+static inline const char *tpp_log_palm_reason_name(uint32_t reason) {
+    switch (reason) {
+    case TPP_LOG_PALM_REASON_EDGE:             return "edge";
+    case TPP_LOG_PALM_REASON_SIZE:             return "size";
+    case TPP_LOG_PALM_REASON_ELLIPSE:          return "ellipse";
+    case TPP_LOG_PALM_REASON_PRESSURE:         return "pressure";
+    case TPP_LOG_PALM_REASON_FW_PALM:          return "fw_palm";
+    case TPP_LOG_PALM_REASON_THUMB_RESTING:    return "thumb_resting";
+    case TPP_LOG_PALM_REASON_THUMB_SOFTBUTTON: return "thumb_softbutton";
+    default:                                   return "unknown";
+    }
+}
+
+static inline const char *tpp_log_tap_cancel_reason_name(uint32_t reason) {
+    switch (reason) {
+    case TPP_LOG_TAP_CANCEL_PALM:       return "palm";
+    case TPP_LOG_TAP_CANCEL_ASYNC_PALM: return "async_palm";
+    case TPP_LOG_TAP_CANCEL_MOVE:       return "move";
+    case TPP_LOG_TAP_CANCEL_DURATION:   return "duration";
+    case TPP_LOG_TAP_CANCEL_MOMENTUM:   return "momentum";
+    case TPP_LOG_TAP_CANCEL_SCROLL:     return "scroll";
+    case TPP_LOG_TAP_CANCEL_PINCH:      return "pinch";
+    case TPP_LOG_TAP_CANCEL_BUTTON:     return "button";
+    case TPP_LOG_TAP_CANCEL_CONFIG:     return "config";
+    default:                            return "unknown";
+    }
+}
+
+static inline const char *tpp_log_mode_id_name(uint32_t mode) {
+    switch (mode) {
+    case TPP_LOG_MODE_IDLE:             return "IDLE";
+    case TPP_LOG_MODE_POINTER:          return "POINTER";
+    case TPP_LOG_MODE_TWO_FINGER:       return "TWO_FINGER";
+    case TPP_LOG_MODE_EDGE_SCROLL:      return "EDGE_SCROLL";
+    case TPP_LOG_MODE_GESTURE:          return "GESTURE";
+    case TPP_LOG_MODE_MULTIFINGER_DRAG: return "MULTIFINGER_DRAG";
+    default:                            return "UNKNOWN";
+    }
+}
+
+static inline const char *tpp_log_multifinger_drag_state_name(uint32_t state) {
+    switch (state) {
+    case TPP_LOG_MF_DRAG_IDLE:          return "IDLE";
+    case TPP_LOG_MF_DRAG_LOCKED_OUT:    return "LOCKED_OUT";
+    case TPP_LOG_MF_DRAG_ARMED:         return "ARMED";
+    case TPP_LOG_MF_DRAG_ACTIVE:        return "ACTIVE";
+    case TPP_LOG_MF_DRAG_LIFT_DEBOUNCE: return "LIFT_DEBOUNCE";
+    case TPP_LOG_MF_DRAG_WAIT_RELEASE:  return "WAIT_RELEASE";
+    case TPP_LOG_MF_DRAG_WAIT_RESUME:   return "WAIT_RESUME";
+    default:                            return "UNKNOWN";
+    }
+}
+
+static inline const char *tpp_log_assist_probe_step_name(uint32_t step) {
+    switch (step) {
+    case TPP_LOG_ASSIST_PROBE_OPEN:             return "open";
+    case TPP_LOG_ASSIST_PROBE_FLOCK:            return "flock";
+    case TPP_LOG_ASSIST_PROBE_REG_READ:         return "reg_read";
+    case TPP_LOG_ASSIST_PROBE_UNSUPPORTED_PART: return "unsupported_part";
+    case TPP_LOG_ASSIST_PROBE_SRAM_INIT:        return "sram_init";
+    case TPP_LOG_ASSIST_PROBE_EVENTFD:          return "eventfd";
+    case TPP_LOG_ASSIST_PROBE_THREAD:           return "thread";
+    default:                                    return "unknown";
+    }
+}
+
+static inline const char *tpp_log_assist_err_reason_name(uint32_t reason) {
+    switch (reason) {
+    case TPP_LOG_ASSIST_ERR_FLOCK_BUSY:        return "flock_busy";
+    case TPP_LOG_ASSIST_ERR_IOCTL_FAIL:        return "ioctl_fail";
+    case TPP_LOG_ASSIST_ERR_UNPACK_FAIL:       return "unpack_fail";
+    case TPP_LOG_ASSIST_ERR_IMPLAUSIBLE_FRAME: return "implausible_frame";
+    case TPP_LOG_ASSIST_ERR_RESUME_OPEN_FAIL:  return "resume_open_fail";
+    default:                                   return "unknown";
+    }
+}
+
+/* Format a structured log record into buf[0..cap-1].
+ * Returns the snprintf-style length (number of chars excluding NUL that would have been written),
+ * or -1 on invalid arguments.
+ */
+static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, size_t cap) {
+    if (!rec || !buf || cap == 0U) return -1;
+
+    const char *lvl = tpp_log_level_name(rec->level);
+    const char *sub = tpp_log_subsystem_name(rec->subsystem);
+    const char *knd = tpp_log_kind_name(rec->kind);
+
+    int prefix_len;
+    if (rec->contact_id != TPP_LOG_CONTACT_ID_NONE) {
+        prefix_len = snprintf(buf, cap, "[%s][%s] %s cid=%" PRId32,
+                              lvl, sub, knd, rec->contact_id);
+    } else {
+        prefix_len = snprintf(buf, cap, "[%s][%s] %s", lvl, sub, knd);
+    }
+    if (prefix_len < 0) return -1;
+
+    size_t used = ((size_t)prefix_len < cap) ? (size_t)prefix_len : (cap - 1U);
+    char *tail = buf + used;
+    size_t rem = cap - used;
+    int extra = 0;
+
+    switch (rec->kind) {
+    case TPP_LOG_CONFIG_REJECTED:
+    case TPP_LOG_ENGINE_RESET:
+        extra = 0;
+        break;
+    case TPP_LOG_EVENT_BATCH_OVERFLOW:
+        extra = snprintf(tail, rem, " dropped_event_type=%" PRIu32,
+                         rec->data.overflow.dropped_event_type);
+        break;
+    case TPP_LOG_TELEMETRY_WINDOW_CHANGED:
+        extra = snprintf(tail, rem,
+                         " tail_ns=%" PRIu64 " margin_ns=%" PRIu64
+                         " window_ns=%" PRIu64 " ceiling_ns=%" PRIu64 " failed_open=%u",
+                         rec->data.telemetry_window.observed_tail_ns,
+                         rec->data.telemetry_window.margin_ns,
+                         rec->data.telemetry_window.verify_window_ns,
+                         rec->data.telemetry_window.ceiling_ns,
+                         rec->data.telemetry_window.failed_open ? 1U : 0U);
+        break;
+    case TPP_LOG_PALM_LOCKED:
+    case TPP_LOG_THUMB_SUPPRESSED:
+        extra = snprintf(tail, rem,
+                         " reason=%s async=%u x=%.2f y=%.2f major=%.2f pressure=%.3f flags=0x%" PRIx32,
+                         tpp_log_palm_reason_name(rec->data.palm.reason),
+                         rec->data.palm.from_async_telemetry ? 1U : 0U,
+                         rec->data.palm.x_mm,
+                         rec->data.palm.y_mm,
+                         rec->data.palm.major_mm,
+                         rec->data.palm.pressure,
+                         rec->data.palm.flags);
+        break;
+    case TPP_LOG_PAIR_SPAN_DROPPED:
+        extra = snprintf(tail, rem,
+                         " span=%.2f max=%.2f dropped=%" PRId32 " kept=%" PRId32,
+                         rec->data.pair_span.span_mm,
+                         rec->data.pair_span.max_span_mm,
+                         rec->data.pair_span.dropped_contact_id,
+                         rec->data.pair_span.kept_contact_id);
+        break;
+    case TPP_LOG_TAP_CANCELLED:
+        extra = snprintf(tail, rem,
+                         " reason=%s fingers=%" PRIu32 " travel=%.2f duration=%.3fs",
+                         tpp_log_tap_cancel_reason_name(rec->data.tap_cancel.reason),
+                         rec->data.tap_cancel.fingers,
+                         rec->data.tap_cancel.travel_mm,
+                         rec->data.tap_cancel.duration_s);
+        break;
+    case TPP_LOG_TAP_VERIFY_WAIT:
+    case TPP_LOG_TAP_EARLY_RELEASED:
+        extra = snprintf(tail, rem, " btn=0x%" PRIx32 " deadline_ns=%" PRIu64,
+                         rec->data.tap_verify.button_code,
+                         rec->data.tap_verify.deadline_ns);
+        break;
+    case TPP_LOG_DWT_SUPPRESSED:
+        extra = snprintf(tail, rem, " dt_since_key=%.3fs",
+                         rec->data.dwt.dt_since_key_s);
+        break;
+    case TPP_LOG_MODE_CHANGED:
+        extra = snprintf(tail, rem, " %s->%s fingers=%" PRId32,
+                         tpp_log_mode_id_name(rec->data.state_change.from_state),
+                         tpp_log_mode_id_name(rec->data.state_change.to_state),
+                         rec->data.state_change.fingers);
+        break;
+    case TPP_LOG_SCROLL_MOMENTUM_LAUNCH:
+        extra = snprintf(tail, rem, " vx=%.1f vy=%.1f speed=%.1f",
+                         rec->data.momentum.vx_pt_s,
+                         rec->data.momentum.vy_pt_s,
+                         rec->data.momentum.speed_pt_s);
+        break;
+    case TPP_LOG_SCROLL_MOMENTUM_CANCEL:
+        extra = snprintf(tail, rem, " reason=%" PRIu32 " speed=%.1f",
+                         rec->data.momentum.reason,
+                         rec->data.momentum.speed_pt_s);
+        break;
+    case TPP_LOG_PINCH_CLASSIFIED:
+        extra = snprintf(tail, rem,
+                         " is_pinch=%u span_delta=%.2f angle=%.2f centroid=%.2f rel=%.2f",
+                         rec->data.pinch.is_pinch ? 1U : 0U,
+                         rec->data.pinch.span_delta_mm,
+                         rec->data.pinch.angle_deg,
+                         rec->data.pinch.centroid_mm,
+                         rec->data.pinch.rel_mm);
+        break;
+    case TPP_LOG_MULTIFINGER_DRAG_STATE:
+        extra = snprintf(tail, rem, " %s->%s fingers=%" PRId32,
+                         tpp_log_multifinger_drag_state_name(rec->data.state_change.from_state),
+                         tpp_log_multifinger_drag_state_name(rec->data.state_change.to_state),
+                         rec->data.state_change.fingers);
+        break;
+    case TPP_LOG_ASSIST_PROBE_FAIL:
+        extra = snprintf(tail, rem,
+                         " step=%s errno=%" PRId32 " part=0x%" PRIx32 " grid=%" PRIu32 "x%" PRIu32,
+                         tpp_log_assist_probe_step_name(rec->data.assist_probe.step),
+                         rec->data.assist_probe.os_errno,
+                         rec->data.assist_probe.part_id,
+                         rec->data.assist_probe.rows,
+                         rec->data.assist_probe.cols);
+        break;
+    case TPP_LOG_ASSIST_READ_OK:
+        extra = snprintf(tail, rem,
+                         " dur_ns=%" PRIu64 " rows=%" PRIu32 " blobs=%" PRIu32 " matched=%" PRIu32,
+                         rec->data.assist_read.duration_ns,
+                         rec->data.assist_read.rows_read,
+                         rec->data.assist_read.n_blobs,
+                         rec->data.assist_read.n_matched);
+        break;
+    case TPP_LOG_ASSIST_READ_ERR:
+        extra = snprintf(tail, rem,
+                         " reason=%s errno=%" PRId32 " dur_ns=%" PRIu64 " errors=%" PRIu32,
+                         tpp_log_assist_err_reason_name(rec->data.assist_read.reason),
+                         rec->data.assist_read.os_errno,
+                         rec->data.assist_read.duration_ns,
+                         rec->data.assist_read.consecutive_errors);
+        break;
+    case TPP_LOG_ASSIST_BACKOFF_CHANGED:
+        extra = snprintf(tail, rem,
+                         " in_backoff=%u errors=%" PRIu32 " backoff_ns=%" PRIu64,
+                         rec->data.assist_backoff.in_backoff ? 1U : 0U,
+                         rec->data.assist_backoff.consecutive_errors,
+                         rec->data.assist_backoff.backoff_ns);
+        break;
+    case TPP_LOG_ASSIST_REPROBE:
+        extra = snprintf(tail, rem, " elapsed_ns=%" PRIu64,
+                         rec->data.assist_reprobe.elapsed_ns);
+        break;
+    default:
+        extra = snprintf(tail, rem, " kind=%" PRIu32, rec->kind);
+        break;
+    }
+
+    if (extra < 0) return -1;
+    return prefix_len + extra;
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TOUCHPADPHYSICS_LOG_FMT_H */

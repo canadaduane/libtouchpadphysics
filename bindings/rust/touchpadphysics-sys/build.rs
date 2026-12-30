@@ -24,14 +24,18 @@ fn main() {
         src_dir.join("tap_click.c"),
         src_dir.join("engine.c"),
         src_dir.join("evdev_decoder.c"),
+        src_dir.join("log.c"),
         abi_check_src,
     ];
 
     let headers = [
         inc_dir.join("touchpadphysics.h"),
+        inc_dir.join("touchpadphysics-log.h"),
+        inc_dir.join("touchpadphysics-log-fmt.h"),
         inc_dir.join("touchpadphysics-tuning.h"),
         inc_dir.join("touchpadphysics-evdev.h"),
         inc_dir.join("touchpadphysics-evdev-linux.h"),
+        src_dir.join("log_internal.h"),
         src_dir.join("physics_model_internal.h"),
         src_dir.join("resampler_internal.h"),
         src_dir.join("tap_click_internal.h"),
