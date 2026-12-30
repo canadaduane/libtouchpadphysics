@@ -75,8 +75,8 @@ static inline tpp_contact_t tpp_make_contact(int32_t id,
         const double tpp_a_ = (double)(actual);                                  \
         const double tpp_e_ = (double)(expected);                                \
         const double tpp_eps_ = (double)(eps);                                   \
-        if (!isfinite(tpp_a_) || !isfinite(tpp_e_) ||                            \
-            fabs(tpp_a_ - tpp_e_) > tpp_eps_) {                                  \
+        if (!isfinite(tpp_a_) || !isfinite(tpp_e_) || !isfinite(tpp_eps_) ||     \
+            tpp_eps_ < 0.0 || fabs(tpp_a_ - tpp_e_) > tpp_eps_) {                \
             fprintf(stderr, "%s:%d: FAIL: %s == %.9g, expected %.9g +- %.9g\n",  \
                     __FILE__, __LINE__, #actual, tpp_a_, tpp_e_, tpp_eps_);      \
             tpp_test_current_fails++;                                            \

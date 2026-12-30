@@ -44,8 +44,8 @@ def main() -> int:
 
     lib_path = sys.argv[1]
 
-    # 1. Inspect undefined symbols (imports).
-    undef_out = subprocess.check_output(["nm", "-u", lib_path], text=True)
+    # 1. Inspect dynamic undefined symbols (imports); -D works on both stripped and unstripped .so files.
+    undef_out = subprocess.check_output(["nm", "-D", "-u", lib_path], text=True)
     unexpected = []
     for line in undef_out.splitlines():
         parts = line.strip().split()

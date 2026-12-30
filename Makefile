@@ -1,6 +1,10 @@
 CC ?= cc
-CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -Iinclude
-LDFLAGS ?= -lm
+AR ?= ar
+CFLAGS ?= -O2 -Wall -Wextra -Werror
+LDFLAGS ?=
+LDLIBS ?= -lm
+
+TPP_CFLAGS = -std=c11 -fPIC -fvisibility=hidden -Iinclude $(CFLAGS)
 
 SRCS = \
 	src/physics_model.c \
@@ -9,15 +13,26 @@ SRCS = \
 	src/engine.c \
 	src/evdev_decoder.c
 
+HEADERS = \
+	include/touchpadphysics.h \
+	include/touchpadphysics-tuning.h \
+	include/touchpadphysics-evdev.h \
+	src/tpp_internal.h \
+	src/physics_model_internal.h \
+	src/resampler_internal.h \
+	src/tap_click_internal.h
+
 OBJS = $(SRCS:.c=.o)
 
 all: libtouchpadphysics.so libtouchpadphysics.a
 
+$(OBJS): $(HEADERS)
+
 %.o: %.c
-	$(CC) $(CFLAGS) -DTPP_BUILDING_SHARED -c $< -o $@
+	$(CC) $(TPP_CFLAGS) -DTPP_BUILDING_SHARED -c $< -o $@
 
 libtouchpadphysics.so: $(OBJS)
-	$(CC) -shared $(OBJS) -o $@ $(LDFLAGS)
+	$(CC) -shared $(LDFLAGS) $(OBJS) -o $@ $(LDLIBS)
 
 libtouchpadphysics.a: $(OBJS)
 	$(AR) rcs $@ $(OBJS)

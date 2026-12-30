@@ -66,17 +66,44 @@ class ModelOutput(ctypes.Structure):
     ]
 
 
+def check(cond: bool, msg: str) -> None:
+    if not cond:
+        raise SystemExit(f"FAIL: {msg}")
+
+
 def load_model_lib(lib_path: str) -> ctypes.CDLL:
     lib = ctypes.CDLL(lib_path)
+    lib.tpp_model_sizeof.argtypes = []
     lib.tpp_model_sizeof.restype = ctypes.c_size_t
+    lib.tpp_model_output_sizeof.argtypes = []
     lib.tpp_model_output_sizeof.restype = ctypes.c_size_t
+    lib.tpp_model_init_macos_default.argtypes = [ctypes.c_void_p]
+    lib.tpp_model_init_macos_default.restype = None
+    lib.tpp_model_notify_click.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_bool]
+    lib.tpp_model_notify_click.restype = None
+    lib.tpp_model_feed_frame_hw.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.c_uint64,
+        ctypes.POINTER(Contact),
+        ctypes.c_int,
+        ctypes.POINTER(ModelOutput),
+    ]
+    lib.tpp_model_feed_frame_hw.restype = None
+    lib.tpp_model_step_momentum.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ModelOutput),
+    ]
+    lib.tpp_model_step_momentum.restype = None
 
-    assert ctypes.sizeof(Contact) == 72, f"Contact size mismatch: {ctypes.sizeof(Contact)}"
+    check(ctypes.sizeof(Contact) == 72, f"Contact size mismatch: {ctypes.sizeof(Contact)}")
     c_out_size = lib.tpp_model_output_sizeof()
     py_out_size = ctypes.sizeof(ModelOutput)
-    assert py_out_size == c_out_size, (
+    check(
+        py_out_size == c_out_size,
         f"ModelOutput size mismatch: python={py_out_size} != C={c_out_size}; "
-        "update ModelOutput in tools/replay_traces.py to match src/physics_model_internal.h"
+        "update ModelOutput in tools/replay_traces.py to match src/physics_model_internal.h",
     )
     return lib
 
@@ -105,6 +132,13 @@ def load_trace_events(path: Path) -> list:
     return [json.loads(line) for line in path.open(encoding="utf-8") if line.strip()]
 
 
+def active_contact_count(ev: dict) -> int:
+    return sum(
+        1 for c in ev.get("contacts", [])
+        if c.get("state") in (ContactState.MAKE_TOUCH, ContactState.TOUCHING)
+    )
+
+
 def replay_at_rates(lib, evs, sensor_stride=1, display_hz=120.0, vrr=False, sensor_jitter_ns=0):
     rng = random.Random(42)
     t_max = max((e.get("t_ns", 0) for e in evs), default=0)
@@ -119,24 +153,9 @@ def replay_at_rates(lib, evs, sensor_stride=1, display_hz=120.0, vrr=False, sens
     raw_evs = [e for e in evs if e.get("type") == "raw_touch"]
     raw_keep = set()
     for i, e in enumerate(raw_evs):
-        n_cur = sum(
-            1 for c in e.get("contacts", [])
-            if c.get("state") in (ContactState.MAKE_TOUCH, ContactState.TOUCHING)
-        )
-        n_prev = (
-            sum(
-                1 for c in raw_evs[i - 1].get("contacts", [])
-                if c.get("state") in (ContactState.MAKE_TOUCH, ContactState.TOUCHING)
-            )
-            if i > 0 else 0
-        )
-        n_next = (
-            sum(
-                1 for c in raw_evs[i + 1].get("contacts", [])
-                if c.get("state") in (ContactState.MAKE_TOUCH, ContactState.TOUCHING)
-            )
-            if i + 1 < len(raw_evs) else 0
-        )
+        n_cur = active_contact_count(e)
+        n_prev = active_contact_count(raw_evs[i - 1]) if i > 0 else 0
+        n_next = active_contact_count(raw_evs[i + 1]) if i + 1 < len(raw_evs) else 0
         if sensor_stride == 1 or n_cur == 0 or n_cur != n_prev or n_cur != n_next or (i % sensor_stride == 0):
             raw_keep.add(i)
 
@@ -147,7 +166,7 @@ def replay_at_rates(lib, evs, sensor_stride=1, display_hz=120.0, vrr=False, sens
     for ev in evs:
         t = ev.get("type")
         if t == "button":
-            lib.tpp_model_notify_click(buf, ctypes.c_uint64(ev["t_ns"]), ctypes.c_bool(ev.get("down", False)))
+            lib.tpp_model_notify_click(buf, ev["t_ns"], bool(ev.get("down", False)))
         elif t == "raw_touch":
             keep = raw_idx in raw_keep
             raw_idx += 1
@@ -165,19 +184,19 @@ def replay_at_rates(lib, evs, sensor_stride=1, display_hz=120.0, vrr=False, sens
                 next_mom_ns = t_ns + next_display_dt()
             else:
                 while next_mom_ns <= t_ns:
-                    lib.tpp_model_step_momentum(buf, ctypes.c_uint64(next_mom_ns), ctypes.byref(out))
+                    lib.tpp_model_step_momentum(buf, next_mom_ns, ctypes.byref(out))
                     mom_y += abs(out.scroll_dy_pt)
                     next_mom_ns += next_display_dt()
 
             arr, n_cs = make_contact_array(cs)
-            lib.tpp_model_feed_frame_hw(buf, ctypes.c_uint64(t_ns), ctypes.c_uint64(hw_ns), arr, n_cs, ctypes.byref(out))
+            lib.tpp_model_feed_frame_hw(buf, t_ns, hw_ns, arr, n_cs, ctypes.byref(out))
             ptr_x += abs(out.ptr_dx_pt)
             ptr_y += abs(out.ptr_dy_pt)
             act_y += abs(out.scroll_dy_pt)
 
     if next_mom_ns is not None:
         while next_mom_ns <= t_max:
-            lib.tpp_model_step_momentum(buf, ctypes.c_uint64(next_mom_ns), ctypes.byref(out))
+            lib.tpp_model_step_momentum(buf, next_mom_ns, ctypes.byref(out))
             mom_y += abs(out.scroll_dy_pt)
             next_mom_ns += next_display_dt()
 
@@ -218,7 +237,10 @@ def run_trace_replay_checks(lib, traces_dir: Path):
         worst = max(abs(r - 1.0) for r in ratios) * 100.0
         max_disp_drift = max(max_disp_drift, worst)
         print(f"  [TRACE] {label:<14}: mean={statistics.mean(ratios):.4f}x max_drift={worst:.2f}%")
-    assert max_disp_drift < 0.5, f"Recorded trace display-rate drift exceeded 0.5%: {max_disp_drift:.2f}%"
+    check(
+        max_disp_drift < 0.5,
+        f"Recorded trace display-rate drift exceeded 0.5%: {max_disp_drift:.2f}%",
+    )
 
     base_ptr = {name: replay_at_rates(lib, evs, 1, 120.0) for name, evs in ptr_evs.items()}
     base_scr = {name: replay_at_rates(lib, evs, 1, 120.0) for name, evs in scroll_evs.items()}
@@ -243,12 +265,12 @@ def run_trace_replay_checks(lib, traces_dir: Path):
             f"ActScr={statistics.mean(sr_a):.4f}x MomScr={statistics.mean(sr_m):.4f}x"
         )
         if jitter_ns > 0:
-            assert max(abs(r - 1.0) for r in pr) < 1e-6
-            assert max(abs(r - 1.0) for r in sr_a) < 1e-6
+            check(max(abs(r - 1.0) for r in pr) < 1e-6, "Pointer jitter drift exceeded 1e-6")
+            check(max(abs(r - 1.0) for r in sr_a) < 1e-6, "Active scroll jitter drift exceeded 1e-6")
         if stride == 2:
-            assert abs(statistics.mean(pr) - 1.0) < 0.03
-            assert abs(statistics.mean(sr_a) - 1.0) < 0.08
-            assert abs(statistics.mean(sr_m) - 1.0) < 0.05
+            check(abs(statistics.mean(pr) - 1.0) < 0.03, "62.5 Hz pointer drift exceeded 3%")
+            check(abs(statistics.mean(sr_a) - 1.0) < 0.08, "62.5 Hz active scroll drift exceeded 8%")
+            check(abs(statistics.mean(sr_m) - 1.0) < 0.05, "62.5 Hz momentum drift exceeded 5%")
 
 
 def main():

@@ -17,13 +17,7 @@ m_dep = cc.find_library('m', required : false)
 inc_dir = include_directories('include')
 src_dir = include_directories('src')
 
-warn_args = [
-  '-Wall',
-  '-Wextra',
-  '-Werror',
-]
-
-lib_c_args = warn_args + [
+lib_c_args = [
   '-fvisibility=hidden',
   '-DTPP_BUILDING_SHARED',
 ]
@@ -72,7 +66,6 @@ test_evdev_decoder = executable(
   'test_evdev_decoder',
   files('tests/test_evdev_decoder.c'),
   include_directories : inc_dir,
-  c_args : warn_args,
   link_with : libtouchpadphysics.get_shared_lib(),
   dependencies : [m_dep],
 )
@@ -82,7 +75,6 @@ test_physics_model = executable(
   'test_physics_model',
   files('tests/test_physics_model.c', 'src/physics_model.c'),
   include_directories : [inc_dir, src_dir],
-  c_args : warn_args,
   dependencies : [m_dep],
 )
 test('physics_model_and_rates', test_physics_model)
@@ -91,7 +83,6 @@ test_resampler = executable(
   'test_resampler',
   files('tests/test_resampler.c', 'src/resampler.c'),
   include_directories : [inc_dir, src_dir],
-  c_args : warn_args,
   dependencies : [m_dep],
 )
 test('resampler_vsync_contract', test_resampler)
@@ -100,7 +91,6 @@ test_tap_click = executable(
   'test_tap_click',
   files('tests/test_tap_click.c', 'src/tap_click.c'),
   include_directories : [inc_dir, src_dir],
-  c_args : warn_args,
   dependencies : [m_dep],
 )
 test('tap_click_fsm_contract', test_tap_click)
@@ -109,7 +99,6 @@ test_engine = executable(
   'test_engine',
   files('tests/test_engine.c'),
   include_directories : inc_dir,
-  c_args : warn_args,
   link_with : libtouchpadphysics.get_shared_lib(),
   dependencies : [m_dep],
 )
@@ -124,6 +113,7 @@ if get_option('b_sanitize') == 'none'
       files('tests/check_zero_syscalls.py'),
       libtouchpadphysics.get_shared_lib().full_path(),
     ],
+    depends : [libtouchpadphysics.get_shared_lib()],
   )
 endif
 
@@ -170,7 +160,6 @@ if get_option('hardware_assist')
     'test_heatmap',
     files('tests/test_heatmap.c', 'hardware/src/heatmap.c'),
     include_directories : [inc_dir, hw_inc_dir],
-    c_args : warn_args,
     dependencies : [m_dep],
   )
   test('hardware_heatmap_segmentation', test_heatmap)
@@ -179,7 +168,6 @@ if get_option('hardware_assist')
     'test_assist_timing',
     files('tests/test_assist_timing.c'),
     include_directories : [inc_dir, hw_inc_dir],
-    c_args : warn_args,
     link_with : libtouchpadphysics_hardware.get_shared_lib(),
     dependencies : [m_dep],
   )
@@ -189,7 +177,6 @@ if get_option('hardware_assist')
     'test_pixart_protocol',
     files('tests/test_pixart_protocol.c'),
     include_directories : [inc_dir, hw_inc_dir, pixart_inc_dir],
-    c_args : warn_args,
     link_with : [libtouchpadphysics_hardware.get_static_lib(), libtouchpadphysics.get_static_lib()],
     dependencies : [m_dep, threads_dep],
   )
@@ -201,7 +188,6 @@ if get_option('trace_replay')
     'tpp_model_test',
     files('src/physics_model.c'),
     include_directories : inc_dir,
-    c_args : warn_args,
     dependencies : [m_dep],
     install : false,
   )
