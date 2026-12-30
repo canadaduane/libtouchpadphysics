@@ -1,6 +1,8 @@
+#![no_std]
 #![allow(non_camel_case_types)]
 
 use core::ffi::c_int;
+use core::marker::{PhantomData, PhantomPinned};
 
 pub const TPP_MAX_CONTACTS: usize = 10;
 pub const TPP_MAX_EVENTS: usize = 16;
@@ -107,12 +109,14 @@ pub const TPP_MULTIFINGER_DRAG_4_FINGERS: u32 = 2;
 
 #[repr(C)]
 pub struct tpp_engine_t {
-    _private: [u8; 0],
+    _data: [u8; 0],
+    _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
 #[repr(C)]
 pub struct tpp_evdev_decoder_t {
-    _private: [u8; 0],
+    _data: [u8; 0],
+    _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
 #[repr(C)]
@@ -495,184 +499,271 @@ extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::mem::{offset_of, size_of};
+
+    include!("../../abi_check_common.rs");
+
+    extern "C" {
+        fn tpp_rust_sys_abi_fields(
+            count_out: *mut usize,
+        ) -> *const abi_check_common::tpp_abi_field_t;
+        fn tpp_rust_sys_abi_u64_consts(
+            count_out: *mut usize,
+        ) -> *const abi_check_common::tpp_abi_u64_const_t;
+        fn tpp_rust_sys_abi_i64_consts(
+            count_out: *mut usize,
+        ) -> *const abi_check_common::tpp_abi_i64_const_t;
+        fn tpp_rust_sys_abi_f64_consts(
+            count_out: *mut usize,
+        ) -> *const abi_check_common::tpp_abi_f64_const_t;
+    }
 
     #[test]
-    fn ffi_layout_matches_c11_abi() {
-        assert_eq!(size_of::<tpp_device_info_t>(), 48);
-        assert_eq!(offset_of!(tpp_device_info_t, width_mm), 0);
-        assert_eq!(offset_of!(tpp_device_info_t, height_mm), 8);
-        assert_eq!(offset_of!(tpp_device_info_t, lookback_ns), 16);
-        assert_eq!(offset_of!(tpp_device_info_t, is_clickpad), 24);
-        assert_eq!(offset_of!(tpp_device_info_t, reserved), 25);
-        assert_eq!(offset_of!(tpp_device_info_t, x_counts), 32);
-        assert_eq!(offset_of!(tpp_device_info_t, y_counts), 36);
-        assert_eq!(offset_of!(tpp_device_info_t, firmware_deadband_mm), 40);
+    fn ffi_layout_and_constants_match_c11_headers() {
+        let rust_fields = [
+            rust_abi_field!(tpp_device_info_t, width_mm),
+            rust_abi_field!(tpp_device_info_t, height_mm),
+            rust_abi_field!(tpp_device_info_t, lookback_ns),
+            rust_abi_field!(tpp_device_info_t, is_clickpad),
+            rust_abi_field!(tpp_device_info_t, reserved),
+            rust_abi_field!(tpp_device_info_t, x_counts),
+            rust_abi_field!(tpp_device_info_t, y_counts),
+            rust_abi_field!(tpp_device_info_t, firmware_deadband_mm),
+            rust_abi_field!(tpp_config_t, pointer_scale),
+            rust_abi_field!(tpp_config_t, scroll_scale),
+            rust_abi_field!(tpp_config_t, dwt_timeout_s),
+            rust_abi_field!(tpp_config_t, tap_drag_timeout_s),
+            rust_abi_field!(tpp_config_t, tap_drag_lock_timeout_s),
+            rust_abi_field!(tpp_config_t, multifinger_drag_timeout_s),
+            rust_abi_field!(tpp_config_t, pointer_touchdown_mm),
+            rust_abi_field!(tpp_config_t, scroll_touchdown_mm),
+            rust_abi_field!(tpp_config_t, reversal_cushion_mm),
+            rust_abi_field!(tpp_config_t, tap_drag_lock),
+            rust_abi_field!(tpp_config_t, tap_button_map),
+            rust_abi_field!(tpp_config_t, click_method),
+            rust_abi_field!(tpp_config_t, accel_profile),
+            rust_abi_field!(tpp_config_t, scroll_method),
+            rust_abi_field!(tpp_config_t, multifinger_drag),
+            rust_abi_field!(tpp_config_t, natural_scroll),
+            rust_abi_field!(tpp_config_t, tap_to_click),
+            rust_abi_field!(tpp_config_t, tap_drag),
+            rust_abi_field!(tpp_config_t, momentum_enabled),
+            rust_abi_field!(tpp_config_t, disable_while_typing),
+            rust_abi_field!(tpp_config_t, left_handed),
+            rust_abi_field!(tpp_config_t, middle_button_emulation),
+            rust_abi_field!(tpp_config_t, pinch_enabled),
+            rust_abi_field!(tpp_contact_t, id),
+            rust_abi_field!(tpp_contact_t, state),
+            rust_abi_field!(tpp_contact_t, flags),
+            rust_abi_field!(tpp_contact_t, reserved),
+            rust_abi_field!(tpp_contact_t, x_mm),
+            rust_abi_field!(tpp_contact_t, y_mm),
+            rust_abi_field!(tpp_contact_t, size),
+            rust_abi_field!(tpp_contact_t, major_mm),
+            rust_abi_field!(tpp_contact_t, minor_mm),
+            rust_abi_field!(tpp_contact_t, orientation_rad),
+            rust_abi_field!(tpp_contact_t, pressure),
+            rust_abi_field!(tpp_telemetry_target_t, contact_id),
+            rust_abi_field!(tpp_telemetry_target_t, reason),
+            rust_abi_field!(tpp_telemetry_target_t, wanted_flags),
+            rust_abi_field!(tpp_telemetry_target_t, reserved),
+            rust_abi_field!(tpp_telemetry_target_t, x_mm),
+            rust_abi_field!(tpp_telemetry_target_t, y_mm),
+            rust_abi_field!(tpp_telemetry_target_t, touchdown_ns),
+            rust_abi_field!(tpp_telemetry_target_t, deadline_ns),
+            rust_abi_field!(tpp_telemetry_demand_t, count),
+            rust_abi_field!(tpp_telemetry_demand_t, reserved),
+            rust_abi_field!(tpp_telemetry_demand_t, targets),
+            rust_abi_field!(tpp_contact_telemetry_t, contact_id),
+            rust_abi_field!(tpp_contact_telemetry_t, flags),
+            rust_abi_field!(tpp_contact_telemetry_t, sample_time_ns),
+            rust_abi_field!(tpp_contact_telemetry_t, major_mm),
+            rust_abi_field!(tpp_contact_telemetry_t, minor_mm),
+            rust_abi_field!(tpp_contact_telemetry_t, orientation_rad),
+            rust_abi_field!(tpp_contact_telemetry_t, pressure),
+            rust_abi_field!(tpp_event_pointer_motion_t, dx),
+            rust_abi_field!(tpp_event_pointer_motion_t, dy),
+            rust_abi_field!(tpp_event_button_t, code),
+            rust_abi_field!(tpp_event_button_t, pressed),
+            rust_abi_field!(tpp_event_scroll_t, dx),
+            rust_abi_field!(tpp_event_scroll_t, dy),
+            rust_abi_field!(tpp_event_scroll_t, scroll_phase),
+            rust_abi_field!(tpp_event_scroll_t, momentum_phase),
+            rust_abi_field!(tpp_event_scroll_stop_t, reason),
+            rust_abi_field!(tpp_event_scroll_stop_t, horizontal),
+            rust_abi_field!(tpp_event_scroll_stop_t, vertical),
+            rust_abi_field!(tpp_event_gesture_swipe_begin_t, fingers),
+            rust_abi_field!(tpp_event_gesture_swipe_update_t, dx_mm),
+            rust_abi_field!(tpp_event_gesture_swipe_update_t, dy_mm),
+            rust_abi_field!(tpp_event_gesture_swipe_update_t, fingers),
+            rust_abi_field!(tpp_event_gesture_swipe_update_t, reserved),
+            rust_abi_field!(tpp_event_gesture_swipe_end_t, fingers),
+            rust_abi_field!(tpp_event_gesture_swipe_end_t, cancelled),
+            rust_abi_field!(tpp_event_gesture_pinch_begin_t, fingers),
+            rust_abi_field!(tpp_event_gesture_pinch_update_t, dx_mm),
+            rust_abi_field!(tpp_event_gesture_pinch_update_t, dy_mm),
+            rust_abi_field!(tpp_event_gesture_pinch_update_t, scale),
+            rust_abi_field!(tpp_event_gesture_pinch_update_t, rotation_deg),
+            rust_abi_field!(tpp_event_gesture_pinch_update_t, fingers),
+            rust_abi_field!(tpp_event_gesture_pinch_update_t, reserved),
+            rust_abi_field!(tpp_event_gesture_pinch_end_t, fingers),
+            rust_abi_field!(tpp_event_gesture_pinch_end_t, cancelled),
+            rust_abi_type!(tpp_event_data_t),
+            rust_abi_field!(tpp_event_t, type_, "type"),
+            rust_abi_field!(tpp_event_t, reserved),
+            rust_abi_field!(tpp_event_t, data),
+            rust_abi_field!(tpp_event_batch_t, count),
+            rust_abi_field!(tpp_event_batch_t, overflow),
+            rust_abi_field!(tpp_event_batch_t, need_vsync_tick),
+            rust_abi_field!(tpp_event_batch_t, reserved),
+            rust_abi_field!(tpp_event_batch_t, events),
+            rust_abi_field!(tpp_evdev_caps_t, x_min),
+            rust_abi_field!(tpp_evdev_caps_t, x_max),
+            rust_abi_field!(tpp_evdev_caps_t, x_res),
+            rust_abi_field!(tpp_evdev_caps_t, y_min),
+            rust_abi_field!(tpp_evdev_caps_t, y_max),
+            rust_abi_field!(tpp_evdev_caps_t, y_res),
+            rust_abi_field!(tpp_evdev_caps_t, num_slots),
+            rust_abi_field!(tpp_evdev_caps_t, major_min),
+            rust_abi_field!(tpp_evdev_caps_t, major_max),
+            rust_abi_field!(tpp_evdev_caps_t, major_res),
+            rust_abi_field!(tpp_evdev_caps_t, minor_min),
+            rust_abi_field!(tpp_evdev_caps_t, minor_max),
+            rust_abi_field!(tpp_evdev_caps_t, minor_res),
+            rust_abi_field!(tpp_evdev_caps_t, orientation_min),
+            rust_abi_field!(tpp_evdev_caps_t, orientation_max),
+            rust_abi_field!(tpp_evdev_caps_t, is_clickpad),
+            rust_abi_field!(tpp_evdev_caps_t, has_touch_major),
+            rust_abi_field!(tpp_evdev_caps_t, has_touch_minor),
+            rust_abi_field!(tpp_evdev_caps_t, has_orientation),
+            rust_abi_field!(tpp_evdev_caps_t, has_distance),
+            rust_abi_field!(tpp_evdev_caps_t, has_tool_type),
+            rust_abi_field!(tpp_evdev_caps_t, reserved),
+            rust_abi_field!(tpp_evdev_slot_sync_t, tracking_id),
+            rust_abi_field!(tpp_evdev_slot_sync_t, raw_x),
+            rust_abi_field!(tpp_evdev_slot_sync_t, raw_y),
+            rust_abi_field!(tpp_evdev_slot_sync_t, touch_major),
+            rust_abi_field!(tpp_evdev_slot_sync_t, touch_minor),
+            rust_abi_field!(tpp_evdev_slot_sync_t, orientation),
+            rust_abi_field!(tpp_evdev_slot_sync_t, distance),
+            rust_abi_field!(tpp_evdev_slot_sync_t, tool_type),
+            rust_abi_field!(tpp_evdev_button_t, t_ns),
+            rust_abi_field!(tpp_evdev_button_t, code),
+            rust_abi_field!(tpp_evdev_button_t, pressed),
+            rust_abi_field!(tpp_evdev_button_t, reserved),
+            rust_abi_field!(tpp_evdev_frame_t, ev_time_ns),
+            rust_abi_field!(tpp_evdev_frame_t, n_contacts),
+            rust_abi_field!(tpp_evdev_frame_t, n_buttons),
+            rust_abi_field!(tpp_evdev_frame_t, syn_dropped),
+            rust_abi_field!(tpp_evdev_frame_t, reserved),
+            rust_abi_field!(tpp_evdev_frame_t, contacts),
+            rust_abi_field!(tpp_evdev_frame_t, buttons),
+        ];
 
-        assert_eq!(size_of::<tpp_config_t>(), 104);
-        assert_eq!(offset_of!(tpp_config_t, pointer_scale), 0);
-        assert_eq!(offset_of!(tpp_config_t, scroll_scale), 8);
-        assert_eq!(offset_of!(tpp_config_t, dwt_timeout_s), 16);
-        assert_eq!(offset_of!(tpp_config_t, tap_drag_timeout_s), 24);
-        assert_eq!(offset_of!(tpp_config_t, tap_drag_lock_timeout_s), 32);
-        assert_eq!(offset_of!(tpp_config_t, multifinger_drag_timeout_s), 40);
-        assert_eq!(offset_of!(tpp_config_t, pointer_touchdown_mm), 48);
-        assert_eq!(offset_of!(tpp_config_t, scroll_touchdown_mm), 56);
-        assert_eq!(offset_of!(tpp_config_t, reversal_cushion_mm), 64);
-        assert_eq!(offset_of!(tpp_config_t, tap_drag_lock), 72);
-        assert_eq!(offset_of!(tpp_config_t, tap_button_map), 76);
-        assert_eq!(offset_of!(tpp_config_t, click_method), 80);
-        assert_eq!(offset_of!(tpp_config_t, accel_profile), 84);
-        assert_eq!(offset_of!(tpp_config_t, scroll_method), 88);
-        assert_eq!(offset_of!(tpp_config_t, multifinger_drag), 92);
-        assert_eq!(offset_of!(tpp_config_t, natural_scroll), 96);
-        assert_eq!(offset_of!(tpp_config_t, tap_to_click), 97);
-        assert_eq!(offset_of!(tpp_config_t, tap_drag), 98);
-        assert_eq!(offset_of!(tpp_config_t, momentum_enabled), 99);
-        assert_eq!(offset_of!(tpp_config_t, disable_while_typing), 100);
-        assert_eq!(offset_of!(tpp_config_t, left_handed), 101);
-        assert_eq!(offset_of!(tpp_config_t, middle_button_emulation), 102);
-        assert_eq!(offset_of!(tpp_config_t, pinch_enabled), 103);
+        let mut c_len = 0usize;
+        let c_ptr = unsafe { tpp_rust_sys_abi_fields(&mut c_len) };
+        abi_check_common::assert_fields_match(&rust_fields, c_ptr, c_len);
 
-        assert_eq!(size_of::<tpp_contact_t>(), 72);
-        assert_eq!(offset_of!(tpp_contact_t, id), 0);
-        assert_eq!(offset_of!(tpp_contact_t, state), 4);
-        assert_eq!(offset_of!(tpp_contact_t, flags), 8);
-        assert_eq!(offset_of!(tpp_contact_t, reserved), 12);
-        assert_eq!(offset_of!(tpp_contact_t, x_mm), 16);
-        assert_eq!(offset_of!(tpp_contact_t, y_mm), 24);
-        assert_eq!(offset_of!(tpp_contact_t, size), 32);
-        assert_eq!(offset_of!(tpp_contact_t, major_mm), 40);
-        assert_eq!(offset_of!(tpp_contact_t, minor_mm), 48);
-        assert_eq!(offset_of!(tpp_contact_t, orientation_rad), 56);
-        assert_eq!(offset_of!(tpp_contact_t, pressure), 64);
+        let rust_u64s = [
+            rust_abi_u64!(TPP_MAX_CONTACTS),
+            rust_abi_u64!(TPP_MAX_EVENTS),
+            rust_abi_u64!(TPP_DEFAULT_LOOKBACK_NS),
+            rust_abi_u64!(TPP_MAX_LOOKBACK_NS),
+            rust_abi_u64!(TPP_BTN_LEFT),
+            rust_abi_u64!(TPP_BTN_RIGHT),
+            rust_abi_u64!(TPP_BTN_MIDDLE),
+            rust_abi_u64!(TPP_EVDEV_MAX_SLOTS),
+            rust_abi_u64!(TPP_EVDEV_MAX_BUTTON_EVENTS),
+            rust_abi_u64!(TPP_EV_SYN),
+            rust_abi_u64!(TPP_EV_KEY),
+            rust_abi_u64!(TPP_EV_ABS),
+            rust_abi_u64!(TPP_SYN_REPORT),
+            rust_abi_u64!(TPP_SYN_DROPPED),
+            rust_abi_u64!(TPP_ABS_MT_SLOT),
+            rust_abi_u64!(TPP_ABS_MT_TOUCH_MAJOR),
+            rust_abi_u64!(TPP_ABS_MT_TOUCH_MINOR),
+            rust_abi_u64!(TPP_ABS_MT_ORIENTATION),
+            rust_abi_u64!(TPP_ABS_MT_POSITION_X),
+            rust_abi_u64!(TPP_ABS_MT_POSITION_Y),
+            rust_abi_u64!(TPP_ABS_MT_TOOL_TYPE),
+            rust_abi_u64!(TPP_ABS_MT_TRACKING_ID),
+            rust_abi_u64!(TPP_ABS_MT_DISTANCE),
+            rust_abi_u64!(TPP_CONTACT_NOT_TOUCHING),
+            rust_abi_u64!(TPP_CONTACT_START_IN_RANGE),
+            rust_abi_u64!(TPP_CONTACT_HOVER),
+            rust_abi_u64!(TPP_CONTACT_MAKE_TOUCH),
+            rust_abi_u64!(TPP_CONTACT_TOUCHING),
+            rust_abi_u64!(TPP_CONTACT_BREAK_TOUCH),
+            rust_abi_u64!(TPP_CONTACT_HAS_SIZE),
+            rust_abi_u64!(TPP_CONTACT_HAS_ELLIPSE),
+            rust_abi_u64!(TPP_CONTACT_HAS_ORIENTATION),
+            rust_abi_u64!(TPP_CONTACT_HAS_PRESSURE),
+            rust_abi_u64!(TPP_CONTACT_FW_PALM),
+            rust_abi_u64!(TPP_CONTACT_TELEMETRY_FLAGS_MASK),
+            rust_abi_u64!(TPP_TELEMETRY_REASON_TAP_VERIFY),
+            rust_abi_u64!(TPP_TELEMETRY_REASON_PALM_VERIFY),
+            rust_abi_u64!(TPP_PHASE_NONE),
+            rust_abi_u64!(TPP_PHASE_BEGAN),
+            rust_abi_u64!(TPP_PHASE_CHANGED),
+            rust_abi_u64!(TPP_PHASE_ENDED),
+            rust_abi_u64!(TPP_EVENT_POINTER_MOTION),
+            rust_abi_u64!(TPP_EVENT_BUTTON),
+            rust_abi_u64!(TPP_EVENT_SCROLL),
+            rust_abi_u64!(TPP_EVENT_SCROLL_STOP),
+            rust_abi_u64!(TPP_EVENT_GESTURE_SWIPE_BEGIN),
+            rust_abi_u64!(TPP_EVENT_GESTURE_SWIPE_UPDATE),
+            rust_abi_u64!(TPP_EVENT_GESTURE_SWIPE_END),
+            rust_abi_u64!(TPP_EVENT_GESTURE_PINCH_BEGIN),
+            rust_abi_u64!(TPP_EVENT_GESTURE_PINCH_UPDATE),
+            rust_abi_u64!(TPP_EVENT_GESTURE_PINCH_END),
+            rust_abi_u64!(TPP_SCROLL_STOP_NATURAL),
+            rust_abi_u64!(TPP_SCROLL_STOP_TOUCH_CAUGHT),
+            rust_abi_u64!(TPP_SCROLL_STOP_CANCELLED),
+            rust_abi_u64!(TPP_MOD_NONE),
+            rust_abi_u64!(TPP_MOD_CTRL),
+            rust_abi_u64!(TPP_MOD_ALT),
+            rust_abi_u64!(TPP_MOD_SUPER),
+            rust_abi_u64!(TPP_MOD_SHIFT),
+            rust_abi_u64!(TPP_DRAG_LOCK_NONE),
+            rust_abi_u64!(TPP_DRAG_LOCK_TIMEOUT),
+            rust_abi_u64!(TPP_DRAG_LOCK_STICKY),
+            rust_abi_u64!(TPP_TAP_MAP_LRM),
+            rust_abi_u64!(TPP_TAP_MAP_LMR),
+            rust_abi_u64!(TPP_CLICK_METHOD_CLICKFINGER),
+            rust_abi_u64!(TPP_CLICK_METHOD_BUTTON_AREAS),
+            rust_abi_u64!(TPP_CLICK_METHOD_NONE),
+            rust_abi_u64!(TPP_ACCEL_ADAPTIVE),
+            rust_abi_u64!(TPP_ACCEL_FLAT),
+            rust_abi_u64!(TPP_SCROLL_TWO_FINGER),
+            rust_abi_u64!(TPP_SCROLL_EDGE),
+            rust_abi_u64!(TPP_SCROLL_NONE),
+            rust_abi_u64!(TPP_MULTIFINGER_DRAG_NONE),
+            rust_abi_u64!(TPP_MULTIFINGER_DRAG_3_FINGERS),
+            rust_abi_u64!(TPP_MULTIFINGER_DRAG_4_FINGERS),
+        ];
 
-        assert_eq!(size_of::<tpp_event_pointer_motion_t>(), 16);
-        assert_eq!(offset_of!(tpp_event_pointer_motion_t, dx), 0);
-        assert_eq!(offset_of!(tpp_event_pointer_motion_t, dy), 8);
+        let mut c_u64_len = 0usize;
+        let c_u64_ptr = unsafe { tpp_rust_sys_abi_u64_consts(&mut c_u64_len) };
+        abi_check_common::assert_u64_consts_match(&rust_u64s, c_u64_ptr, c_u64_len);
 
-        assert_eq!(offset_of!(tpp_event_button_t, code), 0);
-        assert_eq!(offset_of!(tpp_event_button_t, pressed), 4);
+        let rust_i64s = [
+            rust_abi_i64!(TPP_MT_TOOL_FINGER),
+            rust_abi_i64!(TPP_MT_TOOL_PEN),
+            rust_abi_i64!(TPP_MT_TOOL_PALM),
+        ];
 
-        assert_eq!(size_of::<tpp_event_scroll_t>(), 24);
-        assert_eq!(offset_of!(tpp_event_scroll_t, dx), 0);
-        assert_eq!(offset_of!(tpp_event_scroll_t, dy), 8);
-        assert_eq!(offset_of!(tpp_event_scroll_t, scroll_phase), 16);
-        assert_eq!(offset_of!(tpp_event_scroll_t, momentum_phase), 20);
+        let mut c_i64_len = 0usize;
+        let c_i64_ptr = unsafe { tpp_rust_sys_abi_i64_consts(&mut c_i64_len) };
+        abi_check_common::assert_i64_consts_match(&rust_i64s, c_i64_ptr, c_i64_len);
 
-        assert_eq!(offset_of!(tpp_event_scroll_stop_t, reason), 0);
-        assert_eq!(offset_of!(tpp_event_scroll_stop_t, horizontal), 4);
-        assert_eq!(offset_of!(tpp_event_scroll_stop_t, vertical), 5);
+        let rust_f64s = [
+            rust_abi_f64!(TPP_MAX_FIRMWARE_DEADBAND_MM),
+            rust_abi_f64!(TPP_MAX_TOUCHDOWN_MM),
+            rust_abi_f64!(TPP_MAX_REVERSAL_CUSHION_MM),
+        ];
 
-        assert_eq!(offset_of!(tpp_event_gesture_swipe_begin_t, fingers), 0);
-
-        assert_eq!(size_of::<tpp_event_gesture_swipe_update_t>(), 24);
-        assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, dx_mm), 0);
-        assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, dy_mm), 8);
-        assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, fingers), 16);
-        assert_eq!(offset_of!(tpp_event_gesture_swipe_update_t, reserved), 20);
-
-        assert_eq!(offset_of!(tpp_event_gesture_swipe_end_t, fingers), 0);
-        assert_eq!(offset_of!(tpp_event_gesture_swipe_end_t, cancelled), 4);
-
-        assert_eq!(offset_of!(tpp_event_gesture_pinch_begin_t, fingers), 0);
-
-        assert_eq!(size_of::<tpp_event_gesture_pinch_update_t>(), 40);
-        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, dx_mm), 0);
-        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, dy_mm), 8);
-        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, scale), 16);
-        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, rotation_deg), 24);
-        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, fingers), 32);
-        assert_eq!(offset_of!(tpp_event_gesture_pinch_update_t, reserved), 36);
-
-        assert_eq!(offset_of!(tpp_event_gesture_pinch_end_t, fingers), 0);
-        assert_eq!(offset_of!(tpp_event_gesture_pinch_end_t, cancelled), 4);
-
-        assert_eq!(size_of::<tpp_event_data_t>(), 40);
-        assert_eq!(size_of::<tpp_event_t>(), 48);
-        assert_eq!(offset_of!(tpp_event_t, type_), 0);
-        assert_eq!(offset_of!(tpp_event_t, reserved), 4);
-        assert_eq!(offset_of!(tpp_event_t, data), 8);
-
-        assert_eq!(size_of::<tpp_event_batch_t>(), 776);
-        assert_eq!(offset_of!(tpp_event_batch_t, count), 0);
-        assert_eq!(offset_of!(tpp_event_batch_t, overflow), 4);
-        assert_eq!(offset_of!(tpp_event_batch_t, need_vsync_tick), 5);
-        assert_eq!(offset_of!(tpp_event_batch_t, reserved), 6);
-        assert_eq!(offset_of!(tpp_event_batch_t, events), 8);
-
-        assert_eq!(size_of::<tpp_telemetry_target_t>(), 48);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, contact_id), 0);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, reason), 4);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, wanted_flags), 8);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, reserved), 12);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, x_mm), 16);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, y_mm), 24);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, touchdown_ns), 32);
-        assert_eq!(offset_of!(tpp_telemetry_target_t, deadline_ns), 40);
-
-        assert_eq!(size_of::<tpp_telemetry_demand_t>(), 488);
-        assert_eq!(offset_of!(tpp_telemetry_demand_t, count), 0);
-        assert_eq!(offset_of!(tpp_telemetry_demand_t, reserved), 4);
-        assert_eq!(offset_of!(tpp_telemetry_demand_t, targets), 8);
-
-        assert_eq!(size_of::<tpp_contact_telemetry_t>(), 48);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, contact_id), 0);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, flags), 4);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, sample_time_ns), 8);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, major_mm), 16);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, minor_mm), 24);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, orientation_rad), 32);
-        assert_eq!(offset_of!(tpp_contact_telemetry_t, pressure), 40);
-
-        assert_eq!(size_of::<tpp_evdev_caps_t>(), 68);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, x_min), 0);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, x_max), 4);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, x_res), 8);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, y_min), 12);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, y_max), 16);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, y_res), 20);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, num_slots), 24);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, major_min), 28);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, major_max), 32);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, major_res), 36);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, minor_min), 40);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, minor_max), 44);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, minor_res), 48);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, orientation_min), 52);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, orientation_max), 56);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, is_clickpad), 60);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, has_touch_major), 61);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, has_touch_minor), 62);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, has_orientation), 63);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, has_distance), 64);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, has_tool_type), 65);
-        assert_eq!(offset_of!(tpp_evdev_caps_t, reserved), 66);
-
-        assert_eq!(size_of::<tpp_evdev_slot_sync_t>(), 32);
-        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, tracking_id), 0);
-        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, raw_x), 4);
-        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, raw_y), 8);
-        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, touch_major), 12);
-        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, touch_minor), 16);
-        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, orientation), 20);
-        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, distance), 24);
-        assert_eq!(offset_of!(tpp_evdev_slot_sync_t, tool_type), 28);
-
-        assert_eq!(size_of::<tpp_evdev_button_t>(), 16);
-        assert_eq!(offset_of!(tpp_evdev_button_t, t_ns), 0);
-        assert_eq!(offset_of!(tpp_evdev_button_t, code), 8);
-        assert_eq!(offset_of!(tpp_evdev_button_t, pressed), 12);
-        assert_eq!(offset_of!(tpp_evdev_button_t, reserved), 13);
-
-        assert_eq!(size_of::<tpp_evdev_frame_t>(), 872);
-        assert_eq!(offset_of!(tpp_evdev_frame_t, ev_time_ns), 0);
-        assert_eq!(offset_of!(tpp_evdev_frame_t, n_contacts), 8);
-        assert_eq!(offset_of!(tpp_evdev_frame_t, n_buttons), 12);
-        assert_eq!(offset_of!(tpp_evdev_frame_t, syn_dropped), 16);
-        assert_eq!(offset_of!(tpp_evdev_frame_t, reserved), 17);
-        assert_eq!(offset_of!(tpp_evdev_frame_t, contacts), 24);
-        assert_eq!(offset_of!(tpp_evdev_frame_t, buttons), 744);
+        let mut c_f64_len = 0usize;
+        let c_f64_ptr = unsafe { tpp_rust_sys_abi_f64_consts(&mut c_f64_len) };
+        abi_check_common::assert_f64_consts_match(&rust_f64s, c_f64_ptr, c_f64_len);
     }
 
     #[test]

@@ -15,11 +15,18 @@ fn main() {
     let hw_src = hw_dir.join("src");
     let pixart_dir = hw_dir.join("drivers").join("pixart");
 
+    let rust_root = manifest_dir
+        .parent()
+        .expect("touchpadphysics-hardware must live under bindings/rust");
+    let abi_check_hdr = rust_root.join("abi_check_common.h");
+    let abi_check_src = manifest_dir.join("c").join("abi_check.c");
+
     let mut c_sources = vec![
         hw_src.join("heatmap.c"),
         hw_src.join("assist_timing.c"),
         hw_src.join("assist_registry.c"),
         pixart_dir.join("pixart_protocol.c"),
+        abi_check_src,
     ];
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -33,6 +40,7 @@ fn main() {
         hw_inc.join("touchpadphysics-assist.h"),
         hw_src.join("assist_internal.h"),
         pixart_dir.join("pixart_protocol.h"),
+        abi_check_hdr,
     ];
 
     for p in c_sources.iter().chain(headers.iter()) {

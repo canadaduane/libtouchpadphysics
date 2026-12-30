@@ -358,23 +358,62 @@ impl Drop for HardwareAssist {
 
 #[cfg(test)]
 mod tests {
+    use super::ffi::*;
     use super::*;
-    use core::mem::{offset_of, size_of};
+
+    include!("../../abi_check_common.rs");
+
+    extern "C" {
+        fn tpp_rust_hw_abi_fields(
+            count_out: *mut usize,
+        ) -> *const abi_check_common::tpp_abi_field_t;
+        fn tpp_rust_hw_abi_u64_consts(
+            count_out: *mut usize,
+        ) -> *const abi_check_common::tpp_abi_u64_const_t;
+    }
 
     fn assert_send<T: Send>() {}
 
     #[test]
-    fn options_validation_layout_and_probe_unsupported() {
+    fn ffi_layout_and_constants_match_c11_headers() {
+        let rust_fields = [
+            rust_abi_field!(tpp_heatmap_params_t, cell_threshold),
+            rust_abi_field!(tpp_heatmap_params_t, saddle_ratio),
+            rust_abi_field!(tpp_heatmap_params_t, reference_peak),
+            rust_abi_field!(tpp_heatmap_params_t, match_radius_mm),
+            rust_abi_field!(tpp_assist_timing_params_t, initial_estimate_ns),
+            rust_abi_field!(tpp_assist_timing_params_t, budget_margin_ns),
+            rust_abi_field!(tpp_assist_timing_params_t, backoff_base_ns),
+            rust_abi_field!(tpp_assist_timing_params_t, backoff_max_ns),
+            rust_abi_field!(tpp_assist_timing_params_t, reprobe_interval_ns),
+            rust_abi_field!(tpp_assist_timing_params_t, error_backoff_threshold),
+            rust_abi_field!(tpp_assist_timing_params_t, reserved),
+            rust_abi_field!(tpp_assist_options_t, heatmap),
+            rust_abi_field!(tpp_assist_options_t, timing),
+            rust_abi_field!(tpp_assist_options_t, partial_row_margin),
+            rust_abi_field!(tpp_assist_options_t, allow_partial_reads),
+            rust_abi_field!(tpp_assist_options_t, reserved),
+        ];
+
+        let mut c_len = 0usize;
+        let c_ptr = unsafe { tpp_rust_hw_abi_fields(&mut c_len) };
+        abi_check_common::assert_fields_match(&rust_fields, c_ptr, c_len);
+
+        let rust_u64s = [
+            rust_abi_u64!(TPP_ASSIST_PROBE_UNSUPPORTED),
+            rust_abi_u64!(TPP_ASSIST_PROBE_NO_PERMISSION),
+            rust_abi_u64!(TPP_ASSIST_PROBE_IO_ERROR),
+            rust_abi_u64!(TPP_ASSIST_PROBE_INVALID_ARGS),
+        ];
+
+        let mut c_u64_len = 0usize;
+        let c_u64_ptr = unsafe { tpp_rust_hw_abi_u64_consts(&mut c_u64_len) };
+        abi_check_common::assert_u64_consts_match(&rust_u64s, c_u64_ptr, c_u64_len);
+    }
+
+    #[test]
+    fn options_validation_and_probe_status_contracts() {
         assert_send::<HardwareAssist>();
-        assert_eq!(size_of::<ffi::tpp_heatmap_params_t>(), 32);
-        assert_eq!(size_of::<ffi::tpp_assist_timing_params_t>(), 48);
-        assert_eq!(size_of::<ffi::tpp_assist_options_t>(), 88);
-        assert_eq!(offset_of!(ffi::tpp_assist_options_t, timing), 32);
-        assert_eq!(offset_of!(ffi::tpp_assist_options_t, partial_row_margin), 80);
-        assert_eq!(
-            offset_of!(ffi::tpp_assist_options_t, allow_partial_reads),
-            84
-        );
 
         let opts = AssistOptions::default();
         assert!(opts.is_valid());

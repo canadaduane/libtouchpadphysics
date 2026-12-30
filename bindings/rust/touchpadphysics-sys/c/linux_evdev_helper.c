@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #ifdef __linux__
 
 #include "touchpadphysics-evdev-linux.h"

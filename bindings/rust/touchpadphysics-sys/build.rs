@@ -12,12 +12,19 @@ fn main() {
     let inc_dir = repo_root.join("include");
     let src_dir = repo_root.join("src");
 
+    let rust_root = manifest_dir
+        .parent()
+        .expect("touchpadphysics-sys must live under bindings/rust");
+    let abi_check_hdr = rust_root.join("abi_check_common.h");
+    let abi_check_src = manifest_dir.join("c").join("abi_check.c");
+
     let c_sources = [
         src_dir.join("physics_model.c"),
         src_dir.join("resampler.c"),
         src_dir.join("tap_click.c"),
         src_dir.join("engine.c"),
         src_dir.join("evdev_decoder.c"),
+        abi_check_src,
     ];
 
     let headers = [
@@ -29,6 +36,7 @@ fn main() {
         src_dir.join("resampler_internal.h"),
         src_dir.join("tap_click_internal.h"),
         src_dir.join("tpp_internal.h"),
+        abi_check_hdr,
     ];
 
     for p in c_sources.iter().chain(headers.iter()) {
