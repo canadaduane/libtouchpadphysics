@@ -9,7 +9,6 @@ mod inline_buf;
 use core::fmt;
 use core::iter::FusedIterator;
 use core::mem::MaybeUninit;
-use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 use core::ptr::NonNull;
 
 use touchpadphysics_sys as sys;
@@ -69,7 +68,7 @@ macro_rules! bitflags_u32 {
             }
         }
 
-        impl BitOr for $name {
+        impl core::ops::BitOr for $name {
             type Output = Self;
 
             fn bitor(self, rhs: Self) -> Self::Output {
@@ -77,13 +76,13 @@ macro_rules! bitflags_u32 {
             }
         }
 
-        impl BitOrAssign for $name {
+        impl core::ops::BitOrAssign for $name {
             fn bitor_assign(&mut self, rhs: Self) {
                 self.0 |= rhs.0;
             }
         }
 
-        impl BitAnd for $name {
+        impl core::ops::BitAnd for $name {
             type Output = Self;
 
             fn bitand(self, rhs: Self) -> Self::Output {
@@ -91,13 +90,13 @@ macro_rules! bitflags_u32 {
             }
         }
 
-        impl BitAndAssign for $name {
+        impl core::ops::BitAndAssign for $name {
             fn bitand_assign(&mut self, rhs: Self) {
                 self.0 &= rhs.0;
             }
         }
 
-        impl Not for $name {
+        impl core::ops::Not for $name {
             type Output = Self;
 
             fn not(self) -> Self::Output {
@@ -106,6 +105,9 @@ macro_rules! bitflags_u32 {
         }
     };
 }
+
+mod log;
+pub use log::*;
 
 /// Physical touchpad geometry and timing configuration passed to [`Engine::new`] and
 /// [`EvdevDecoder::new`].
@@ -1262,6 +1264,32 @@ impl Engine {
             })
         }
     }
+
+    /// Configures pull-based structured diagnostic logging (default: [`LogLevel::Off`]).
+    pub fn set_log_filter(&mut self, level: LogLevel, subsystems: LogSubsystems) {
+        unsafe {
+            sys::tpp_engine_set_log_filter(self.ptr.as_ptr(), level as u32, subsystems.bits());
+        }
+    }
+
+    /// Drains buffered structured log records into a stack-allocated [`LogBatch`].
+    pub fn drain_logs(&mut self) -> LogBatch {
+        let mut raw = [const { MaybeUninit::<sys::tpp_log_record_t>::uninit() };
+            sys::TPP_LOG_RING_CAPACITY];
+        let mut dropped = 0u32;
+        let count = unsafe {
+            sys::tpp_engine_drain_logs(
+                self.ptr.as_ptr(),
+                raw.as_mut_ptr() as *mut sys::tpp_log_record_t,
+                sys::TPP_LOG_RING_CAPACITY as u32,
+                &mut dropped,
+            )
+        } as usize;
+        let count = count.min(sys::TPP_LOG_RING_CAPACITY);
+        let initialized =
+            unsafe { core::slice::from_raw_parts(raw.as_ptr() as *const sys::tpp_log_record_t, count) };
+        LogBatch::from_raw_slice(initialized, dropped)
+    }
 }
 
 impl Drop for Engine {
@@ -2118,5 +2146,70 @@ mod tests {
         let err_sync =
             evdev_sync_from_fd(devnull.as_fd(), &caps, &mut dec).expect_err("non-evdev sync fails");
         assert!(err_sync.raw_os_error().is_some());
+    }
+
+    #[test]
+    fn structured_log_filter_drain_overflow_and_display() {
+        assert_eq!(
+            LogSubsystem::Engine.tracing_target(),
+            "libtouchpadphysics::engine"
+        );
+        assert_eq!(
+            LogSubsystem::Contacts.tracing_target(),
+            "libtouchpadphysics::contacts"
+        );
+        assert_eq!(
+            LogSubsystem::Scroll.tracing_target(),
+            "libtouchpadphysics::scroll"
+        );
+        assert_eq!(LogSubsystem::Tap.tracing_target(), "libtouchpadphysics::tap");
+        assert_eq!(
+            LogSubsystem::Gesture.tracing_target(),
+            "libtouchpadphysics::gesture"
+        );
+        assert_eq!(
+            LogSubsystem::Assist.tracing_target(),
+            "libtouchpadphysics::assist"
+        );
+
+        let mut eng = Engine::new(sample_device(), None).expect("valid engine");
+        let bad_cfg = Config {
+            pointer_scale: -1.0,
+            ..Config::default()
+        };
+        assert!(eng.set_config(bad_cfg).is_none());
+        assert!(eng.drain_logs().is_empty());
+
+        eng.set_log_filter(LogLevel::Debug, LogSubsystems::ENGINE | LogSubsystems::CONTACTS);
+        assert!(eng.set_config(bad_cfg).is_none());
+        eng.set_telemetry_latency(95_000_000, 12_000_000);
+        let _ = eng.reset();
+
+        let batch = eng.drain_logs();
+        assert_eq!(batch.dropped, 0);
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch.as_slice()[0].level, LogLevel::Warn);
+        assert_eq!(batch.as_slice()[0].subsystem, LogSubsystem::Engine);
+        assert_eq!(batch.as_slice()[0].payload, LogPayload::ConfigRejected);
+        assert_eq!(batch.as_slice()[0].to_string(), "config_rejected");
+        assert!(matches!(
+            batch.as_slice()[1].payload,
+            LogPayload::TelemetryWindowChanged {
+                observed_tail_ns: 95_000_000,
+                verify_window_ns: 0,
+                failed_open: true,
+                ..
+            }
+        ));
+        assert!(batch.as_slice()[1].to_string().contains("failed_open=true"));
+        assert_eq!(batch.as_slice()[2].payload, LogPayload::EngineReset);
+
+        // Overflow reports dropped count.
+        for _ in 0..(LOG_RING_CAPACITY + 4) {
+            assert!(eng.set_config(bad_cfg).is_none());
+        }
+        let ovf = eng.drain_logs();
+        assert_eq!(ovf.len(), LOG_RING_CAPACITY);
+        assert_eq!(ovf.dropped, 4);
     }
 }

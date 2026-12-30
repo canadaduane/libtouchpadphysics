@@ -1,7 +1,7 @@
 #![no_std]
 #![allow(non_camel_case_types)]
 
-use core::ffi::c_int;
+use core::ffi::{c_char, c_int};
 use core::marker::{PhantomData, PhantomPinned};
 
 pub const TPP_MAX_CONTACTS: usize = 10;
@@ -42,6 +42,98 @@ pub const TPP_ABS_MT_DISTANCE: u16 = 0x3b;
 pub const TPP_MT_TOOL_FINGER: i32 = 0;
 pub const TPP_MT_TOOL_PEN: i32 = 1;
 pub const TPP_MT_TOOL_PALM: i32 = 2;
+
+pub const TPP_LOG_RING_CAPACITY: usize = 64;
+pub const TPP_LOG_CONTACT_ID_NONE: i32 = -1;
+
+pub const TPP_LOG_OFF: u32 = 0;
+pub const TPP_LOG_ERROR: u32 = 1;
+pub const TPP_LOG_WARN: u32 = 2;
+pub const TPP_LOG_INFO: u32 = 3;
+pub const TPP_LOG_DEBUG: u32 = 4;
+pub const TPP_LOG_TRACE: u32 = 5;
+
+pub const TPP_LOG_SUBSYS_ENGINE: u32 = 1 << 0;
+pub const TPP_LOG_SUBSYS_CONTACTS: u32 = 1 << 1;
+pub const TPP_LOG_SUBSYS_SCROLL: u32 = 1 << 2;
+pub const TPP_LOG_SUBSYS_TAP: u32 = 1 << 3;
+pub const TPP_LOG_SUBSYS_GESTURE: u32 = 1 << 4;
+pub const TPP_LOG_SUBSYS_ASSIST: u32 = 1 << 5;
+pub const TPP_LOG_SUBSYS_ALL: u32 = TPP_LOG_SUBSYS_ENGINE
+    | TPP_LOG_SUBSYS_CONTACTS
+    | TPP_LOG_SUBSYS_SCROLL
+    | TPP_LOG_SUBSYS_TAP
+    | TPP_LOG_SUBSYS_GESTURE
+    | TPP_LOG_SUBSYS_ASSIST;
+
+pub const TPP_LOG_CONFIG_REJECTED: u32 = 1;
+pub const TPP_LOG_EVENT_BATCH_OVERFLOW: u32 = 2;
+pub const TPP_LOG_TELEMETRY_WINDOW_CHANGED: u32 = 3;
+pub const TPP_LOG_ENGINE_RESET: u32 = 4;
+pub const TPP_LOG_PALM_LOCKED: u32 = 5;
+pub const TPP_LOG_THUMB_SUPPRESSED: u32 = 6;
+pub const TPP_LOG_PAIR_SPAN_DROPPED: u32 = 7;
+pub const TPP_LOG_TAP_CANCELLED: u32 = 8;
+pub const TPP_LOG_TAP_VERIFY_WAIT: u32 = 9;
+pub const TPP_LOG_TAP_EARLY_RELEASED: u32 = 10;
+pub const TPP_LOG_DWT_SUPPRESSED: u32 = 11;
+pub const TPP_LOG_MODE_CHANGED: u32 = 12;
+pub const TPP_LOG_SCROLL_MOMENTUM_LAUNCH: u32 = 13;
+pub const TPP_LOG_SCROLL_MOMENTUM_CANCEL: u32 = 14;
+pub const TPP_LOG_PINCH_CLASSIFIED: u32 = 15;
+pub const TPP_LOG_MULTIFINGER_DRAG_STATE: u32 = 16;
+pub const TPP_LOG_ASSIST_PROBE_FAIL: u32 = 17;
+pub const TPP_LOG_ASSIST_READ_OK: u32 = 18;
+pub const TPP_LOG_ASSIST_READ_ERR: u32 = 19;
+pub const TPP_LOG_ASSIST_BACKOFF_CHANGED: u32 = 20;
+pub const TPP_LOG_ASSIST_REPROBE: u32 = 21;
+
+pub const TPP_LOG_PALM_REASON_EDGE: u32 = 1;
+pub const TPP_LOG_PALM_REASON_SIZE: u32 = 2;
+pub const TPP_LOG_PALM_REASON_ELLIPSE: u32 = 3;
+pub const TPP_LOG_PALM_REASON_PRESSURE: u32 = 4;
+pub const TPP_LOG_PALM_REASON_FW_PALM: u32 = 5;
+pub const TPP_LOG_PALM_REASON_THUMB_RESTING: u32 = 6;
+pub const TPP_LOG_PALM_REASON_THUMB_SOFTBUTTON: u32 = 7;
+
+pub const TPP_LOG_TAP_CANCEL_PALM: u32 = 1;
+pub const TPP_LOG_TAP_CANCEL_ASYNC_PALM: u32 = 2;
+pub const TPP_LOG_TAP_CANCEL_MOVE: u32 = 3;
+pub const TPP_LOG_TAP_CANCEL_DURATION: u32 = 4;
+pub const TPP_LOG_TAP_CANCEL_MOMENTUM: u32 = 5;
+pub const TPP_LOG_TAP_CANCEL_SCROLL: u32 = 6;
+pub const TPP_LOG_TAP_CANCEL_PINCH: u32 = 7;
+pub const TPP_LOG_TAP_CANCEL_BUTTON: u32 = 8;
+pub const TPP_LOG_TAP_CANCEL_CONFIG: u32 = 9;
+
+pub const TPP_LOG_MODE_IDLE: u32 = 0;
+pub const TPP_LOG_MODE_POINTER: u32 = 1;
+pub const TPP_LOG_MODE_TWO_FINGER: u32 = 2;
+pub const TPP_LOG_MODE_EDGE_SCROLL: u32 = 3;
+pub const TPP_LOG_MODE_GESTURE: u32 = 4;
+pub const TPP_LOG_MODE_MULTIFINGER_DRAG: u32 = 5;
+
+pub const TPP_LOG_MF_DRAG_IDLE: u32 = 0;
+pub const TPP_LOG_MF_DRAG_LOCKED_OUT: u32 = 1;
+pub const TPP_LOG_MF_DRAG_ARMED: u32 = 2;
+pub const TPP_LOG_MF_DRAG_ACTIVE: u32 = 3;
+pub const TPP_LOG_MF_DRAG_LIFT_DEBOUNCE: u32 = 4;
+pub const TPP_LOG_MF_DRAG_WAIT_RELEASE: u32 = 5;
+pub const TPP_LOG_MF_DRAG_WAIT_RESUME: u32 = 6;
+
+pub const TPP_LOG_ASSIST_PROBE_OPEN: u32 = 1;
+pub const TPP_LOG_ASSIST_PROBE_FLOCK: u32 = 2;
+pub const TPP_LOG_ASSIST_PROBE_REG_READ: u32 = 3;
+pub const TPP_LOG_ASSIST_PROBE_UNSUPPORTED_PART: u32 = 4;
+pub const TPP_LOG_ASSIST_PROBE_SRAM_INIT: u32 = 5;
+pub const TPP_LOG_ASSIST_PROBE_EVENTFD: u32 = 6;
+pub const TPP_LOG_ASSIST_PROBE_THREAD: u32 = 7;
+
+pub const TPP_LOG_ASSIST_ERR_FLOCK_BUSY: u32 = 1;
+pub const TPP_LOG_ASSIST_ERR_IOCTL_FAIL: u32 = 2;
+pub const TPP_LOG_ASSIST_ERR_UNPACK_FAIL: u32 = 3;
+pub const TPP_LOG_ASSIST_ERR_IMPLAUSIBLE_FRAME: u32 = 4;
+pub const TPP_LOG_ASSIST_ERR_RESUME_OPEN_FAIL: u32 = 5;
 
 pub const TPP_CONTACT_NOT_TOUCHING: u32 = 0;
 pub const TPP_CONTACT_START_IN_RANGE: u32 = 1;
@@ -383,6 +475,168 @@ pub struct tpp_evdev_frame_t {
     pub buttons: [tpp_evdev_button_t; TPP_EVDEV_MAX_BUTTON_EVENTS],
 }
 
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_log_engine_overflow_t {
+    pub dropped_event_type: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_log_telemetry_window_t {
+    pub observed_tail_ns: u64,
+    pub margin_ns: u64,
+    pub verify_window_ns: u64,
+    pub ceiling_ns: u64,
+    pub failed_open: bool,
+    pub reserved: [u8; 7],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_log_palm_t {
+    pub x_mm: f64,
+    pub y_mm: f64,
+    pub major_mm: f64,
+    pub pressure: f64,
+    pub flags: u32,
+    pub reason: u16,
+    pub from_async_telemetry: bool,
+    pub reserved: u8,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_log_pair_span_t {
+    pub span_mm: f64,
+    pub max_span_mm: f64,
+    pub dropped_contact_id: i32,
+    pub kept_contact_id: i32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_log_tap_cancel_t {
+    pub travel_mm: f64,
+    pub duration_s: f64,
+    pub reason: u32,
+    pub fingers: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_log_tap_verify_t {
+    pub deadline_ns: u64,
+    pub button_code: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_log_dwt_t {
+    pub dt_since_key_s: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_log_state_change_t {
+    pub from_state: u32,
+    pub to_state: u32,
+    pub fingers: i32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_log_momentum_t {
+    pub vx_pt_s: f64,
+    pub vy_pt_s: f64,
+    pub speed_pt_s: f64,
+    pub reason: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_log_pinch_t {
+    pub span_delta_mm: f64,
+    pub angle_deg: f64,
+    pub centroid_mm: f64,
+    pub rel_mm: f64,
+    pub is_pinch: bool,
+    pub reserved: [u8; 7],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_log_assist_probe_t {
+    pub step: u32,
+    pub os_errno: i32,
+    pub part_id: u32,
+    pub rows: u32,
+    pub cols: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_log_assist_read_t {
+    pub duration_ns: u64,
+    pub reason: u32,
+    pub os_errno: i32,
+    pub rows_read: u32,
+    pub n_blobs: u32,
+    pub n_matched: u32,
+    pub consecutive_errors: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_log_assist_backoff_t {
+    pub backoff_ns: u64,
+    pub consecutive_errors: u32,
+    pub in_backoff: bool,
+    pub reserved: [u8; 3],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_log_assist_reprobe_t {
+    pub elapsed_ns: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub union tpp_log_data_t {
+    pub overflow: tpp_log_engine_overflow_t,
+    pub telemetry_window: tpp_log_telemetry_window_t,
+    pub palm: tpp_log_palm_t,
+    pub pair_span: tpp_log_pair_span_t,
+    pub tap_cancel: tpp_log_tap_cancel_t,
+    pub tap_verify: tpp_log_tap_verify_t,
+    pub dwt: tpp_log_dwt_t,
+    pub state_change: tpp_log_state_change_t,
+    pub momentum: tpp_log_momentum_t,
+    pub pinch: tpp_log_pinch_t,
+    pub assist_probe: tpp_log_assist_probe_t,
+    pub assist_read: tpp_log_assist_read_t,
+    pub assist_backoff: tpp_log_assist_backoff_t,
+    pub assist_reprobe: tpp_log_assist_reprobe_t,
+    pub raw: [u8; 40],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct tpp_log_record_t {
+    pub t_ns: u64,
+    pub level: u32,
+    pub subsystem: u32,
+    pub kind: u32,
+    pub contact_id: i32,
+    pub data: tpp_log_data_t,
+}
+
 extern "C" {
     pub fn tpp_device_info_validate(dev: *const tpp_device_info_t) -> bool;
     pub fn tpp_config_default(cfg: *mut tpp_config_t);
@@ -455,6 +709,23 @@ extern "C" {
         n_items: i32,
         out: *mut tpp_event_batch_t,
     ) -> bool;
+
+    pub fn tpp_engine_set_log_filter(
+        eng: *mut tpp_engine_t,
+        level: u32,
+        subsystem_mask: u32,
+    );
+
+    pub fn tpp_engine_drain_logs(
+        eng: *mut tpp_engine_t,
+        out_records: *mut tpp_log_record_t,
+        max_records: u32,
+        dropped_out: *mut u32,
+    ) -> u32;
+
+    pub fn tpp_log_level_name(level: u32) -> *const c_char;
+    pub fn tpp_log_subsystem_name(subsystem: u32) -> *const c_char;
+    pub fn tpp_log_kind_name(kind: u32) -> *const c_char;
 
     pub fn tpp_evdev_caps_to_device_info(
         caps: *const tpp_evdev_caps_t,
@@ -661,6 +932,74 @@ mod tests {
             rust_abi_field!(tpp_evdev_frame_t, reserved),
             rust_abi_field!(tpp_evdev_frame_t, contacts),
             rust_abi_field!(tpp_evdev_frame_t, buttons),
+            rust_abi_field!(tpp_log_engine_overflow_t, dropped_event_type),
+            rust_abi_field!(tpp_log_engine_overflow_t, reserved),
+            rust_abi_field!(tpp_log_telemetry_window_t, observed_tail_ns),
+            rust_abi_field!(tpp_log_telemetry_window_t, margin_ns),
+            rust_abi_field!(tpp_log_telemetry_window_t, verify_window_ns),
+            rust_abi_field!(tpp_log_telemetry_window_t, ceiling_ns),
+            rust_abi_field!(tpp_log_telemetry_window_t, failed_open),
+            rust_abi_field!(tpp_log_telemetry_window_t, reserved),
+            rust_abi_field!(tpp_log_palm_t, x_mm),
+            rust_abi_field!(tpp_log_palm_t, y_mm),
+            rust_abi_field!(tpp_log_palm_t, major_mm),
+            rust_abi_field!(tpp_log_palm_t, pressure),
+            rust_abi_field!(tpp_log_palm_t, flags),
+            rust_abi_field!(tpp_log_palm_t, reason),
+            rust_abi_field!(tpp_log_palm_t, from_async_telemetry),
+            rust_abi_field!(tpp_log_palm_t, reserved),
+            rust_abi_field!(tpp_log_pair_span_t, span_mm),
+            rust_abi_field!(tpp_log_pair_span_t, max_span_mm),
+            rust_abi_field!(tpp_log_pair_span_t, dropped_contact_id),
+            rust_abi_field!(tpp_log_pair_span_t, kept_contact_id),
+            rust_abi_field!(tpp_log_tap_cancel_t, travel_mm),
+            rust_abi_field!(tpp_log_tap_cancel_t, duration_s),
+            rust_abi_field!(tpp_log_tap_cancel_t, reason),
+            rust_abi_field!(tpp_log_tap_cancel_t, fingers),
+            rust_abi_field!(tpp_log_tap_verify_t, deadline_ns),
+            rust_abi_field!(tpp_log_tap_verify_t, button_code),
+            rust_abi_field!(tpp_log_tap_verify_t, reserved),
+            rust_abi_field!(tpp_log_dwt_t, dt_since_key_s),
+            rust_abi_field!(tpp_log_state_change_t, from_state),
+            rust_abi_field!(tpp_log_state_change_t, to_state),
+            rust_abi_field!(tpp_log_state_change_t, fingers),
+            rust_abi_field!(tpp_log_state_change_t, reserved),
+            rust_abi_field!(tpp_log_momentum_t, vx_pt_s),
+            rust_abi_field!(tpp_log_momentum_t, vy_pt_s),
+            rust_abi_field!(tpp_log_momentum_t, speed_pt_s),
+            rust_abi_field!(tpp_log_momentum_t, reason),
+            rust_abi_field!(tpp_log_momentum_t, reserved),
+            rust_abi_field!(tpp_log_pinch_t, span_delta_mm),
+            rust_abi_field!(tpp_log_pinch_t, angle_deg),
+            rust_abi_field!(tpp_log_pinch_t, centroid_mm),
+            rust_abi_field!(tpp_log_pinch_t, rel_mm),
+            rust_abi_field!(tpp_log_pinch_t, is_pinch),
+            rust_abi_field!(tpp_log_pinch_t, reserved),
+            rust_abi_field!(tpp_log_assist_probe_t, step),
+            rust_abi_field!(tpp_log_assist_probe_t, os_errno),
+            rust_abi_field!(tpp_log_assist_probe_t, part_id),
+            rust_abi_field!(tpp_log_assist_probe_t, rows),
+            rust_abi_field!(tpp_log_assist_probe_t, cols),
+            rust_abi_field!(tpp_log_assist_probe_t, reserved),
+            rust_abi_field!(tpp_log_assist_read_t, duration_ns),
+            rust_abi_field!(tpp_log_assist_read_t, reason),
+            rust_abi_field!(tpp_log_assist_read_t, os_errno),
+            rust_abi_field!(tpp_log_assist_read_t, rows_read),
+            rust_abi_field!(tpp_log_assist_read_t, n_blobs),
+            rust_abi_field!(tpp_log_assist_read_t, n_matched),
+            rust_abi_field!(tpp_log_assist_read_t, consecutive_errors),
+            rust_abi_field!(tpp_log_assist_backoff_t, backoff_ns),
+            rust_abi_field!(tpp_log_assist_backoff_t, consecutive_errors),
+            rust_abi_field!(tpp_log_assist_backoff_t, in_backoff),
+            rust_abi_field!(tpp_log_assist_backoff_t, reserved),
+            rust_abi_field!(tpp_log_assist_reprobe_t, elapsed_ns),
+            rust_abi_type!(tpp_log_data_t),
+            rust_abi_field!(tpp_log_record_t, t_ns),
+            rust_abi_field!(tpp_log_record_t, level),
+            rust_abi_field!(tpp_log_record_t, subsystem),
+            rust_abi_field!(tpp_log_record_t, kind),
+            rust_abi_field!(tpp_log_record_t, contact_id),
+            rust_abi_field!(tpp_log_record_t, data),
         ];
 
         let mut c_len = 0usize;
@@ -743,6 +1082,82 @@ mod tests {
             rust_abi_u64!(TPP_MULTIFINGER_DRAG_NONE),
             rust_abi_u64!(TPP_MULTIFINGER_DRAG_3_FINGERS),
             rust_abi_u64!(TPP_MULTIFINGER_DRAG_4_FINGERS),
+            rust_abi_u64!(TPP_LOG_RING_CAPACITY),
+            rust_abi_u64!(TPP_LOG_OFF),
+            rust_abi_u64!(TPP_LOG_ERROR),
+            rust_abi_u64!(TPP_LOG_WARN),
+            rust_abi_u64!(TPP_LOG_INFO),
+            rust_abi_u64!(TPP_LOG_DEBUG),
+            rust_abi_u64!(TPP_LOG_TRACE),
+            rust_abi_u64!(TPP_LOG_SUBSYS_ENGINE),
+            rust_abi_u64!(TPP_LOG_SUBSYS_CONTACTS),
+            rust_abi_u64!(TPP_LOG_SUBSYS_SCROLL),
+            rust_abi_u64!(TPP_LOG_SUBSYS_TAP),
+            rust_abi_u64!(TPP_LOG_SUBSYS_GESTURE),
+            rust_abi_u64!(TPP_LOG_SUBSYS_ASSIST),
+            rust_abi_u64!(TPP_LOG_SUBSYS_ALL),
+            rust_abi_u64!(TPP_LOG_CONFIG_REJECTED),
+            rust_abi_u64!(TPP_LOG_EVENT_BATCH_OVERFLOW),
+            rust_abi_u64!(TPP_LOG_TELEMETRY_WINDOW_CHANGED),
+            rust_abi_u64!(TPP_LOG_ENGINE_RESET),
+            rust_abi_u64!(TPP_LOG_PALM_LOCKED),
+            rust_abi_u64!(TPP_LOG_THUMB_SUPPRESSED),
+            rust_abi_u64!(TPP_LOG_PAIR_SPAN_DROPPED),
+            rust_abi_u64!(TPP_LOG_TAP_CANCELLED),
+            rust_abi_u64!(TPP_LOG_TAP_VERIFY_WAIT),
+            rust_abi_u64!(TPP_LOG_TAP_EARLY_RELEASED),
+            rust_abi_u64!(TPP_LOG_DWT_SUPPRESSED),
+            rust_abi_u64!(TPP_LOG_MODE_CHANGED),
+            rust_abi_u64!(TPP_LOG_SCROLL_MOMENTUM_LAUNCH),
+            rust_abi_u64!(TPP_LOG_SCROLL_MOMENTUM_CANCEL),
+            rust_abi_u64!(TPP_LOG_PINCH_CLASSIFIED),
+            rust_abi_u64!(TPP_LOG_MULTIFINGER_DRAG_STATE),
+            rust_abi_u64!(TPP_LOG_ASSIST_PROBE_FAIL),
+            rust_abi_u64!(TPP_LOG_ASSIST_READ_OK),
+            rust_abi_u64!(TPP_LOG_ASSIST_READ_ERR),
+            rust_abi_u64!(TPP_LOG_ASSIST_BACKOFF_CHANGED),
+            rust_abi_u64!(TPP_LOG_ASSIST_REPROBE),
+            rust_abi_u64!(TPP_LOG_PALM_REASON_EDGE),
+            rust_abi_u64!(TPP_LOG_PALM_REASON_SIZE),
+            rust_abi_u64!(TPP_LOG_PALM_REASON_ELLIPSE),
+            rust_abi_u64!(TPP_LOG_PALM_REASON_PRESSURE),
+            rust_abi_u64!(TPP_LOG_PALM_REASON_FW_PALM),
+            rust_abi_u64!(TPP_LOG_PALM_REASON_THUMB_RESTING),
+            rust_abi_u64!(TPP_LOG_PALM_REASON_THUMB_SOFTBUTTON),
+            rust_abi_u64!(TPP_LOG_TAP_CANCEL_PALM),
+            rust_abi_u64!(TPP_LOG_TAP_CANCEL_ASYNC_PALM),
+            rust_abi_u64!(TPP_LOG_TAP_CANCEL_MOVE),
+            rust_abi_u64!(TPP_LOG_TAP_CANCEL_DURATION),
+            rust_abi_u64!(TPP_LOG_TAP_CANCEL_MOMENTUM),
+            rust_abi_u64!(TPP_LOG_TAP_CANCEL_SCROLL),
+            rust_abi_u64!(TPP_LOG_TAP_CANCEL_PINCH),
+            rust_abi_u64!(TPP_LOG_TAP_CANCEL_BUTTON),
+            rust_abi_u64!(TPP_LOG_TAP_CANCEL_CONFIG),
+            rust_abi_u64!(TPP_LOG_MODE_IDLE),
+            rust_abi_u64!(TPP_LOG_MODE_POINTER),
+            rust_abi_u64!(TPP_LOG_MODE_TWO_FINGER),
+            rust_abi_u64!(TPP_LOG_MODE_EDGE_SCROLL),
+            rust_abi_u64!(TPP_LOG_MODE_GESTURE),
+            rust_abi_u64!(TPP_LOG_MODE_MULTIFINGER_DRAG),
+            rust_abi_u64!(TPP_LOG_MF_DRAG_IDLE),
+            rust_abi_u64!(TPP_LOG_MF_DRAG_LOCKED_OUT),
+            rust_abi_u64!(TPP_LOG_MF_DRAG_ARMED),
+            rust_abi_u64!(TPP_LOG_MF_DRAG_ACTIVE),
+            rust_abi_u64!(TPP_LOG_MF_DRAG_LIFT_DEBOUNCE),
+            rust_abi_u64!(TPP_LOG_MF_DRAG_WAIT_RELEASE),
+            rust_abi_u64!(TPP_LOG_MF_DRAG_WAIT_RESUME),
+            rust_abi_u64!(TPP_LOG_ASSIST_PROBE_OPEN),
+            rust_abi_u64!(TPP_LOG_ASSIST_PROBE_FLOCK),
+            rust_abi_u64!(TPP_LOG_ASSIST_PROBE_REG_READ),
+            rust_abi_u64!(TPP_LOG_ASSIST_PROBE_UNSUPPORTED_PART),
+            rust_abi_u64!(TPP_LOG_ASSIST_PROBE_SRAM_INIT),
+            rust_abi_u64!(TPP_LOG_ASSIST_PROBE_EVENTFD),
+            rust_abi_u64!(TPP_LOG_ASSIST_PROBE_THREAD),
+            rust_abi_u64!(TPP_LOG_ASSIST_ERR_FLOCK_BUSY),
+            rust_abi_u64!(TPP_LOG_ASSIST_ERR_IOCTL_FAIL),
+            rust_abi_u64!(TPP_LOG_ASSIST_ERR_UNPACK_FAIL),
+            rust_abi_u64!(TPP_LOG_ASSIST_ERR_IMPLAUSIBLE_FRAME),
+            rust_abi_u64!(TPP_LOG_ASSIST_ERR_RESUME_OPEN_FAIL),
         ];
 
         let mut c_u64_len = 0usize;
@@ -753,6 +1168,7 @@ mod tests {
             rust_abi_i64!(TPP_MT_TOOL_FINGER),
             rust_abi_i64!(TPP_MT_TOOL_PEN),
             rust_abi_i64!(TPP_MT_TOOL_PALM),
+            rust_abi_i64!(TPP_LOG_CONTACT_ID_NONE),
         ];
 
         let mut c_i64_len = 0usize;

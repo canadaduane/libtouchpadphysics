@@ -1,0 +1,757 @@
+use core::fmt;
+use core::iter::FusedIterator;
+
+use touchpadphysics_sys as sys;
+
+use crate::inline_buf::{InlineBuf, InlineBufIntoIter};
+use crate::{ContactFlags, ScrollStopReason};
+
+pub const LOG_RING_CAPACITY: usize = sys::TPP_LOG_RING_CAPACITY;
+
+macro_rules! c_str_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$vmeta:meta])*
+                $variant:ident = $cval:path => $label:literal
+            ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[repr(u32)]
+        $vis enum $name {
+            $(
+                $(#[$vmeta])*
+                $variant = $cval,
+            )+
+        }
+
+        impl $name {
+            fn from_raw(v: u32) -> Option<Self> {
+                match v {
+                    $($cval => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)+
+                }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+c_str_enum! {
+    /// Severity threshold for pull-based diagnostic logging.
+    #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+    pub enum LogLevel {
+        #[default]
+        Off = sys::TPP_LOG_OFF => "OFF",
+        Error = sys::TPP_LOG_ERROR => "ERROR",
+        Warn = sys::TPP_LOG_WARN => "WARN",
+        Info = sys::TPP_LOG_INFO => "INFO",
+        Debug = sys::TPP_LOG_DEBUG => "DEBUG",
+        Trace = sys::TPP_LOG_TRACE => "TRACE",
+    }
+}
+
+c_str_enum! {
+    /// Single originating subsystem on an emitted [`LogRecord`].
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum LogSubsystem {
+        Engine = sys::TPP_LOG_SUBSYS_ENGINE => "engine",
+        Contacts = sys::TPP_LOG_SUBSYS_CONTACTS => "contacts",
+        Scroll = sys::TPP_LOG_SUBSYS_SCROLL => "scroll",
+        Tap = sys::TPP_LOG_SUBSYS_TAP => "tap",
+        Gesture = sys::TPP_LOG_SUBSYS_GESTURE => "gesture",
+        Assist = sys::TPP_LOG_SUBSYS_ASSIST => "assist",
+    }
+}
+
+impl LogSubsystem {
+    /// Returns the canonical `tracing` target string (for example `"libtouchpadphysics::tap"`).
+    pub const fn tracing_target(self) -> &'static str {
+        match self {
+            Self::Engine => "libtouchpadphysics::engine",
+            Self::Contacts => "libtouchpadphysics::contacts",
+            Self::Scroll => "libtouchpadphysics::scroll",
+            Self::Tap => "libtouchpadphysics::tap",
+            Self::Gesture => "libtouchpadphysics::gesture",
+            Self::Assist => "libtouchpadphysics::assist",
+        }
+    }
+
+    /// Converts this single subsystem into a [`LogSubsystems`] bitmask.
+    pub const fn bit(self) -> LogSubsystems {
+        LogSubsystems::from_bits(self as u32)
+    }
+}
+
+bitflags_u32! {
+    /// Bitmask of subsystems enabled for pull-based diagnostic logging.
+    pub struct LogSubsystems {
+        const ALL = sys::TPP_LOG_SUBSYS_ALL;
+        pub const ENGINE = sys::TPP_LOG_SUBSYS_ENGINE;
+        pub const CONTACTS = sys::TPP_LOG_SUBSYS_CONTACTS;
+        pub const SCROLL = sys::TPP_LOG_SUBSYS_SCROLL;
+        pub const TAP = sys::TPP_LOG_SUBSYS_TAP;
+        pub const GESTURE = sys::TPP_LOG_SUBSYS_GESTURE;
+        pub const ASSIST = sys::TPP_LOG_SUBSYS_ASSIST;
+    }
+}
+
+c_str_enum! {
+    /// Reason a contact was locked as palm or suppressed as a resting thumb.
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum PalmLogReason {
+        Edge = sys::TPP_LOG_PALM_REASON_EDGE => "edge",
+        Size = sys::TPP_LOG_PALM_REASON_SIZE => "size",
+        Ellipse = sys::TPP_LOG_PALM_REASON_ELLIPSE => "ellipse",
+        Pressure = sys::TPP_LOG_PALM_REASON_PRESSURE => "pressure",
+        FwPalm = sys::TPP_LOG_PALM_REASON_FW_PALM => "fw_palm",
+        ThumbResting = sys::TPP_LOG_PALM_REASON_THUMB_RESTING => "thumb_resting",
+        ThumbSoftbutton = sys::TPP_LOG_PALM_REASON_THUMB_SOFTBUTTON => "thumb_softbutton",
+    }
+}
+
+c_str_enum! {
+    /// Reason a pending tap or tap-drag was cancelled.
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum TapCancelReason {
+        Palm = sys::TPP_LOG_TAP_CANCEL_PALM => "palm",
+        AsyncPalm = sys::TPP_LOG_TAP_CANCEL_ASYNC_PALM => "async_palm",
+        Move = sys::TPP_LOG_TAP_CANCEL_MOVE => "move",
+        Duration = sys::TPP_LOG_TAP_CANCEL_DURATION => "duration",
+        Momentum = sys::TPP_LOG_TAP_CANCEL_MOMENTUM => "momentum",
+        Scroll = sys::TPP_LOG_TAP_CANCEL_SCROLL => "scroll",
+        Pinch = sys::TPP_LOG_TAP_CANCEL_PINCH => "pinch",
+        Button = sys::TPP_LOG_TAP_CANCEL_BUTTON => "button",
+        Config = sys::TPP_LOG_TAP_CANCEL_CONFIG => "config",
+    }
+}
+
+c_str_enum! {
+    /// Top-level interaction mode reported in [`LogPayload::ModeChanged`].
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum LogMode {
+        Idle = sys::TPP_LOG_MODE_IDLE => "IDLE",
+        Pointer = sys::TPP_LOG_MODE_POINTER => "POINTER",
+        TwoFinger = sys::TPP_LOG_MODE_TWO_FINGER => "TWO_FINGER",
+        EdgeScroll = sys::TPP_LOG_MODE_EDGE_SCROLL => "EDGE_SCROLL",
+        Gesture = sys::TPP_LOG_MODE_GESTURE => "GESTURE",
+        MultifingerDrag = sys::TPP_LOG_MODE_MULTIFINGER_DRAG => "MULTIFINGER_DRAG",
+    }
+}
+
+c_str_enum! {
+    /// Multi-finger drag state reported in [`LogPayload::MultifingerDragState`].
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum LogMultifingerDragState {
+        Idle = sys::TPP_LOG_MF_DRAG_IDLE => "IDLE",
+        LockedOut = sys::TPP_LOG_MF_DRAG_LOCKED_OUT => "LOCKED_OUT",
+        Armed = sys::TPP_LOG_MF_DRAG_ARMED => "ARMED",
+        Active = sys::TPP_LOG_MF_DRAG_ACTIVE => "ACTIVE",
+        LiftDebounce = sys::TPP_LOG_MF_DRAG_LIFT_DEBOUNCE => "LIFT_DEBOUNCE",
+        WaitRelease = sys::TPP_LOG_MF_DRAG_WAIT_RELEASE => "WAIT_RELEASE",
+        WaitResume = sys::TPP_LOG_MF_DRAG_WAIT_RESUME => "WAIT_RESUME",
+    }
+}
+
+c_str_enum! {
+    /// Hardware assist probe step that failed in [`LogPayload::AssistProbeFail`].
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum AssistProbeStep {
+        Open = sys::TPP_LOG_ASSIST_PROBE_OPEN => "open",
+        Flock = sys::TPP_LOG_ASSIST_PROBE_FLOCK => "flock",
+        RegRead = sys::TPP_LOG_ASSIST_PROBE_REG_READ => "reg_read",
+        UnsupportedPart = sys::TPP_LOG_ASSIST_PROBE_UNSUPPORTED_PART => "unsupported_part",
+        SramInit = sys::TPP_LOG_ASSIST_PROBE_SRAM_INIT => "sram_init",
+        Eventfd = sys::TPP_LOG_ASSIST_PROBE_EVENTFD => "eventfd",
+        Thread = sys::TPP_LOG_ASSIST_PROBE_THREAD => "thread",
+    }
+}
+
+c_str_enum! {
+    /// Hardware assist runtime error reason in [`LogPayload::AssistReadErr`].
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum AssistErrorReason {
+        FlockBusy = sys::TPP_LOG_ASSIST_ERR_FLOCK_BUSY => "flock_busy",
+        IoctlFail = sys::TPP_LOG_ASSIST_ERR_IOCTL_FAIL => "ioctl_fail",
+        UnpackFail = sys::TPP_LOG_ASSIST_ERR_UNPACK_FAIL => "unpack_fail",
+        ImplausibleFrame = sys::TPP_LOG_ASSIST_ERR_IMPLAUSIBLE_FRAME => "implausible_frame",
+        ResumeOpenFail = sys::TPP_LOG_ASSIST_ERR_RESUME_OPEN_FAIL => "resume_open_fail",
+    }
+}
+
+/// Typed payload of a structured [`LogRecord`].
+#[non_exhaustive]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum LogPayload {
+    ConfigRejected,
+    EventBatchOverflow {
+        dropped_event_type: u32,
+    },
+    TelemetryWindowChanged {
+        observed_tail_ns: u64,
+        margin_ns: u64,
+        verify_window_ns: u64,
+        ceiling_ns: u64,
+        failed_open: bool,
+    },
+    EngineReset,
+    PalmLocked {
+        reason: Option<PalmLogReason>,
+        from_async_telemetry: bool,
+        x_mm: f64,
+        y_mm: f64,
+        major_mm: f64,
+        pressure: f64,
+        flags: ContactFlags,
+    },
+    ThumbSuppressed {
+        reason: Option<PalmLogReason>,
+        x_mm: f64,
+        y_mm: f64,
+        flags: ContactFlags,
+    },
+    PairSpanDropped {
+        span_mm: f64,
+        max_span_mm: f64,
+        dropped_contact_id: i32,
+        kept_contact_id: i32,
+    },
+    TapCancelled {
+        reason: Option<TapCancelReason>,
+        travel_mm: f64,
+        duration_s: f64,
+        fingers: u32,
+    },
+    TapVerifyWait {
+        deadline_ns: u64,
+        button_code: u32,
+    },
+    TapEarlyReleased {
+        deadline_ns: u64,
+        button_code: u32,
+    },
+    DwtSuppressed {
+        dt_since_key_s: f64,
+    },
+    ModeChanged {
+        from: LogMode,
+        to: LogMode,
+        fingers: i32,
+    },
+    ScrollMomentumLaunch {
+        vx_pt_s: f64,
+        vy_pt_s: f64,
+        speed_pt_s: f64,
+    },
+    ScrollMomentumCancel {
+        reason: ScrollStopReason,
+        vx_pt_s: f64,
+        vy_pt_s: f64,
+        speed_pt_s: f64,
+    },
+    PinchClassified {
+        is_pinch: bool,
+        span_delta_mm: f64,
+        angle_deg: f64,
+        centroid_mm: f64,
+        rel_mm: f64,
+    },
+    MultifingerDragState {
+        from: LogMultifingerDragState,
+        to: LogMultifingerDragState,
+        fingers: i32,
+    },
+    AssistProbeFail {
+        step: Option<AssistProbeStep>,
+        os_errno: i32,
+        part_id: u32,
+        rows: u32,
+        cols: u32,
+    },
+    AssistReadOk {
+        duration_ns: u64,
+        rows_read: u32,
+        n_blobs: u32,
+        n_matched: u32,
+    },
+    AssistReadErr {
+        reason: Option<AssistErrorReason>,
+        os_errno: i32,
+        duration_ns: u64,
+        consecutive_errors: u32,
+    },
+    AssistBackoffChanged {
+        in_backoff: bool,
+        consecutive_errors: u32,
+        backoff_ns: u64,
+    },
+    AssistReprobe {
+        elapsed_ns: u64,
+    },
+    Unknown {
+        kind: u32,
+    },
+}
+
+/// One structured diagnostic record drained from [`crate::Engine`] or hardware assist.
+#[non_exhaustive]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct LogRecord {
+    /// Host `CLOCK_MONOTONIC` timestamp in nanoseconds, or `0` for instantaneous calls.
+    pub t_ns: u64,
+    pub level: LogLevel,
+    pub subsystem: LogSubsystem,
+    pub contact_id: Option<i32>,
+    pub payload: LogPayload,
+}
+
+impl LogRecord {
+    /// Decodes a raw C [`sys::tpp_log_record_t`]. Returns `None` when `kind == 0` or level/subsystem
+    /// metadata is unrecognized.
+    pub fn from_raw(raw: sys::tpp_log_record_t) -> Option<Self> {
+        if raw.kind == 0 {
+            return None;
+        }
+        let level = LogLevel::from_raw(raw.level)?;
+        let subsystem = LogSubsystem::from_raw(raw.subsystem)?;
+        let contact_id = if raw.contact_id == sys::TPP_LOG_CONTACT_ID_NONE {
+            None
+        } else {
+            Some(raw.contact_id)
+        };
+        let payload = unsafe {
+            match raw.kind {
+                sys::TPP_LOG_CONFIG_REJECTED => LogPayload::ConfigRejected,
+                sys::TPP_LOG_EVENT_BATCH_OVERFLOW => LogPayload::EventBatchOverflow {
+                    dropped_event_type: raw.data.overflow.dropped_event_type,
+                },
+                sys::TPP_LOG_TELEMETRY_WINDOW_CHANGED => {
+                    let tw = raw.data.telemetry_window;
+                    LogPayload::TelemetryWindowChanged {
+                        observed_tail_ns: tw.observed_tail_ns,
+                        margin_ns: tw.margin_ns,
+                        verify_window_ns: tw.verify_window_ns,
+                        ceiling_ns: tw.ceiling_ns,
+                        failed_open: tw.failed_open,
+                    }
+                }
+                sys::TPP_LOG_ENGINE_RESET => LogPayload::EngineReset,
+                sys::TPP_LOG_PALM_LOCKED => {
+                    let p = raw.data.palm;
+                    LogPayload::PalmLocked {
+                        reason: PalmLogReason::from_raw(p.reason as u32),
+                        from_async_telemetry: p.from_async_telemetry,
+                        x_mm: p.x_mm,
+                        y_mm: p.y_mm,
+                        major_mm: p.major_mm,
+                        pressure: p.pressure,
+                        flags: ContactFlags::from_bits(p.flags),
+                    }
+                }
+                sys::TPP_LOG_THUMB_SUPPRESSED => {
+                    let p = raw.data.palm;
+                    LogPayload::ThumbSuppressed {
+                        reason: PalmLogReason::from_raw(p.reason as u32),
+                        x_mm: p.x_mm,
+                        y_mm: p.y_mm,
+                        flags: ContactFlags::from_bits(p.flags),
+                    }
+                }
+                sys::TPP_LOG_PAIR_SPAN_DROPPED => {
+                    let ps = raw.data.pair_span;
+                    LogPayload::PairSpanDropped {
+                        span_mm: ps.span_mm,
+                        max_span_mm: ps.max_span_mm,
+                        dropped_contact_id: ps.dropped_contact_id,
+                        kept_contact_id: ps.kept_contact_id,
+                    }
+                }
+                sys::TPP_LOG_TAP_CANCELLED => {
+                    let tc = raw.data.tap_cancel;
+                    LogPayload::TapCancelled {
+                        reason: TapCancelReason::from_raw(tc.reason),
+                        travel_mm: tc.travel_mm,
+                        duration_s: tc.duration_s,
+                        fingers: tc.fingers,
+                    }
+                }
+                sys::TPP_LOG_TAP_VERIFY_WAIT => {
+                    let tv = raw.data.tap_verify;
+                    LogPayload::TapVerifyWait {
+                        deadline_ns: tv.deadline_ns,
+                        button_code: tv.button_code,
+                    }
+                }
+                sys::TPP_LOG_TAP_EARLY_RELEASED => {
+                    let tv = raw.data.tap_verify;
+                    LogPayload::TapEarlyReleased {
+                        deadline_ns: tv.deadline_ns,
+                        button_code: tv.button_code,
+                    }
+                }
+                sys::TPP_LOG_DWT_SUPPRESSED => LogPayload::DwtSuppressed {
+                    dt_since_key_s: raw.data.dwt.dt_since_key_s,
+                },
+                sys::TPP_LOG_MODE_CHANGED => {
+                    let sc = raw.data.state_change;
+                    LogPayload::ModeChanged {
+                        from: LogMode::from_raw(sc.from_state).unwrap_or(LogMode::Idle),
+                        to: LogMode::from_raw(sc.to_state).unwrap_or(LogMode::Idle),
+                        fingers: sc.fingers,
+                    }
+                }
+                sys::TPP_LOG_SCROLL_MOMENTUM_LAUNCH => {
+                    let m = raw.data.momentum;
+                    LogPayload::ScrollMomentumLaunch {
+                        vx_pt_s: m.vx_pt_s,
+                        vy_pt_s: m.vy_pt_s,
+                        speed_pt_s: m.speed_pt_s,
+                    }
+                }
+                sys::TPP_LOG_SCROLL_MOMENTUM_CANCEL => {
+                    let m = raw.data.momentum;
+                    LogPayload::ScrollMomentumCancel {
+                        reason: ScrollStopReason::from_raw(m.reason),
+                        vx_pt_s: m.vx_pt_s,
+                        vy_pt_s: m.vy_pt_s,
+                        speed_pt_s: m.speed_pt_s,
+                    }
+                }
+                sys::TPP_LOG_PINCH_CLASSIFIED => {
+                    let pc = raw.data.pinch;
+                    LogPayload::PinchClassified {
+                        is_pinch: pc.is_pinch,
+                        span_delta_mm: pc.span_delta_mm,
+                        angle_deg: pc.angle_deg,
+                        centroid_mm: pc.centroid_mm,
+                        rel_mm: pc.rel_mm,
+                    }
+                }
+                sys::TPP_LOG_MULTIFINGER_DRAG_STATE => {
+                    let sc = raw.data.state_change;
+                    LogPayload::MultifingerDragState {
+                        from: LogMultifingerDragState::from_raw(sc.from_state)
+                            .unwrap_or(LogMultifingerDragState::Idle),
+                        to: LogMultifingerDragState::from_raw(sc.to_state)
+                            .unwrap_or(LogMultifingerDragState::Idle),
+                        fingers: sc.fingers,
+                    }
+                }
+                sys::TPP_LOG_ASSIST_PROBE_FAIL => {
+                    let ap = raw.data.assist_probe;
+                    LogPayload::AssistProbeFail {
+                        step: AssistProbeStep::from_raw(ap.step),
+                        os_errno: ap.os_errno,
+                        part_id: ap.part_id,
+                        rows: ap.rows,
+                        cols: ap.cols,
+                    }
+                }
+                sys::TPP_LOG_ASSIST_READ_OK => {
+                    let ar = raw.data.assist_read;
+                    LogPayload::AssistReadOk {
+                        duration_ns: ar.duration_ns,
+                        rows_read: ar.rows_read,
+                        n_blobs: ar.n_blobs,
+                        n_matched: ar.n_matched,
+                    }
+                }
+                sys::TPP_LOG_ASSIST_READ_ERR => {
+                    let ar = raw.data.assist_read;
+                    LogPayload::AssistReadErr {
+                        reason: AssistErrorReason::from_raw(ar.reason),
+                        os_errno: ar.os_errno,
+                        duration_ns: ar.duration_ns,
+                        consecutive_errors: ar.consecutive_errors,
+                    }
+                }
+                sys::TPP_LOG_ASSIST_BACKOFF_CHANGED => {
+                    let ab = raw.data.assist_backoff;
+                    LogPayload::AssistBackoffChanged {
+                        in_backoff: ab.in_backoff,
+                        consecutive_errors: ab.consecutive_errors,
+                        backoff_ns: ab.backoff_ns,
+                    }
+                }
+                sys::TPP_LOG_ASSIST_REPROBE => LogPayload::AssistReprobe {
+                    elapsed_ns: raw.data.assist_reprobe.elapsed_ns,
+                },
+                other => LogPayload::Unknown { kind: other },
+            }
+        };
+
+        Some(Self {
+            t_ns: raw.t_ns,
+            level,
+            subsystem,
+            contact_id,
+            payload,
+        })
+    }
+}
+
+impl fmt::Display for LogRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(cid) = self.contact_id {
+            write!(f, "cid={cid} ")?;
+        }
+        match self.payload {
+            LogPayload::ConfigRejected => f.write_str("config_rejected"),
+            LogPayload::EventBatchOverflow { dropped_event_type } => {
+                write!(f, "event_batch_overflow dropped_event_type={dropped_event_type}")
+            }
+            LogPayload::TelemetryWindowChanged {
+                observed_tail_ns,
+                margin_ns,
+                verify_window_ns,
+                ceiling_ns,
+                failed_open,
+            } => write!(
+                f,
+                "telemetry_window_changed tail_ns={observed_tail_ns} margin_ns={margin_ns} window_ns={verify_window_ns} ceiling_ns={ceiling_ns} failed_open={failed_open}"
+            ),
+            LogPayload::EngineReset => f.write_str("engine_reset"),
+            LogPayload::PalmLocked {
+                reason,
+                from_async_telemetry,
+                x_mm,
+                y_mm,
+                major_mm,
+                pressure,
+                flags,
+            } => write!(
+                f,
+                "palm_locked reason={} async={from_async_telemetry} x={x_mm:.2} y={y_mm:.2} major={major_mm:.2} pressure={pressure:.3} flags={:#x}",
+                reason.map_or("unknown", PalmLogReason::as_str),
+                flags.bits()
+            ),
+            LogPayload::ThumbSuppressed {
+                reason,
+                x_mm,
+                y_mm,
+                flags,
+            } => write!(
+                f,
+                "thumb_suppressed reason={} x={x_mm:.2} y={y_mm:.2} flags={:#x}",
+                reason.map_or("unknown", PalmLogReason::as_str),
+                flags.bits()
+            ),
+            LogPayload::PairSpanDropped {
+                span_mm,
+                max_span_mm,
+                dropped_contact_id,
+                kept_contact_id,
+            } => write!(
+                f,
+                "pair_span_dropped span={span_mm:.2} max={max_span_mm:.2} dropped={dropped_contact_id} kept={kept_contact_id}"
+            ),
+            LogPayload::TapCancelled {
+                reason,
+                travel_mm,
+                duration_s,
+                fingers,
+            } => write!(
+                f,
+                "tap_cancelled reason={} fingers={fingers} travel={travel_mm:.2} duration={duration_s:.3}s",
+                reason.map_or("unknown", TapCancelReason::as_str)
+            ),
+            LogPayload::TapVerifyWait {
+                deadline_ns,
+                button_code,
+            } => write!(
+                f,
+                "tap_verify_wait btn={button_code:#x} deadline_ns={deadline_ns}"
+            ),
+            LogPayload::TapEarlyReleased {
+                deadline_ns,
+                button_code,
+            } => write!(
+                f,
+                "tap_early_released btn={button_code:#x} deadline_ns={deadline_ns}"
+            ),
+            LogPayload::DwtSuppressed { dt_since_key_s } => {
+                write!(f, "dwt_suppressed dt_since_key={dt_since_key_s:.3}s")
+            }
+            LogPayload::ModeChanged { from, to, fingers } => {
+                write!(f, "mode_changed {from}->{to} fingers={fingers}")
+            }
+            LogPayload::ScrollMomentumLaunch {
+                vx_pt_s,
+                vy_pt_s,
+                speed_pt_s,
+            } => write!(
+                f,
+                "scroll_momentum_launch vx={vx_pt_s:.1} vy={vy_pt_s:.1} speed={speed_pt_s:.1}"
+            ),
+            LogPayload::ScrollMomentumCancel {
+                reason,
+                speed_pt_s,
+                ..
+            } => write!(
+                f,
+                "scroll_momentum_cancel reason={reason:?} speed={speed_pt_s:.1}"
+            ),
+            LogPayload::PinchClassified {
+                is_pinch,
+                span_delta_mm,
+                angle_deg,
+                centroid_mm,
+                rel_mm,
+            } => write!(
+                f,
+                "pinch_classified is_pinch={is_pinch} span_delta={span_delta_mm:.2} angle={angle_deg:.2} centroid={centroid_mm:.2} rel={rel_mm:.2}"
+            ),
+            LogPayload::MultifingerDragState { from, to, fingers } => {
+                write!(f, "multifinger_drag_state {from}->{to} fingers={fingers}")
+            }
+            LogPayload::AssistProbeFail {
+                step,
+                os_errno,
+                part_id,
+                rows,
+                cols,
+            } => write!(
+                f,
+                "assist_probe_fail step={} errno={os_errno} part={part_id:#x} grid={rows}x{cols}",
+                step.map_or("unknown", AssistProbeStep::as_str)
+            ),
+            LogPayload::AssistReadOk {
+                duration_ns,
+                rows_read,
+                n_blobs,
+                n_matched,
+            } => write!(
+                f,
+                "assist_read_ok dur_ns={duration_ns} rows={rows_read} blobs={n_blobs} matched={n_matched}"
+            ),
+            LogPayload::AssistReadErr {
+                reason,
+                os_errno,
+                duration_ns,
+                consecutive_errors,
+            } => write!(
+                f,
+                "assist_read_err reason={} errno={os_errno} dur_ns={duration_ns} errors={consecutive_errors}",
+                reason.map_or("unknown", AssistErrorReason::as_str)
+            ),
+            LogPayload::AssistBackoffChanged {
+                in_backoff,
+                consecutive_errors,
+                backoff_ns,
+            } => write!(
+                f,
+                "assist_backoff_changed in_backoff={in_backoff} errors={consecutive_errors} backoff_ns={backoff_ns}"
+            ),
+            LogPayload::AssistReprobe { elapsed_ns } => {
+                write!(f, "assist_reprobe elapsed_ns={elapsed_ns}")
+            }
+            LogPayload::Unknown { kind } => write!(f, "unknown kind={kind}"),
+        }
+    }
+}
+
+/// Zero-allocation ordered batch of drained [`LogRecord`] entries plus overflow count.
+#[must_use = "inspect or emit drained log records"]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct LogBatch {
+    records: InlineBuf<LogRecord, { sys::TPP_LOG_RING_CAPACITY }>,
+    /// Number of older log records overwritten due to ring overflow since the previous drain.
+    pub dropped: u32,
+}
+
+impl LogBatch {
+    /// Builds a [`LogBatch`] from a raw C slice of drained records and overflow count.
+    pub fn from_raw_slice(raw: &[sys::tpp_log_record_t], dropped: u32) -> Self {
+        let mut records = InlineBuf::new();
+        for r in raw {
+            if let Some(parsed) = LogRecord::from_raw(*r) {
+                records.push(parsed);
+            }
+        }
+        Self { records, dropped }
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    pub fn as_slice(&self) -> &[LogRecord] {
+        self.records.as_slice()
+    }
+
+    pub fn iter(&self) -> core::slice::Iter<'_, LogRecord> {
+        self.records.as_slice().iter()
+    }
+}
+
+impl AsRef<[LogRecord]> for LogBatch {
+    fn as_ref(&self) -> &[LogRecord] {
+        self.as_slice()
+    }
+}
+
+/// By-value iterator over a [`LogBatch`].
+#[derive(Debug, Clone)]
+pub struct LogBatchIntoIter(InlineBufIntoIter<LogRecord, { sys::TPP_LOG_RING_CAPACITY }>);
+
+impl Iterator for LogBatchIntoIter {
+    type Item = LogRecord;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for LogBatchIntoIter {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl FusedIterator for LogBatchIntoIter {}
+
+impl IntoIterator for LogBatch {
+    type Item = LogRecord;
+    type IntoIter = LogBatchIntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        LogBatchIntoIter(self.records.into_iter())
+    }
+}
+
+impl<'a> IntoIterator for &'a LogBatch {
+    type Item = &'a LogRecord;
+    type IntoIter = core::slice::Iter<'a, LogRecord>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
