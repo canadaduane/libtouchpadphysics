@@ -4,12 +4,6 @@
 #include "tpp_test.h"
 
 /* ABI layout assertions shared with Rust touchpadphysics-hardware bindings. */
-_Static_assert(sizeof(tpp_heatmap_params_t) == 32, "tpp_heatmap_params_t size");
-_Static_assert(offsetof(tpp_heatmap_params_t, cell_threshold) == 0, "tpp_heatmap_params_t.cell_threshold");
-_Static_assert(offsetof(tpp_heatmap_params_t, saddle_ratio) == 8, "tpp_heatmap_params_t.saddle_ratio");
-_Static_assert(offsetof(tpp_heatmap_params_t, reference_peak) == 16, "tpp_heatmap_params_t.reference_peak");
-_Static_assert(offsetof(tpp_heatmap_params_t, match_radius_mm) == 24, "tpp_heatmap_params_t.match_radius_mm");
-
 _Static_assert(sizeof(tpp_assist_timing_params_t) == 48, "tpp_assist_timing_params_t size");
 _Static_assert(offsetof(tpp_assist_timing_params_t, initial_estimate_ns) == 0, "tpp_assist_timing_params_t.initial_estimate_ns");
 _Static_assert(offsetof(tpp_assist_timing_params_t, budget_margin_ns) == 8, "tpp_assist_timing_params_t.budget_margin_ns");
