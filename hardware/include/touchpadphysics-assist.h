@@ -28,14 +28,13 @@ typedef struct {
 typedef struct {
     tpp_assist_timing_params_t params;
     uint64_t samples_ns[TPP_ASSIST_TIMING_WINDOW];
+    uint64_t backoff_until_ns;
+    uint64_t last_attempt_ns;
     uint32_t sample_count;
     uint32_t sample_head;
     uint32_t consecutive_errors;
-    uint32_t reserved;
-    uint64_t backoff_until_ns;
-    uint64_t last_attempt_ns;
     bool has_attempt;
-    uint8_t pad[7];
+    uint8_t reserved[3];
 } tpp_assist_timing_t;
 
 typedef struct {
@@ -50,7 +49,8 @@ typedef enum {
     TPP_ASSIST_PROBE_OK = 0,
     TPP_ASSIST_PROBE_UNSUPPORTED = 1,
     TPP_ASSIST_PROBE_NO_PERMISSION = 2,
-    TPP_ASSIST_PROBE_IO_ERROR = 3
+    TPP_ASSIST_PROBE_IO_ERROR = 3,
+    TPP_ASSIST_PROBE_INVALID_ARGS = 4
 } tpp_assist_probe_status_t;
 
 typedef struct tpp_assist tpp_assist_t;
@@ -134,6 +134,35 @@ TPP_API int tpp_assist_poll(tpp_assist_t *assist,
 TPP_API void tpp_assist_pause(tpp_assist_t *assist);
 TPP_API void tpp_assist_resume(tpp_assist_t *assist);
 TPP_API void tpp_assist_reset(tpp_assist_t *assist);
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(tpp_assist_timing_params_t) == 48, "tpp_assist_timing_params_t size");
+_Static_assert(offsetof(tpp_assist_timing_params_t, initial_estimate_ns) == 0, "tpp_assist_timing_params_t.initial_estimate_ns");
+_Static_assert(offsetof(tpp_assist_timing_params_t, budget_margin_ns) == 8, "tpp_assist_timing_params_t.budget_margin_ns");
+_Static_assert(offsetof(tpp_assist_timing_params_t, backoff_base_ns) == 16, "tpp_assist_timing_params_t.backoff_base_ns");
+_Static_assert(offsetof(tpp_assist_timing_params_t, backoff_max_ns) == 24, "tpp_assist_timing_params_t.backoff_max_ns");
+_Static_assert(offsetof(tpp_assist_timing_params_t, reprobe_interval_ns) == 32, "tpp_assist_timing_params_t.reprobe_interval_ns");
+_Static_assert(offsetof(tpp_assist_timing_params_t, error_backoff_threshold) == 40, "tpp_assist_timing_params_t.error_backoff_threshold");
+_Static_assert(offsetof(tpp_assist_timing_params_t, reserved) == 44, "tpp_assist_timing_params_t.reserved");
+
+_Static_assert(sizeof(tpp_assist_timing_t) == 240, "tpp_assist_timing_t size");
+_Static_assert(offsetof(tpp_assist_timing_t, params) == 0, "tpp_assist_timing_t.params");
+_Static_assert(offsetof(tpp_assist_timing_t, samples_ns) == 48, "tpp_assist_timing_t.samples_ns");
+_Static_assert(offsetof(tpp_assist_timing_t, backoff_until_ns) == 208, "tpp_assist_timing_t.backoff_until_ns");
+_Static_assert(offsetof(tpp_assist_timing_t, last_attempt_ns) == 216, "tpp_assist_timing_t.last_attempt_ns");
+_Static_assert(offsetof(tpp_assist_timing_t, sample_count) == 224, "tpp_assist_timing_t.sample_count");
+_Static_assert(offsetof(tpp_assist_timing_t, sample_head) == 228, "tpp_assist_timing_t.sample_head");
+_Static_assert(offsetof(tpp_assist_timing_t, consecutive_errors) == 232, "tpp_assist_timing_t.consecutive_errors");
+_Static_assert(offsetof(tpp_assist_timing_t, has_attempt) == 236, "tpp_assist_timing_t.has_attempt");
+_Static_assert(offsetof(tpp_assist_timing_t, reserved) == 237, "tpp_assist_timing_t.reserved");
+
+_Static_assert(sizeof(tpp_assist_options_t) == 88, "tpp_assist_options_t size");
+_Static_assert(offsetof(tpp_assist_options_t, heatmap) == 0, "tpp_assist_options_t.heatmap");
+_Static_assert(offsetof(tpp_assist_options_t, timing) == 32, "tpp_assist_options_t.timing");
+_Static_assert(offsetof(tpp_assist_options_t, partial_row_margin) == 80, "tpp_assist_options_t.partial_row_margin");
+_Static_assert(offsetof(tpp_assist_options_t, allow_partial_reads) == 84, "tpp_assist_options_t.allow_partial_reads");
+_Static_assert(offsetof(tpp_assist_options_t, reserved) == 85, "tpp_assist_options_t.reserved");
+#endif
 
 #ifdef __cplusplus
 }

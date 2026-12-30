@@ -24,6 +24,7 @@ mod ffi {
     pub const TPP_ASSIST_PROBE_UNSUPPORTED: u32 = 1;
     pub const TPP_ASSIST_PROBE_NO_PERMISSION: u32 = 2;
     pub const TPP_ASSIST_PROBE_IO_ERROR: u32 = 3;
+    pub const TPP_ASSIST_PROBE_INVALID_ARGS: u32 = 4;
 
     #[repr(C)]
     pub struct tpp_assist_t {
@@ -111,6 +112,8 @@ pub enum AssistProbeError {
     NoPermission,
     /// Probing the hardware failed with an I/O or initialization error.
     IoError,
+    /// Caller supplied invalid device info, options, or evdev sysname.
+    InvalidArgs,
 }
 
 impl AssistProbeError {
@@ -118,6 +121,7 @@ impl AssistProbeError {
         match status {
             ffi::TPP_ASSIST_PROBE_NO_PERMISSION => Self::NoPermission,
             ffi::TPP_ASSIST_PROBE_IO_ERROR => Self::IoError,
+            ffi::TPP_ASSIST_PROBE_INVALID_ARGS => Self::InvalidArgs,
             _ => Self::Unsupported,
         }
     }
@@ -245,7 +249,7 @@ impl HardwareAssist {
         dev: DeviceInfo,
         opts: Option<AssistOptions>,
     ) -> Result<Self, AssistProbeError> {
-        let c_sysname = CString::new(evdev_sysname).map_err(|_| AssistProbeError::Unsupported)?;
+        let c_sysname = CString::new(evdev_sysname).map_err(|_| AssistProbeError::InvalidArgs)?;
         let raw_dev: sys::tpp_device_info_t = dev.into();
         let raw_opts = opts.map(ffi::tpp_assist_options_t::from);
         let (opts_ptr, opts_size) = match &raw_opts {
@@ -393,5 +397,20 @@ mod tests {
         let err = HardwareAssist::probe_evdev("nonexistent_event999", dev, Some(opts))
             .expect_err("nonexistent evdev must not attach");
         assert_eq!(err, AssistProbeError::Unsupported);
+
+        assert_eq!(
+            HardwareAssist::probe_evdev("nonexistent_event999", dev, Some(bad)).unwrap_err(),
+            AssistProbeError::InvalidArgs
+        );
+        assert_eq!(
+            HardwareAssist::probe_evdev("bad\0name", dev, Some(opts)).unwrap_err(),
+            AssistProbeError::InvalidArgs
+        );
+        let mut bad_dev = dev;
+        bad_dev.width_mm = 0.0;
+        assert_eq!(
+            HardwareAssist::probe_evdev("nonexistent_event999", bad_dev, Some(opts)).unwrap_err(),
+            AssistProbeError::InvalidArgs
+        );
     }
 }

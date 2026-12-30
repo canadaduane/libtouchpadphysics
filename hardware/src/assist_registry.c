@@ -30,12 +30,27 @@ bool tpp_assist_options_validate(const tpp_assist_options_t *opts, size_t opts_s
     return true;
 }
 
+static int probe_status_priority(tpp_assist_probe_status_t status) {
+    switch (status) {
+    case TPP_ASSIST_PROBE_NO_PERMISSION:
+        return 3;
+    case TPP_ASSIST_PROBE_IO_ERROR:
+        return 2;
+    case TPP_ASSIST_PROBE_INVALID_ARGS:
+        return 1;
+    case TPP_ASSIST_PROBE_UNSUPPORTED:
+    case TPP_ASSIST_PROBE_OK:
+        return 0;
+    }
+    return 0;
+}
+
 tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
                                      const tpp_device_info_t *dev,
                                      const tpp_assist_options_t *opts,
                                      size_t opts_size,
                                      tpp_assist_probe_status_t *status_out) {
-    if (status_out) *status_out = TPP_ASSIST_PROBE_UNSUPPORTED;
+    if (status_out) *status_out = TPP_ASSIST_PROBE_INVALID_ARGS;
     if (!evdev_sysname || evdev_sysname[0] == '\0' || !tpp_device_info_validate(dev)) {
         return NULL;
     }
@@ -68,7 +83,7 @@ tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
             if (status_out) *status_out = TPP_ASSIST_PROBE_OK;
             return assist;
         }
-        if (st == TPP_ASSIST_PROBE_NO_PERMISSION || st == TPP_ASSIST_PROBE_IO_ERROR) {
+        if (probe_status_priority(st) > probe_status_priority(best_status)) {
             best_status = st;
         }
     }

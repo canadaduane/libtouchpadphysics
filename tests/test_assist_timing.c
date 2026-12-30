@@ -1,24 +1,5 @@
-#include <stddef.h>
-
 #include "touchpadphysics-assist.h"
 #include "tpp_test.h"
-
-/* ABI layout assertions shared with Rust touchpadphysics-hardware bindings. */
-_Static_assert(sizeof(tpp_assist_timing_params_t) == 48, "tpp_assist_timing_params_t size");
-_Static_assert(offsetof(tpp_assist_timing_params_t, initial_estimate_ns) == 0, "tpp_assist_timing_params_t.initial_estimate_ns");
-_Static_assert(offsetof(tpp_assist_timing_params_t, budget_margin_ns) == 8, "tpp_assist_timing_params_t.budget_margin_ns");
-_Static_assert(offsetof(tpp_assist_timing_params_t, backoff_base_ns) == 16, "tpp_assist_timing_params_t.backoff_base_ns");
-_Static_assert(offsetof(tpp_assist_timing_params_t, backoff_max_ns) == 24, "tpp_assist_timing_params_t.backoff_max_ns");
-_Static_assert(offsetof(tpp_assist_timing_params_t, reprobe_interval_ns) == 32, "tpp_assist_timing_params_t.reprobe_interval_ns");
-_Static_assert(offsetof(tpp_assist_timing_params_t, error_backoff_threshold) == 40, "tpp_assist_timing_params_t.error_backoff_threshold");
-_Static_assert(offsetof(tpp_assist_timing_params_t, reserved) == 44, "tpp_assist_timing_params_t.reserved");
-
-_Static_assert(sizeof(tpp_assist_options_t) == 88, "tpp_assist_options_t size");
-_Static_assert(offsetof(tpp_assist_options_t, heatmap) == 0, "tpp_assist_options_t.heatmap");
-_Static_assert(offsetof(tpp_assist_options_t, timing) == 32, "tpp_assist_options_t.timing");
-_Static_assert(offsetof(tpp_assist_options_t, partial_row_margin) == 80, "tpp_assist_options_t.partial_row_margin");
-_Static_assert(offsetof(tpp_assist_options_t, allow_partial_reads) == 84, "tpp_assist_options_t.allow_partial_reads");
-_Static_assert(offsetof(tpp_assist_options_t, reserved) == 85, "tpp_assist_options_t.reserved");
 
 #define MS(x) ((uint64_t)(x) * 1000000ULL)
 
@@ -94,8 +75,88 @@ static void test_timing_error_backoff_and_resume_reset(void) {
     TPP_CHECK_NEAR(tpp_assist_firmware_deadband_mm(NULL), 0.0, 1e-9);
 }
 
+static void test_backoff_edge_cases_ring_bounds_and_probe_invalid_args(void) {
+    /* 1. Odd backoff_max_ns doubles 1 -> 2 -> 3 without jumping straight to 3. */
+    tpp_assist_timing_params_t odd_params;
+    tpp_assist_timing_params_default(&odd_params);
+    odd_params.error_backoff_threshold = 1U;
+    odd_params.backoff_base_ns = 1ULL;
+    odd_params.backoff_max_ns = 3ULL;
+    TPP_CHECK(tpp_assist_timing_params_validate(&odd_params));
+
+    tpp_assist_timing_t timing;
+    tpp_assist_timing_init(&timing, &odd_params, MS(50));
+    tpp_assist_timing_observe_err(&timing, 100ULL);
+    TPP_CHECK_EQ_U64(timing.backoff_until_ns, 101ULL);
+    tpp_assist_timing_observe_err(&timing, 200ULL);
+    TPP_CHECK_EQ_U64(timing.backoff_until_ns, 202ULL);
+    tpp_assist_timing_observe_err(&timing, 300ULL);
+    TPP_CHECK_EQ_U64(timing.backoff_until_ns, 303ULL);
+
+    /* 2. Large span reaches backoff_max_ns past 16 doublings (no 16-shift plateau). */
+    tpp_assist_timing_params_t wide_params = odd_params;
+    wide_params.backoff_base_ns = 1ULL;
+    wide_params.backoff_max_ns = (1ULL << 25);
+    tpp_assist_timing_init(&timing, &wide_params, MS(50));
+    for (int i = 0; i < 26; i++) {
+        tpp_assist_timing_observe_err(&timing, 1000ULL);
+    }
+    TPP_CHECK_EQ_U64(timing.backoff_until_ns, 1000ULL + (1ULL << 25));
+
+    /* 3. Saturation near UINT64_MAX does not wrap. */
+    tpp_assist_timing_observe_err(&timing, UINT64_MAX - 10ULL);
+    TPP_CHECK_EQ_U64(timing.backoff_until_ns, UINT64_MAX);
+
+    /* 4. Corrupted out-of-range sample_head / sample_count stay memory-safe and self-heal. */
+    tpp_assist_timing_init(&timing, NULL, MS(50));
+    timing.sample_head = 999U;
+    timing.sample_count = 999U;
+    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), 0ULL);
+    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_min_ns(&timing), 0ULL);
+    tpp_assist_timing_observe_ok(&timing, MS(100), MS(42));
+    TPP_CHECK_EQ_U64(timing.sample_count, TPP_ASSIST_TIMING_WINDOW);
+    TPP_CHECK(timing.sample_head < TPP_ASSIST_TIMING_WINDOW);
+
+    /* 5. Probe reports TPP_ASSIST_PROBE_INVALID_ARGS on bad inputs vs UNSUPPORTED on unknown dev. */
+    tpp_assist_options_t opts;
+    TPP_REQUIRE(tpp_assist_options_default(&opts, sizeof(opts)));
+    tpp_device_info_t valid_dev = { .width_mm = 111.4, .height_mm = 73.0 };
+    tpp_device_info_t bad_dev = { .width_mm = 0.0, .height_mm = 73.0 };
+    tpp_assist_options_t bad_opts = opts;
+    bad_opts.heatmap.saddle_ratio = 2.0;
+
+    tpp_assist_probe_status_t st = TPP_ASSIST_PROBE_OK;
+    TPP_CHECK(tpp_assist_probe_evdev(NULL, &valid_dev, NULL, 0, &st) == NULL);
+    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+
+    st = TPP_ASSIST_PROBE_OK;
+    TPP_CHECK(tpp_assist_probe_evdev("", &valid_dev, NULL, 0, &st) == NULL);
+    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+
+    st = TPP_ASSIST_PROBE_OK;
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &bad_dev, NULL, 0, &st) == NULL);
+    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+
+    st = TPP_ASSIST_PROBE_OK;
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, &bad_opts, sizeof(bad_opts), &st) == NULL);
+    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+
+    st = TPP_ASSIST_PROBE_OK;
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, &opts, sizeof(opts) - 1, &st) == NULL);
+    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+
+    st = TPP_ASSIST_PROBE_OK;
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, NULL, sizeof(opts), &st) == NULL);
+    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_INVALID_ARGS);
+
+    st = TPP_ASSIST_PROBE_OK;
+    TPP_CHECK(tpp_assist_probe_evdev("event999", &valid_dev, &opts, sizeof(opts), &st) == NULL);
+    TPP_CHECK_EQ_I64(st, TPP_ASSIST_PROBE_UNSUPPORTED);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_timing_p95_window_ignores_single_stall_and_reprobes);
     TPP_RUN_TEST(test_timing_error_backoff_and_resume_reset);
+    TPP_RUN_TEST(test_backoff_edge_cases_ring_bounds_and_probe_invalid_args);
     return tpp_test_finish();
 }

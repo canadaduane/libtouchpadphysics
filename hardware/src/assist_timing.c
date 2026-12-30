@@ -19,6 +19,11 @@ static bool timing_in_backoff(const tpp_assist_timing_t *timing) {
            timing->consecutive_errors >= timing->params.error_backoff_threshold;
 }
 
+static uint32_t timing_sample_count(const tpp_assist_timing_t *timing) {
+    return (timing->sample_count <= TPP_ASSIST_TIMING_WINDOW)
+        ? timing->sample_count : TPP_ASSIST_TIMING_WINDOW;
+}
+
 void tpp_assist_timing_params_default(tpp_assist_timing_params_t *params) {
     if (!params) return;
     memset(params, 0, sizeof(*params));
@@ -59,10 +64,13 @@ void tpp_assist_timing_observe_ok(tpp_assist_timing_t *timing,
                                   uint64_t now_ns,
                                   uint64_t duration_ns) {
     if (!timing) return;
-    timing->samples_ns[timing->sample_head] = duration_ns;
-    timing->sample_head = (timing->sample_head + 1U) % TPP_ASSIST_TIMING_WINDOW;
+    uint32_t head = timing->sample_head % TPP_ASSIST_TIMING_WINDOW;
+    timing->samples_ns[head] = duration_ns;
+    timing->sample_head = (head + 1U) % TPP_ASSIST_TIMING_WINDOW;
     if (timing->sample_count < TPP_ASSIST_TIMING_WINDOW) {
         timing->sample_count++;
+    } else {
+        timing->sample_count = TPP_ASSIST_TIMING_WINDOW;
     }
     timing->consecutive_errors = 0U;
     timing->backoff_until_ns = 0ULL;
@@ -81,17 +89,19 @@ void tpp_assist_timing_observe_err(tpp_assist_timing_t *timing, uint64_t now_ns)
     if (!timing_in_backoff(timing)) return;
 
     uint32_t shift = timing->consecutive_errors - timing->params.error_backoff_threshold;
-    if (shift > 16U) shift = 16U;
+    if (shift > 63U) shift = 63U;
+    uint64_t max_ns = timing->params.backoff_max_ns;
     uint64_t delay = timing->params.backoff_base_ns;
-    for (uint32_t i = 0; i < shift; i++) {
-        if (delay >= timing->params.backoff_max_ns / 2ULL) {
-            delay = timing->params.backoff_max_ns;
-            break;
+    if (delay >= max_ns) {
+        delay = max_ns;
+    } else {
+        for (uint32_t i = 0; i < shift; i++) {
+            if (delay > max_ns - delay) {
+                delay = max_ns;
+                break;
+            }
+            delay *= 2ULL;
         }
-        delay *= 2ULL;
-    }
-    if (delay > timing->params.backoff_max_ns) {
-        delay = timing->params.backoff_max_ns;
     }
     timing->backoff_until_ns = add_ns_sat(now_ns, delay);
 }
@@ -99,13 +109,14 @@ void tpp_assist_timing_observe_err(tpp_assist_timing_t *timing, uint64_t now_ns)
 uint64_t tpp_assist_timing_observed_tail_ns(const tpp_assist_timing_t *timing) {
     if (!timing) return 0ULL;
     if (timing_in_backoff(timing)) return 0ULL;
-    if (timing->sample_count == 0U) {
+    uint32_t count = timing_sample_count(timing);
+    if (count == 0U) {
         return timing->params.initial_estimate_ns;
     }
 
     uint64_t largest = 0ULL;
     uint64_t second = 0ULL;
-    for (uint32_t i = 0; i < timing->sample_count; i++) {
+    for (uint32_t i = 0; i < count; i++) {
         uint64_t v = timing->samples_ns[i];
         if (v >= largest) {
             second = largest;
@@ -118,18 +129,20 @@ uint64_t tpp_assist_timing_observed_tail_ns(const tpp_assist_timing_t *timing) {
     /* Once >= 4 samples exist, return the 2nd-largest (95th percentile at N=20) so a single
      * freak bus stall does not poison subsequent tap budgets.
      */
-    if (timing->sample_count >= TPP_ASSIST_MIN_SAMPLES_FOR_OUTLIER_DROP) {
+    if (count >= TPP_ASSIST_MIN_SAMPLES_FOR_OUTLIER_DROP) {
         return second;
     }
     return largest;
 }
 
 uint64_t tpp_assist_timing_observed_min_ns(const tpp_assist_timing_t *timing) {
-    if (!timing || timing->sample_count < TPP_ASSIST_MIN_SAMPLES_FOR_FLOOR) {
+    if (!timing) return 0ULL;
+    uint32_t count = timing_sample_count(timing);
+    if (count < TPP_ASSIST_MIN_SAMPLES_FOR_FLOOR) {
         return 0ULL;
     }
     uint64_t floor_ns = timing->samples_ns[0];
-    for (uint32_t i = 1; i < timing->sample_count; i++) {
+    for (uint32_t i = 1; i < count; i++) {
         if (timing->samples_ns[i] < floor_ns) {
             floor_ns = timing->samples_ns[i];
         }
