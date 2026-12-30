@@ -103,9 +103,9 @@ Display VSync tick (60 to 240 Hz / VRR, target_present_ns)
   ├─> FSM 4: Two-finger scroll, pinch/rotate, edge scroll & inertial momentum (mutually exclusive
   │          hold, active scroll, active pinch, and momentum states; parallel vs. radial/rotational
   │          two-finger classification; two-finger 2D or single-finger right-edge vertical scroll;
-  │          firmware-compensated start threshold, bezel holdoff, firmware-compensated
-  │          direction-reversal cushion, slow-scroll floor, launch-speed averaging; 50 ms launch
-  │          transition, tau = 0.204 s exponential coast, deceleration cap, <= 2 ms sub-stepped
+  │          firmware-compensated start threshold, bezel holdoff, velocity-feedforward stick-slip
+  │          smoothing, firmware-compensated direction-reversal cushion, slow-scroll floor,
+  │          launch-speed averaging; 50 ms launch transition, tau = 0.204 s exponential coast,
   │          integration, touch/modifier/focus cancel)
   ├─> FSM 5: Multi-finger drag (3-finger or 4-finger drag; 20 ms / 1.8 mm arming holdoff,
   │          3->2 continuity without span collapse, 40 ms lift debounce, clutching wait-release
@@ -159,7 +159,7 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 | Type | Role and key invariants |
 | --- | --- |
 | `tpp_device_info_t` | Pad dimensions (`width_mm`, `height_mm > 0`), optional `lookback_ns` (`0` uses `8.5 ms`, valid `[0, TPP_MAX_LOOKBACK_NS]` where `TPP_MAX_LOOKBACK_NS = 100 ms`), `is_clickpad`, logical axis spans (`x_counts`, `y_counts`; `0` disables coarse-sensor quantization smoothing on that axis), and `firmware_deadband_mm` (`0.0` default, valid `[0.0, 2.0]`, sensor MCU hysteresis reported by hardware assist; `48` bytes; validated by `tpp_device_info_validate()`). Zero-initialize (`= {0}`) before setting required fields. |
-| `tpp_config_t` | Runtime user settings (`104` bytes; validated by `tpp_config_validate()`). Grouped below by domain. |
+| `tpp_config_t` | Runtime user settings (`112` bytes; validated by `tpp_config_validate()`). Grouped below by domain. |
 | `tpp_contact_t` / `tpp_contact_state_t` / `tpp_contact_flags_t` | One multitouch contact (`id`, `state`, `flags`, `x_mm`, `y_mm`, `size`, `major_mm`, `minor_mm`, `orientation_rad`, `pressure`; `72` bytes). Presence flags (`HAS_SIZE`, `HAS_ELLIPSE`, `HAS_ORIENTATION`, `HAS_PRESSURE`, `FW_PALM`) mark which fields carry real measurements without fake sentinels. Emit `TPP_CONTACT_MAKE_TOUCH` on first touch frame, then `TPP_CONTACT_TOUCHING`. |
 | `tpp_telemetry_demand_t` / `tpp_contact_telemetry_t` | Pure temporal contract between the zero-syscall core and optional async hardware assist drivers (`488` bytes and `48` bytes). Demand targets carry host monotonic `touchdown_ns` and `deadline_ns` ceilings (`TPP_TELEMETRY_REASON_TAP_VERIFY` or `TPP_TELEMETRY_REASON_PALM_VERIFY`); telemetry items deliver `major_mm`, `minor_mm`, `orientation_rad`, and calibrated `pressure` gated by `TPP_CONTACT_TELEMETRY_FLAGS_MASK`. |
 | `tpp_modifier_t` | Held modifier bitmask (`TPP_MOD_CTRL`, `ALT`, `SUPER`, `SHIFT`). `CTRL`, `ALT`, and `SUPER` cancel momentum; `SHIFT` does not. |
@@ -170,7 +170,7 @@ All ABI struct fields use fixed-width integer types (`int32_t`, `uint32_t`, `uin
 | Group | Fields | Defaults and validation |
 | --- | --- | --- |
 | **Pointer** | `pointer_scale`, `accel_profile` | `1.0` (finite `> 0.0`), `TPP_ACCEL_ADAPTIVE` (`ADAPTIVE`/`FLAT`). |
-| **Scroll & momentum** | `scroll_scale`, `scroll_method`, `natural_scroll`, `momentum_enabled` | `1.0` (finite `> 0.0`), `TPP_SCROLL_TWO_FINGER` (`TWO_FINGER`/`EDGE`/`NONE`), `true`, `true`. |
+| **Scroll & momentum** | `scroll_scale`, `scroll_method`, `natural_scroll`, `momentum_enabled`, `scroll_friction_smooth_tau_s` | `1.0` (finite `> 0.0`), `TPP_SCROLL_TWO_FINGER` (`TWO_FINGER`/`EDGE`/`NONE`), `true`, `true`, `0.035 s` (`TPP_DEFAULT_FRICTION_SMOOTH_TAU_S`, valid `[0.0, 0.100]`, `0.0` disables the velocity-feedforward stick-slip smoother). |
 | **Gestures** | `pinch_enabled` | `true`; enables 2-finger pinch, zoom, rotation, and in-pinch pan regardless of `scroll_method`. |
 | **Breakout & deadbands** | `pointer_touchdown_mm`, `scroll_touchdown_mm`, `reversal_cushion_mm` | Portable physical targets: `0.90 mm` (`[0.0, 5.0]`), `1.62 mm` (`[0.0, 5.0]`), `0.1875 mm` (`[0.0, 1.0]`). Automatically reduced by `dev.firmware_deadband_mm` with a `min(0.05 mm, target_mm)` tap-safety floor for non-zero targets. |
 | **Tap & drag** | `tap_to_click`, `tap_drag`, `tap_drag_timeout_s`, `tap_drag_lock`, `tap_drag_lock_timeout_s`, `tap_button_map` | `true`, `true`, `0.180 s` (`0.0` disables), `TPP_DRAG_LOCK_NONE` (`NONE`/`TIMEOUT`/`STICKY`), `0.500 s` (`0.0` disables `TIMEOUT`), `TPP_TAP_MAP_LRM` (`LRM`/`LMR`). |
@@ -199,7 +199,7 @@ Every mutating function taking `tpp_event_batch_t *out` accepts `out == NULL` (s
 
 ### Advanced physics tuning ([include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h))
 
-Callers that tune low-level physics parameters or run conformance checks can include [include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h), which defines `tpp_curve_t`, seven parameter sub-structs (`tpp_palm_params_t`, `tpp_smooth_params_t`, `tpp_pointer_params_t`, `tpp_scroll_params_t`, `tpp_momentum_params_t`, `tpp_pinch_params_t`, `tpp_telemetry_params_t`), `tpp_params_t`, and explicit `sizeof`-checked, validated accessors:
+Callers that tune low-level physics parameters or run conformance checks can include [include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h), which defines `tpp_curve_t`, eight parameter sub-structs (`tpp_palm_params_t`, `tpp_smooth_params_t`, `tpp_pointer_params_t`, `tpp_scroll_params_t`, `tpp_friction_params_t`, `tpp_momentum_params_t`, `tpp_pinch_params_t`, `tpp_telemetry_params_t`), `tpp_params_t`, and explicit `sizeof`-checked, validated accessors:
 * `bool tpp_params_default(tpp_params_t *params, size_t params_size)`
 * `bool tpp_params_validate(const tpp_params_t *params, size_t params_size)`
 * `bool tpp_engine_get_params(const tpp_engine_t *eng, tpp_params_t *out, size_t out_size)`
