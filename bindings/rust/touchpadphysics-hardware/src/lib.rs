@@ -19,6 +19,7 @@ use touchpadphysics_sys as sys;
 #[allow(non_camel_case_types)]
 mod ffi {
     use core::ffi::{c_char, c_int};
+    use core::marker::{PhantomData, PhantomPinned};
     use touchpadphysics_sys as sys;
 
     pub const TPP_ASSIST_PROBE_UNSUPPORTED: u32 = 1;
@@ -28,7 +29,8 @@ mod ffi {
 
     #[repr(C)]
     pub struct tpp_assist_t {
-        _private: [u8; 0],
+        _data: [u8; 0],
+        _marker: PhantomData<(*mut u8, PhantomPinned)>,
     }
 
     #[repr(C)]
@@ -104,16 +106,17 @@ mod ffi {
 }
 
 /// Reason a hardware assist probe did not attach a driver.
+#[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum AssistProbeError {
     /// Touchpad hardware has no matching sensor assist driver.
-    Unsupported,
+    Unsupported = ffi::TPP_ASSIST_PROBE_UNSUPPORTED,
     /// Matching hardware was found, but the current process lacks permission to open its hidraw node.
-    NoPermission,
+    NoPermission = ffi::TPP_ASSIST_PROBE_NO_PERMISSION,
     /// Probing the hardware failed with an I/O or initialization error.
-    IoError,
+    IoError = ffi::TPP_ASSIST_PROBE_IO_ERROR,
     /// Caller supplied invalid device info, options, or evdev sysname.
-    InvalidArgs,
+    InvalidArgs = ffi::TPP_ASSIST_PROBE_INVALID_ARGS,
 }
 
 impl AssistProbeError {
@@ -127,6 +130,20 @@ impl AssistProbeError {
     }
 }
 
+impl fmt::Display for AssistProbeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let msg = match self {
+            Self::Unsupported => "touchpad hardware has no matching sensor assist driver",
+            Self::NoPermission => "permission denied opening touchpad hidraw device",
+            Self::IoError => "I/O error while probing touchpad sensor assist hardware",
+            Self::InvalidArgs => "invalid device info, options, or evdev sysname",
+        };
+        f.write_str(msg)
+    }
+}
+
+impl std::error::Error for AssistProbeError {}
+
 /// Tunable 2D heatmap segmentation and matching parameters.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct HeatmapParams {
@@ -134,6 +151,34 @@ pub struct HeatmapParams {
     pub saddle_ratio: f64,
     pub reference_peak: f64,
     pub match_radius_mm: f64,
+}
+
+impl Default for HeatmapParams {
+    fn default() -> Self {
+        AssistOptions::default().heatmap
+    }
+}
+
+impl From<HeatmapParams> for ffi::tpp_heatmap_params_t {
+    fn from(h: HeatmapParams) -> Self {
+        Self {
+            cell_threshold: h.cell_threshold,
+            saddle_ratio: h.saddle_ratio,
+            reference_peak: h.reference_peak,
+            match_radius_mm: h.match_radius_mm,
+        }
+    }
+}
+
+impl From<ffi::tpp_heatmap_params_t> for HeatmapParams {
+    fn from(h: ffi::tpp_heatmap_params_t) -> Self {
+        Self {
+            cell_threshold: h.cell_threshold,
+            saddle_ratio: h.saddle_ratio,
+            reference_peak: h.reference_peak,
+            match_radius_mm: h.match_radius_mm,
+        }
+    }
 }
 
 /// Tunable 20-sample latency window, backoff, and re-probe parameters.
@@ -145,6 +190,39 @@ pub struct AssistTimingParams {
     pub backoff_max_ns: u64,
     pub reprobe_interval_ns: u64,
     pub error_backoff_threshold: u32,
+}
+
+impl Default for AssistTimingParams {
+    fn default() -> Self {
+        AssistOptions::default().timing
+    }
+}
+
+impl From<AssistTimingParams> for ffi::tpp_assist_timing_params_t {
+    fn from(t: AssistTimingParams) -> Self {
+        Self {
+            initial_estimate_ns: t.initial_estimate_ns,
+            budget_margin_ns: t.budget_margin_ns,
+            backoff_base_ns: t.backoff_base_ns,
+            backoff_max_ns: t.backoff_max_ns,
+            reprobe_interval_ns: t.reprobe_interval_ns,
+            error_backoff_threshold: t.error_backoff_threshold,
+            reserved: 0,
+        }
+    }
+}
+
+impl From<ffi::tpp_assist_timing_params_t> for AssistTimingParams {
+    fn from(t: ffi::tpp_assist_timing_params_t) -> Self {
+        Self {
+            initial_estimate_ns: t.initial_estimate_ns,
+            budget_margin_ns: t.budget_margin_ns,
+            backoff_base_ns: t.backoff_base_ns,
+            backoff_max_ns: t.backoff_max_ns,
+            reprobe_interval_ns: t.reprobe_interval_ns,
+            error_backoff_threshold: t.error_backoff_threshold,
+        }
+    }
 }
 
 /// Options passed to [`HardwareAssist::probe_evdev`].
@@ -159,21 +237,8 @@ pub struct AssistOptions {
 impl From<AssistOptions> for ffi::tpp_assist_options_t {
     fn from(o: AssistOptions) -> Self {
         Self {
-            heatmap: ffi::tpp_heatmap_params_t {
-                cell_threshold: o.heatmap.cell_threshold,
-                saddle_ratio: o.heatmap.saddle_ratio,
-                reference_peak: o.heatmap.reference_peak,
-                match_radius_mm: o.heatmap.match_radius_mm,
-            },
-            timing: ffi::tpp_assist_timing_params_t {
-                initial_estimate_ns: o.timing.initial_estimate_ns,
-                budget_margin_ns: o.timing.budget_margin_ns,
-                backoff_base_ns: o.timing.backoff_base_ns,
-                backoff_max_ns: o.timing.backoff_max_ns,
-                reprobe_interval_ns: o.timing.reprobe_interval_ns,
-                error_backoff_threshold: o.timing.error_backoff_threshold,
-                reserved: 0,
-            },
+            heatmap: o.heatmap.into(),
+            timing: o.timing.into(),
             partial_row_margin: o.partial_row_margin,
             allow_partial_reads: o.allow_partial_reads,
             reserved: [0; 3],
@@ -184,20 +249,8 @@ impl From<AssistOptions> for ffi::tpp_assist_options_t {
 impl From<ffi::tpp_assist_options_t> for AssistOptions {
     fn from(o: ffi::tpp_assist_options_t) -> Self {
         Self {
-            heatmap: HeatmapParams {
-                cell_threshold: o.heatmap.cell_threshold,
-                saddle_ratio: o.heatmap.saddle_ratio,
-                reference_peak: o.heatmap.reference_peak,
-                match_radius_mm: o.heatmap.match_radius_mm,
-            },
-            timing: AssistTimingParams {
-                initial_estimate_ns: o.timing.initial_estimate_ns,
-                budget_margin_ns: o.timing.budget_margin_ns,
-                backoff_base_ns: o.timing.backoff_base_ns,
-                backoff_max_ns: o.timing.backoff_max_ns,
-                reprobe_interval_ns: o.timing.reprobe_interval_ns,
-                error_backoff_threshold: o.timing.error_backoff_threshold,
-            },
+            heatmap: o.heatmap.into(),
+            timing: o.timing.into(),
             partial_row_margin: o.partial_row_margin,
             allow_partial_reads: o.allow_partial_reads,
         }
@@ -318,7 +371,12 @@ impl HardwareAssist {
         }
     }
 
-    /// Drains ready telemetry measurements into `out` without heap allocation, returning the count.
+    /// Drains ready telemetry measurements into `out` without heap allocation, clears `notify_fd`,
+    /// and returns the number of entries written.
+    ///
+    /// `[ContactTelemetry::default(); touchpadphysics::MAX_CONTACTS]` is a natural stack buffer
+    /// size for callers draining a frame.
+    #[must_use]
     pub fn poll_into(&mut self, out: &mut [ContactTelemetry]) -> usize {
         if out.is_empty() {
             return 0;
@@ -373,6 +431,7 @@ mod tests {
     }
 
     fn assert_send<T: Send>() {}
+    fn assert_error<T: std::error::Error>() {}
 
     #[test]
     fn ffi_layout_and_constants_match_c11_headers() {
@@ -414,11 +473,61 @@ mod tests {
     #[test]
     fn options_validation_and_probe_status_contracts() {
         assert_send::<HardwareAssist>();
+        assert_error::<AssistProbeError>();
+
+        assert_eq!(
+            AssistProbeError::Unsupported as u32,
+            ffi::TPP_ASSIST_PROBE_UNSUPPORTED
+        );
+        assert_eq!(
+            AssistProbeError::NoPermission as u32,
+            ffi::TPP_ASSIST_PROBE_NO_PERMISSION
+        );
+        assert_eq!(
+            AssistProbeError::IoError as u32,
+            ffi::TPP_ASSIST_PROBE_IO_ERROR
+        );
+        assert_eq!(
+            AssistProbeError::InvalidArgs as u32,
+            ffi::TPP_ASSIST_PROBE_INVALID_ARGS
+        );
+        for err in [
+            AssistProbeError::Unsupported,
+            AssistProbeError::NoPermission,
+            AssistProbeError::IoError,
+            AssistProbeError::InvalidArgs,
+        ] {
+            assert!(!err.to_string().is_empty());
+        }
 
         let opts = AssistOptions::default();
         assert!(opts.is_valid());
         assert!(opts.allow_partial_reads);
         assert_eq!(opts.partial_row_margin, 3);
+        assert_eq!(HeatmapParams::default(), opts.heatmap);
+        assert_eq!(AssistTimingParams::default(), opts.timing);
+
+        let custom = AssistOptions {
+            heatmap: HeatmapParams {
+                cell_threshold: 42.0,
+                saddle_ratio: 0.55,
+                reference_peak: 320.0,
+                match_radius_mm: 14.0,
+            },
+            timing: AssistTimingParams {
+                initial_estimate_ns: 20_000_000,
+                budget_margin_ns: 10_000_000,
+                backoff_base_ns: 400_000_000,
+                backoff_max_ns: 4_000_000_000,
+                reprobe_interval_ns: 6_000_000_000,
+                error_backoff_threshold: 4,
+            },
+            partial_row_margin: 5,
+            allow_partial_reads: false,
+        };
+        assert!(custom.is_valid());
+        let roundtrip: AssistOptions = ffi::tpp_assist_options_t::from(custom).into();
+        assert_eq!(roundtrip, custom);
 
         let mut bad = opts;
         bad.heatmap.saddle_ratio = 1.5;
