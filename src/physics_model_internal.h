@@ -212,14 +212,16 @@ typedef struct {
     tpp_vec2_t remainder_pt;
 } tpp_scroll_momentum_t;
 
+typedef union {
+    tpp_scroll_active_t active;
+    tpp_pinch_active_t pinch;
+    tpp_scroll_momentum_t momentum;
+} tpp_scroll_payload_t;
+
 typedef struct {
     tpp_scroll_state_t state;
     tpp_scroll_cancel_memory_t cancel_memory;
-    union {
-        tpp_scroll_active_t active;
-        tpp_pinch_active_t pinch;
-        tpp_scroll_momentum_t momentum;
-    };
+    tpp_scroll_payload_t payload;
 } tpp_scroll_fsm_t;
 
 typedef struct {
@@ -332,6 +334,7 @@ bool tpp_model_pinch_active(const tpp_model_t *model);
 bool tpp_model_in_momentum(const tpp_model_t *model);
 bool tpp_model_multifinger_drag_needs_tick(const tpp_model_t *model);
 bool tpp_model_pointer_tracking(const tpp_model_t *model);
+int tpp_model_eligible_fingers(const tpp_model_t *model);
 bool tpp_model_is_palm_by_metrics(const tpp_palm_params_t *palm,
                                   uint32_t flags,
                                   double size,

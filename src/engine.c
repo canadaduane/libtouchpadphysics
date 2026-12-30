@@ -609,7 +609,7 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
     int n_palm_locked = tpp_model_collect_palm_locked_ids(
         &engine->model, palm_locked_ids, TPP_MAX_CONTACTS);
     tpp_tap_frame_ctx_t tap_ctx = {
-        .eligible_fingers = engine->model.eligible_fingers,
+        .eligible_fingers = tpp_model_eligible_fingers(&engine->model),
         .scroll_active = tpp_model_scroll_active(&engine->model),
         .pinch_active = tpp_model_pinch_active(&engine->model),
         .had_momentum_before = had_momentum_before,
@@ -1031,7 +1031,7 @@ bool tpp_push_button(tpp_engine_t *engine,
         : 0;
 
     tpp_tap_button_ctx_t btn_ctx = {
-        .eligible_fingers = engine->model.eligible_fingers,
+        .eligible_fingers = tpp_model_eligible_fingers(&engine->model),
         .contacts = button_contacts,
         .n_contacts = n_button_contacts,
         .pad_width_mm = engine->dev.width_mm,

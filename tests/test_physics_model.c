@@ -2878,8 +2878,51 @@ static void test_bottom_strip_and_contact_predicates(void) {
     TPP_CHECK(!tpp_contact_is_valid_touch(&c));
 }
 
+static void test_model_init_invalid_params_and_duplicate_gesture_ids(void) {
+    /* 1. Invalid params passed to tpp_model_init fall back cleanly to defaults. */
+    tpp_params_t def_params;
+    TPP_REQUIRE(tpp_params_default(&def_params, sizeof(def_params)));
+    tpp_params_t bad = def_params;
+    bad.momentum.tau_s = -1.0;
+
+    tpp_model_t m;
+    tpp_model_init(&m, 120.0, 80.0, true, &bad);
+    TPP_CHECK(tpp_params_validate(&m.params, sizeof(m.params)));
+    TPP_CHECK_NEAR(m.params.momentum.tau_s, def_params.momentum.tau_s, 1e-12);
+
+    /* 2. tpp_model_eligible_fingers handles NULL and tracks active eligible count. */
+    TPP_CHECK_EQ_I64(tpp_model_eligible_fingers(NULL), 0);
+    TPP_CHECK_EQ_I64(tpp_model_eligible_fingers(&m), 0);
+
+    /* 3. Duplicate contact IDs in a 3-finger gesture break ID-set continuity instead of jumping. */
+    const uint64_t t0 = 1000000000ULL;
+    const uint64_t dt = 8000000ULL;
+    tpp_contact_t f1[3] = {
+        tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 40.0, 40.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 55.0, 40.0, 0.6),
+        tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 70.0, 40.0, 0.6),
+    };
+    tpp_model_output_t out = feed(&m, t0, t0, f1, 3);
+    TPP_CHECK_EQ_I64(tpp_model_eligible_fingers(&m), 3);
+    TPP_CHECK_EQ_I64(out.gesture_fingers, 3);
+    TPP_CHECK_NEAR(out.gesture_dx_mm, 0.0, 1e-12);
+    TPP_CHECK_NEAR(out.gesture_dy_mm, 0.0, 1e-12);
+
+    /* Replace contact 3 with a duplicate of contact 1 shifted right; bijection must reject match. */
+    tpp_contact_t f2_dup[3] = {
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 50.0, 40.0, 0.6),
+        tpp_make_contact(1, TPP_CONTACT_TOUCHING, 65.0, 40.0, 0.6),
+        tpp_make_contact(2, TPP_CONTACT_TOUCHING, 80.0, 40.0, 0.6),
+    };
+    out = feed(&m, t0 + dt, t0 + dt, f2_dup, 3);
+    TPP_CHECK_EQ_I64(out.gesture_fingers, 3);
+    TPP_CHECK_NEAR(out.gesture_dx_mm, 0.0, 1e-12);
+    TPP_CHECK_NEAR(out.gesture_dy_mm, 0.0, 1e-12);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_bottom_strip_and_contact_predicates);
+    TPP_RUN_TEST(test_model_init_invalid_params_and_duplicate_gesture_ids);
     TPP_RUN_TEST(test_params_validate);
     TPP_RUN_TEST(test_deadband_config_and_firmware_compensation);
     TPP_RUN_TEST(test_pinch_classification_rotation_and_stability);

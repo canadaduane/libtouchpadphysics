@@ -35,9 +35,16 @@
 #define TPP_MODEL_MULTIFINGER_DRAG_CLUTCH_LAND_S   0.090
 #define TPP_MODEL_MULTIFINGER_DRAG_CANCEL_MOVE_MM  2.0
 
+_Static_assert(TPP_MAX_CONTACTS <= 32, "contact bitmask requires TPP_MAX_CONTACTS <= 32");
+
 /* ============================================================================
  * Stateless math helpers
  * ============================================================================ */
+
+static tpp_vec2_t scroll_vec_from_mm(double dx_mm, double dy_mm, double natural_sign) {
+    tpp_vec2_t v = { dx_mm * natural_sign, -dy_mm * natural_sign };
+    return v;
+}
 
 static double clamp_d(double v, double lo, double hi) {
     if (!isfinite(v) || v < lo) return lo;
@@ -486,7 +493,7 @@ void tpp_model_init(tpp_model_t *model,
     model->reversal_cushion_mm = TPP_DEFAULT_REVERSAL_CUSHION_MM;
     model->scroll_natural_sign = natural_scroll ? 1.0 : -1.0;
     model->pinch_enabled = true;
-    if (params) {
+    if (params && tpp_params_validate(params, sizeof(*params))) {
         model->params = *params;
     } else {
         tpp_params_default(&model->params, sizeof(model->params));
@@ -1424,13 +1431,26 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
 
     if (second_landing) {
         ptr->track.anchor_mm = pos;
-    } else if (ptr->state == TPP_PTR_CLICK_LOCKED) {
+        ptr->track.prev_hw_ns = hw_t_ns;
+        ptr->track.prev_pos_mm = pos;
+        ptr->prev_size = contact->size;
+        return;
+    }
+
+    switch (ptr->state) {
+    case TPP_PTR_IDLE:
+        return;
+
+    case TPP_PTR_CLICK_LOCKED: {
         double dist = hypot(pos.x - ptr->track.anchor_mm.x, pos.y - ptr->track.anchor_mm.y);
         if (dist >= ptr_params->click_breakout_mm) {
             ptr->state = TPP_PTR_TRACKING;
             ptr->track.anchor_mm = pos;
         }
-    } else if (ptr->state == TPP_PTR_TRACKING) {
+        break;
+    }
+
+    case TPP_PTR_TRACKING: {
         double gain_scale = 1.0;
         if (ptr->button_down && ptr_params->click_ramp_s > 0.0) {
             double ramp_t = tpp_ns_diff_s(t_ns, ptr->click_down_ns);
@@ -1444,7 +1464,9 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
         }
         ptr->prev_size = contact->size;
         return;
-    } else {
+    }
+
+    case TPP_PTR_TOUCHDOWN_LOCKED: {
         double dt_s = tpp_ns_diff_s(hw_t_ns, ptr->track.prev_hw_ns);
         if (dt_s < TPP_MODEL_MIN_DT_S) {
             return;
@@ -1479,6 +1501,8 @@ static void pointer_fsm_step(const tpp_pointer_params_t *ptr_params,
                                    ptr_params->holdoff_s, touchdown_radius_mm);
             }
         }
+        break;
+    }
     }
 
     ptr->track.prev_hw_ns = hw_t_ns;
@@ -1546,9 +1570,13 @@ static void scroll_active_reset_velocity(tpp_scroll_active_t *active) {
     active->launch_vel_slow.y = 0.0;
 }
 
+static void scroll_fsm_clear_payload(tpp_scroll_fsm_t *scroll) {
+    memset(&scroll->payload, 0, sizeof(scroll->payload));
+}
+
 static void scroll_fsm_reset_to_idle(tpp_scroll_fsm_t *scroll) {
     scroll->state = TPP_SCROLL_IDLE;
-    memset(&scroll->active, 0, sizeof(scroll->active));
+    scroll_fsm_clear_payload(scroll);
 }
 
 static bool find_break_touch_point(tpp_scroll_state_t state,
@@ -1640,7 +1668,7 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_pa
 
     case TPP_SCROLL_ACTIVE_TWO_FINGER:
     case TPP_SCROLL_ACTIVE_EDGE: {
-        tpp_scroll_active_t *active = &scroll->active;
+        tpp_scroll_active_t *active = &scroll->payload.active;
         release.released = true;
         /* Zero launch speed after a stationary pause (> 80 ms) on change-only sensors. */
         if (tpp_ns_diff_s(hw_t_ns, active->prev_hw_ns) <= TPP_MODEL_STATIONARY_PAUSE_S) {
@@ -1667,10 +1695,9 @@ static tpp_scroll_release_t scroll_fsm_exit(const tpp_scroll_params_t *scroll_pa
             if (dt_s >= TPP_MODEL_MIN_DT_S && dt_s <= TPP_MODEL_MAX_DT_S) {
                 tpp_vec2_t step = apply_axis_deadband(break_point, &active->anchor_mm,
                                                       reversal_cushion_mm);
-                double signed_dx_mm = step.x * natural_sign;
-                double signed_dy_mm = -step.y * natural_sign;
+                tpp_vec2_t signed_step = scroll_vec_from_mm(step.x, step.y, natural_sign);
                 double gain = eval_scroll_gain(scroll_params, active->speed_ema_mm_s);
-                tpp_vec2_t delta_pt = { signed_dx_mm * gain, signed_dy_mm * gain };
+                tpp_vec2_t delta_pt = { signed_step.x * gain, signed_step.y * gain };
                 tpp_vec2_t emitted = emit_scroll_delta(scroll_params->quantize_integers,
                                                        &active->remainder_pt,
                                                        delta_pt);
@@ -1730,13 +1757,12 @@ static void scroll_fsm_unlock(double reversal_cushion_mm,
                               tpp_vec2_t centroid,
                               const tpp_vec2_t *cancel_dir,
                               tpp_model_output_t *out) {
-    tpp_scroll_active_t *active = &scroll->active;
+    tpp_scroll_active_t *active = &scroll->payload.active;
     double unlock_dx_mm = centroid.x - active->anchor_mm.x;
     double unlock_dy_mm = centroid.y - active->anchor_mm.y;
     if (cancel_dir) {
-        double scroll_dx_mm = unlock_dx_mm * natural_sign;
-        double scroll_dy_mm = -unlock_dy_mm * natural_sign;
-        if (scroll_dx_mm * cancel_dir->x + scroll_dy_mm * cancel_dir->y < 0.0) {
+        tpp_vec2_t scroll_mm = scroll_vec_from_mm(unlock_dx_mm, unlock_dy_mm, natural_sign);
+        if (scroll_mm.x * cancel_dir->x + scroll_mm.y * cancel_dir->y < 0.0) {
             active->speed_ema_mm_s = 0.0;
             active->has_speed = true;
         }
@@ -1760,7 +1786,7 @@ static void scroll_try_unlock(const tpp_effective_deadbands_t *deadband,
                               tpp_vec2_t centroid,
                               const tpp_vec2_t *cancel_dir,
                               tpp_model_output_t *out) {
-    const tpp_scroll_active_t *active = &scroll->active;
+    const tpp_scroll_active_t *active = &scroll->payload.active;
     double dist = hypot(centroid.x - active->anchor_mm.x, centroid.y - active->anchor_mm.y);
     if (tpp_ns_diff_s(hw_t_ns, active->touchdown_hw_ns) >= active->hold_s &&
         dist >= deadband->scroll_touchdown_mm) {
@@ -1772,8 +1798,9 @@ static void scroll_try_unlock(const tpp_effective_deadbands_t *deadband,
 }
 
 static double wrap_angle_pi(double rad) {
-    while (rad > TPP_PI) rad -= TPP_TWO_PI;
-    while (rad <= -TPP_PI) rad += TPP_TWO_PI;
+    if (!isfinite(rad)) return 0.0;
+    if (rad > TPP_PI) rad -= TPP_TWO_PI;
+    else if (rad <= -TPP_PI) rad += TPP_TWO_PI;
     return rad;
 }
 
@@ -1878,21 +1905,21 @@ static void pinch_enter_active(tpp_scroll_fsm_t *scroll,
                                tpp_vec2_t p0,
                                tpp_vec2_t p1,
                                tpp_model_output_t *out) {
-    /* Copy pair IDs out before overwriting the shared scroll->active/pinch union. */
-    int32_t id0 = scroll->active.contact_ids[0];
-    int32_t id1 = scroll->active.contact_ids[1];
+    /* Copy pair IDs out before overwriting the shared scroll->payload union. */
+    int32_t id0 = scroll->payload.active.contact_ids[0];
+    int32_t id1 = scroll->payload.active.contact_ids[1];
     double vx = p1.x - p0.x;
     double vy = p1.y - p0.y;
     double dist_mm = hypot(vx, vy);
     tpp_vec2_t centroid = { 0.5 * (p0.x + p1.x), 0.5 * (p0.y + p1.y) };
 
-    memset(&scroll->pinch, 0, sizeof(scroll->pinch));
+    scroll_fsm_clear_payload(scroll);
     scroll->state = TPP_SCROLL_ACTIVE_PINCH;
-    scroll->pinch.contact_ids[0] = id0;
-    scroll->pinch.contact_ids[1] = id1;
-    scroll->pinch.begin_dist_mm = dist_mm;
-    scroll->pinch.prev_angle_rad = atan2(vy, vx);
-    scroll->pinch.prev_centroid_mm = centroid;
+    scroll->payload.pinch.contact_ids[0] = id0;
+    scroll->payload.pinch.contact_ids[1] = id1;
+    scroll->payload.pinch.begin_dist_mm = dist_mm;
+    scroll->payload.pinch.prev_angle_rad = atan2(vy, vx);
+    scroll->payload.pinch.prev_centroid_mm = centroid;
 
     out->scroll_phase = TPP_MODEL_PHASE_NONE;
     out->pinch_fingers = 2;
@@ -1904,9 +1931,10 @@ static void pinch_step_active(const tpp_pinch_params_t *pinch_params,
                               const tpp_tracked_contact_t *c0,
                               const tpp_tracked_contact_t *c1,
                               tpp_model_output_t *out) {
+    tpp_pinch_active_t *pinch = &scroll->payload.pinch;
     tpp_vec2_t p0;
     tpp_vec2_t p1;
-    if (!resolve_pair_order(scroll->pinch.contact_ids, c0, c1, &p0, &p1)) {
+    if (!resolve_pair_order(pinch->contact_ids, c0, c1, &p0, &p1)) {
         /* End current pinch cleanly so engine emits PINCH_END and next frame re-classifies. */
         scroll_fsm_reset_to_idle(scroll);
         return;
@@ -1917,22 +1945,22 @@ static void pinch_step_active(const tpp_pinch_params_t *pinch_params,
     double vy = p1.y - p0.y;
     double dist_mm = hypot(vx, vy);
     double safe_dist = (dist_mm > 1e-3) ? dist_mm : 1e-3;
-    double scale = safe_dist / scroll->pinch.begin_dist_mm;
+    double scale = safe_dist / pinch->begin_dist_mm;
     double rotation_deg = 0.0;
     if (dist_mm >= 0.5 * pinch_params->min_span_mm) {
         double angle = atan2(vy, vx);
-        double dtheta_rad = wrap_angle_pi(angle - scroll->pinch.prev_angle_rad);
+        double dtheta_rad = wrap_angle_pi(angle - pinch->prev_angle_rad);
         rotation_deg = -dtheta_rad * TPP_MODEL_RAD_TO_DEG;
-        scroll->pinch.prev_angle_rad = angle;
+        pinch->prev_angle_rad = angle;
     }
 
     out->pinch_fingers = 2;
-    out->pinch_dx_mm = centroid.x - scroll->pinch.prev_centroid_mm.x;
-    out->pinch_dy_mm = -(centroid.y - scroll->pinch.prev_centroid_mm.y);
+    out->pinch_dx_mm = centroid.x - pinch->prev_centroid_mm.x;
+    out->pinch_dy_mm = -(centroid.y - pinch->prev_centroid_mm.y);
     out->pinch_scale = scale;
     out->pinch_rotation_deg = rotation_deg;
 
-    scroll->pinch.prev_centroid_mm = centroid;
+    pinch->prev_centroid_mm = centroid;
 }
 
 static void scroll_active_track_point(const tpp_scroll_params_t *scroll_params,
@@ -1954,10 +1982,8 @@ static void scroll_active_track_point(const tpp_scroll_params_t *scroll_params,
     double raw_dx = centroid.x - active->prev_centroid_mm.x;
     double raw_dy = centroid.y - active->prev_centroid_mm.y;
     double raw_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
-    tpp_vec2_t inst_vel = {
-        (raw_dx * natural_sign) / dt_s,
-        (-raw_dy * natural_sign) / dt_s
-    };
+    tpp_vec2_t signed_raw = scroll_vec_from_mm(raw_dx, raw_dy, natural_sign);
+    tpp_vec2_t inst_vel = { signed_raw.x / dt_s, signed_raw.y / dt_s };
 
     update_speed_ema(&active->has_speed, &active->speed_ema_mm_s,
                      raw_speed_mm_s, dt_s, scroll_params->speed_ema_s);
@@ -1965,8 +1991,7 @@ static void scroll_active_track_point(const tpp_scroll_params_t *scroll_params,
     tpp_vec2_t step =
         apply_axis_deadband(centroid, &active->anchor_mm,
                             deadband->reversal_cushion_mm);
-    double signed_dx_mm = step.x * natural_sign;
-    double signed_dy_mm = -step.y * natural_sign;
+    tpp_vec2_t signed_step = scroll_vec_from_mm(step.x, step.y, natural_sign);
 
     double launch_speed_mm_s =
         hypot(active->launch_vel_stage2.x, active->launch_vel_stage2.y);
@@ -1994,7 +2019,7 @@ static void scroll_active_track_point(const tpp_scroll_params_t *scroll_params,
     }
 
     double gain = eval_scroll_gain(scroll_params, active->speed_ema_mm_s);
-    tpp_vec2_t delta_pt = { signed_dx_mm * gain, signed_dy_mm * gain };
+    tpp_vec2_t delta_pt = { signed_step.x * gain, signed_step.y * gain };
     tpp_vec2_t emitted = emit_scroll_delta(scroll_params->quantize_integers,
                                            &active->remainder_pt,
                                            delta_pt);
@@ -2016,10 +2041,8 @@ static void scroll_hold_update_velocity(const tpp_scroll_params_t *scroll_params
     double raw_dx = centroid.x - active->prev_centroid_mm.x;
     double raw_dy = centroid.y - active->prev_centroid_mm.y;
     double raw_speed_mm_s = hypot(raw_dx, raw_dy) / dt_s;
-    tpp_vec2_t inst_vel = {
-        (raw_dx * natural_sign) / dt_s,
-        (-raw_dy * natural_sign) / dt_s
-    };
+    tpp_vec2_t signed_raw = scroll_vec_from_mm(raw_dx, raw_dy, natural_sign);
+    tpp_vec2_t inst_vel = { signed_raw.x / dt_s, signed_raw.y / dt_s };
     update_speed_ema(&active->has_speed, &active->speed_ema_mm_s,
                      raw_speed_mm_s, dt_s, scroll_params->speed_ema_s);
     if (mom_params->launch_slow_ema_s > 1e-6) {
@@ -2045,11 +2068,6 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
                                 const tpp_tracked_contact_t *c1,
                                 const tpp_vec2_t *cancel_dir,
                                 tpp_model_output_t *out) {
-    if (scroll->state == TPP_SCROLL_ACTIVE_PINCH) {
-        pinch_step_active(pinch_params, scroll, c0, c1, out);
-        return;
-    }
-
     tpp_vec2_t centroid = {
         0.5 * (c0->contact.x_mm + c1->contact.x_mm),
         0.5 * (c0->contact.y_mm + c1->contact.y_mm)
@@ -2057,6 +2075,10 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
     double min_size = (c0->contact.size < c1->contact.size) ? c0->contact.size : c1->contact.size;
 
     switch (scroll->state) {
+    case TPP_SCROLL_ACTIVE_PINCH:
+        pinch_step_active(pinch_params, scroll, c0, c1, out);
+        return;
+
     case TPP_SCROLL_MOMENTUM_RAMP:
     case TPP_SCROLL_MOMENTUM_COAST:
         /* Keep momentum intact while lift-bounce debounce is active. */
@@ -2074,15 +2096,16 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
                           deadband->scroll_touchdown_mm > 0.0 ||
                           scroll_params->holdoff_s > 0.0 ||
                           in_bezel;
-        memset(&scroll->active, 0, sizeof(scroll->active));
-        scroll->active.contact_ids[0] = c0->contact.id;
-        scroll->active.contact_ids[1] = c1->contact.id;
-        scroll->active.touchdown_hw_ns = hw_t_ns;
-        scroll->active.hold_s = hold_s;
-        scroll->active.anchor_mm = centroid;
-        scroll->active.prev_hw_ns = hw_t_ns;
-        scroll->active.prev_centroid_mm = centroid;
-        pinch_init_hold_anchors(&scroll->active, c0, c1);
+        scroll_fsm_clear_payload(scroll);
+        tpp_scroll_active_t *active = &scroll->payload.active;
+        active->contact_ids[0] = c0->contact.id;
+        active->contact_ids[1] = c1->contact.id;
+        active->touchdown_hw_ns = hw_t_ns;
+        active->hold_s = hold_s;
+        active->anchor_mm = centroid;
+        active->prev_hw_ns = hw_t_ns;
+        active->prev_centroid_mm = centroid;
+        pinch_init_hold_anchors(active, c0, c1);
         if (!needs_hold) {
             scroll->state = TPP_SCROLL_ACTIVE_TWO_FINGER;
             out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
@@ -2100,7 +2123,7 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
     case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
     case TPP_SCROLL_HOLD_TWO_FINGER_BEZEL:
     case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY: {
-        tpp_scroll_active_t *active = &scroll->active;
+        tpp_scroll_active_t *active = &scroll->payload.active;
         bool scroll_allowed = (scroll->state != TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY);
         tpp_vec2_t p0;
         tpp_vec2_t p1;
@@ -2145,7 +2168,7 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
     }
 
     case TPP_SCROLL_ACTIVE_TWO_FINGER: {
-        tpp_scroll_active_t *active = &scroll->active;
+        tpp_scroll_active_t *active = &scroll->payload.active;
         if (!same_contact_pair(active->contact_ids, c0->contact.id, c1->contact.id)) {
             active->contact_ids[0] = c0->contact.id;
             active->contact_ids[1] = c1->contact.id;
@@ -2167,7 +2190,6 @@ static void two_finger_fsm_step(const tpp_pad_geometry_t *geom,
 
     case TPP_SCROLL_HOLD_EDGE:
     case TPP_SCROLL_ACTIVE_EDGE:
-    case TPP_SCROLL_ACTIVE_PINCH:
         return;
     }
 }
@@ -2190,14 +2212,15 @@ static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
 
     case TPP_SCROLL_IDLE: {
         bool needs_hold = (deadband->scroll_touchdown_mm > 0.0 || scroll_params->holdoff_s > 0.0);
-        memset(&scroll->active, 0, sizeof(scroll->active));
-        scroll->active.contact_ids[0] = c0->contact.id;
-        scroll->active.contact_ids[1] = c0->contact.id;
-        scroll->active.touchdown_hw_ns = hw_t_ns;
-        scroll->active.hold_s = scroll_params->holdoff_s;
-        scroll->active.anchor_mm = point;
-        scroll->active.prev_hw_ns = hw_t_ns;
-        scroll->active.prev_centroid_mm = point;
+        scroll_fsm_clear_payload(scroll);
+        tpp_scroll_active_t *active = &scroll->payload.active;
+        active->contact_ids[0] = c0->contact.id;
+        active->contact_ids[1] = c0->contact.id;
+        active->touchdown_hw_ns = hw_t_ns;
+        active->hold_s = scroll_params->holdoff_s;
+        active->anchor_mm = point;
+        active->prev_hw_ns = hw_t_ns;
+        active->prev_centroid_mm = point;
         if (!needs_hold) {
             scroll->state = TPP_SCROLL_ACTIVE_EDGE;
             out->scroll_phase = TPP_MODEL_PHASE_BEGAN;
@@ -2220,7 +2243,7 @@ static void edge_scroll_fsm_step(const tpp_scroll_params_t *scroll_params,
         return;
     }
 
-    tpp_scroll_active_t *active = &scroll->active;
+    tpp_scroll_active_t *active = &scroll->payload.active;
     bool is_active = (scroll->state == TPP_SCROLL_ACTIVE_EDGE);
     if (!same_contact_pair(active->contact_ids, c0->contact.id, c0->contact.id)) {
         active->contact_ids[0] = c0->contact.id;
@@ -2257,10 +2280,14 @@ static void gesture_fsm_reset(tpp_gesture_fsm_t *gesture) {
 }
 
 static bool same_id_set(const int32_t *prev_ids, const tpp_tracked_contact_t *eligible, int n) {
+    uint32_t matched_mask = 0U;
     for (int i = 0; i < n; i++) {
         bool found = false;
         for (int j = 0; j < n; j++) {
+            uint32_t bit = 1U << (unsigned int)j;
+            if ((matched_mask & bit) != 0U) continue;
             if (prev_ids[j] == eligible[i].contact.id) {
+                matched_mask |= bit;
                 found = true;
                 break;
             }
@@ -2542,8 +2569,7 @@ static double momentum_stop_floor(const tpp_momentum_params_t *mom_params) {
 }
 
 static void scroll_fsm_stop_momentum(tpp_scroll_fsm_t *scroll) {
-    scroll->state = TPP_SCROLL_IDLE;
-    memset(&scroll->momentum, 0, sizeof(scroll->momentum));
+    scroll_fsm_reset_to_idle(scroll);
     scroll->cancel_memory.has_dir = false;
 }
 
@@ -2603,14 +2629,15 @@ static void scroll_fsm_launch_momentum(const tpp_momentum_params_t *mom_params,
     double stop_speed_pt_s = momentum_stop_floor(mom_params);
     if (!isfinite(peak_speed_pt_s) || !(peak_speed_pt_s >= stop_speed_pt_s)) return;
 
-    memset(&scroll->momentum, 0, sizeof(scroll->momentum));
+    scroll_fsm_clear_payload(scroll);
     scroll->state = (mom_params->ramp_s > 1e-6)
         ? TPP_SCROLL_MOMENTUM_RAMP : TPP_SCROLL_MOMENTUM_COAST;
-    scroll->momentum.saw_full_lift = full_lift;
-    scroll->momentum.emitted_began = false;
-    scroll->momentum.start_ns = t_ns;
-    scroll->momentum.last_step_ns = t_ns;
-    scroll->momentum.vel_pt_s = peak;
+    tpp_scroll_momentum_t *mom = &scroll->payload.momentum;
+    mom->saw_full_lift = full_lift;
+    mom->emitted_began = false;
+    mom->start_ns = t_ns;
+    mom->last_step_ns = t_ns;
+    mom->vel_pt_s = peak;
 }
 
 static void scroll_fsm_check_momentum_cancel(tpp_scroll_fsm_t *scroll,
@@ -2618,7 +2645,7 @@ static void scroll_fsm_check_momentum_cancel(tpp_scroll_fsm_t *scroll,
                                              int n_eligible,
                                              int32_t *phase_out) {
     if (!scroll_state_is_momentum(scroll->state)) return;
-    tpp_scroll_momentum_t *mom = &scroll->momentum;
+    tpp_scroll_momentum_t *mom = &scroll->payload.momentum;
     if (n_eligible == 0) {
         mom->saw_full_lift = true;
     }
@@ -2776,7 +2803,8 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
     bool in_mom = scroll_state_is_momentum(model->scroll.state);
     out->in_momentum = in_mom;
     out->momentum_speed_pt_s = in_mom
-        ? hypot(model->scroll.momentum.vel_pt_s.x, model->scroll.momentum.vel_pt_s.y)
+        ? hypot(model->scroll.payload.momentum.vel_pt_s.x,
+                model->scroll.payload.momentum.vel_pt_s.y)
         : 0.0;
 }
 
@@ -2790,7 +2818,7 @@ void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_outp
         return;
     }
 
-    tpp_scroll_momentum_t *mom = &scroll->momentum;
+    tpp_scroll_momentum_t *mom = &scroll->payload.momentum;
     if (now_ns <= mom->last_step_ns) {
         out->in_momentum = true;
         out->momentum_speed_pt_s = hypot(mom->vel_pt_s.x, mom->vel_pt_s.y);
@@ -2945,7 +2973,7 @@ void tpp_model_cancel_pinch(tpp_model_t *model) {
 void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out) {
     if (out) memset(out, 0, sizeof(*out));
     if (!model || !scroll_state_is_momentum(model->scroll.state)) return;
-    bool had_began = model->scroll.momentum.emitted_began;
+    bool had_began = model->scroll.payload.momentum.emitted_began;
     scroll_fsm_stop_momentum(&model->scroll);
     if (out && had_began) {
         out->momentum_phase = TPP_MODEL_PHASE_CANCELLED;
@@ -3059,6 +3087,10 @@ bool tpp_model_multifinger_drag_needs_tick(const tpp_model_t *model) {
 
 bool tpp_model_pointer_tracking(const tpp_model_t *model) {
     return (model != NULL && model->ptr.state == TPP_PTR_TRACKING);
+}
+
+int tpp_model_eligible_fingers(const tpp_model_t *model) {
+    return model ? model->eligible_fingers : 0;
 }
 
 void tpp_model_mark_contact_palm_locked(tpp_model_t *model, int32_t contact_id) {
