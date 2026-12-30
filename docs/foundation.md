@@ -63,6 +63,7 @@ libtouchpadphysics/
   tools/
     replay_traces.py              # Optional recorded macOS JSONL trace replay (-Dtrace_replay=true)
   contrib/
+    gtk-scroll-shim/              # Optional standalone MIT LD_PRELOAD shim for WebKitGTK 4.x/6.0 and GTK 3
     hid-bpf/
       pixart-pixa3854-hires/      # Optional standalone GPL-2.0 kernel HID-BPF 96 cpi unlock + loader CLI
   meson.build                     # Primary build, pkg-config metadata, and test suite
@@ -72,7 +73,7 @@ libtouchpadphysics/
     foundation.md                 # Architecture, C11 contract, compositor integration guide
     hardware-assist.md            # Optional hardware assist, PixArt udev setup, vendor drivers
     rationale.md                  # Ecosystem tradeoffs, empirical uinput/I2C evidence, language choice
-    app-recommendations.md        # Per-app scroll settings for Chromium, Electron, and Firefox/Gecko
+    app-recommendations.md        # Per-app scroll settings for Chromium, Electron, Firefox/Gecko, and WebKitGTK/GTK 3
     glossary.md                   # Plain-English definitions of touchpad physics and Wayland terms
     engineering-practices.md      # Engineering principles, design patterns, and API hygiene rules
 ```

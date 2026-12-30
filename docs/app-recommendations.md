@@ -87,3 +87,34 @@ Gecko also runs its own GTK kinetic scroll fling by default. If compositor momen
 - Set `apz.gtk.kinetic_scroll.enabled` to `false`.
 
 See [rationale.md](rationale.md) for measured `WL_POINTER_AXIS_SOURCE_FINGER` and `axis_stop` behavior in Firefox APZ.
+
+## WebKitGTK and GTK 3
+
+GTK 4 apps consume `GDK_SCROLL_UNIT_SURFACE` at 1:1 pixels and cancel toolkit momentum on `zwp_pointer_gesture_hold_v1`. Older GTK 3 and WebKitGTK layers still double up on the compositor scroll stream:
+
+- **WebKit2GTK 4.x (GTK 3, used by Wails and Tauri apps such as Aerion and Nuclear).** `libgdk-3.so.0` divides `wl_pointer::axis` by `10.0`, and `libwebkit2gtk-4.1.so.0` multiplies touchpad smooth deltas by a hardcoded `40.0f` line step, producing a `4x` speed multiplier. On `wl_pointer::axis_stop`, `gdk_event_is_scroll_stop_event` launches WebKit's `ScrollAnimationKinetic`, which does not listen to `zwp_pointer_gesture_hold_v1`.
+- **WebKitGTK 6.0 (GTK 4).** Scrolls 1:1 via `GDK_SCROLL_UNIT_SURFACE`, but still launches `ScrollAnimationKinetic` on `gdk_scroll_event_is_stop`.
+- **Plain GTK 3 (`GtkScrolledWindow`).** Launches un-cancellable deceleration on `gdk_event_is_scroll_stop_event`.
+
+WebKit2GTK 4.x has no environment variable or CLI switch to change the hardcoded `40.0f` multiplier. Use the optional MIT-licensed `LD_PRELOAD` shim in [contrib/gtk-scroll-shim/](../contrib/gtk-scroll-shim/README.md):
+
+```bash
+make -C contrib/gtk-scroll-shim all test
+make -C contrib/gtk-scroll-shim install PREFIX="$HOME/.local"
+```
+
+The shim detects loaded toolkits via `dl_iterate_phdr()`:
+- Activates automatically for WebKit2GTK 4.x (`0.25x` touchpad scale and scroll-stop suppression) and WebKitGTK 6.0 (scroll-stop suppression only).
+- Leaves Gecko (`libxul.so`), plain GTK 4, Electron, and non-GTK processes untouched.
+- Supports plain GTK 3 apps (such as Meld) as an opt-in via `TPP_GTK_SCROLL_PROFILE=gtk3`.
+
+Attach to a Flatpak app by exposing the read-only shim directory and setting `LD_PRELOAD` to the absolute path:
+
+```bash
+flatpak override --user \
+  --filesystem="$HOME/.local/lib/tpp-gtk-scroll-shim:ro" \
+  --env=LD_PRELOAD="$HOME/.local/lib/tpp-gtk-scroll-shim/libtpp_gtk_scroll_shim.so" \
+  io.github.hkdb.Aerion
+```
+
+Quit any running instance (`flatpak kill io.github.hkdb.Aerion`) and relaunch. See [contrib/gtk-scroll-shim/README.md](../contrib/gtk-scroll-shim/README.md) for native usage and `TPP_GTK_SCROLL_*` environment options.

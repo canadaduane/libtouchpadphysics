@@ -16,7 +16,7 @@ Think of it as **`libxkbcommon` for touchpads**. `libtouchpadphysics` is an MIT-
 
 - **Wayland compositors.** Working today in [COSMIC (`cosmic-comp`)](#try-it-on-cosmic-cosmic-comp) (currently requires building the `touchpadphysics` branch from source), and designed to drop into `mutter`, `kwin`, `wlroots`, or any Smithay compositor.
 - **Runs alongside `libinput`, never replaces it.** Claims only the touchpad while mice, keyboards, trackpoints, and tablets stay on `libinput`.
-- **Works across Linux UI toolkits.** Native `1:1` pixel scrolling works out of the box across GTK, Qt, Iced, GPUI, and terminals. See [docs/app-recommendations.md](docs/app-recommendations.md) for Chromium/Electron launch flags and Firefox `about:config` settings that remove double scaling or client-side easing.
+- **Works across Linux UI toolkits.** Native `1:1` pixel scrolling works out of the box across GTK 4, Qt, Iced, GPUI, and terminals. See [docs/app-recommendations.md](docs/app-recommendations.md) for Chromium/Electron launch flags, Firefox `about:config` settings, and the optional [contrib/gtk-scroll-shim/](contrib/gtk-scroll-shim/README.md) preload shim for WebKitGTK and GTK 3.
 - **Strict zero-syscall C11 core plus optional companion library.** `libtouchpadphysics.so` links only `libm`, opens no devices, spawns no threads, and enforces zero OS syscalls via `nm -D -u` in `meson test`.
 
 ## Try it on COSMIC (`cosmic-comp`)
@@ -117,7 +117,7 @@ See [docs/foundation.md](docs/foundation.md) for the complete C11 initialization
 * [docs/foundation.md](docs/foundation.md): Architecture, C11 API contract, complete C11 setup example, and Wayland compositor integration guide.
 * [docs/hardware-assist.md](docs/hardware-assist.md): Raw capacitive palm/graze detection, Framework/PixArt `udev` setup, compositor wiring, and adding vendor drivers.
 * [docs/rationale.md](docs/rationale.md): Empirical evidence (`uinput`, Wayland `axis_source`, I2C sensor timing) and design tradeoffs.
-* [docs/app-recommendations.md](docs/app-recommendations.md): Per-app scroll settings for Chromium, Electron, and Firefox/Gecko browsers.
+* [docs/app-recommendations.md](docs/app-recommendations.md): Per-app scroll settings for Chromium, Electron, Firefox/Gecko, and WebKitGTK/GTK 3.
 * [docs/glossary.md](docs/glossary.md): Plain-English definitions for touchpad physics, signal processing, and Linux input terms.
 * [docs/engineering-practices.md](docs/engineering-practices.md): Engineering invariants, state-machine patterns, ABI hygiene, and sanitizer/trace-replay verification.
 
