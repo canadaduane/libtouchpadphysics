@@ -17,6 +17,13 @@ extern "C" {
 #define TPP_BUTTON_AREA_MIDDLE_MIN_X 0.375
 #define TPP_BUTTON_AREA_MIDDLE_MAX_X 0.625
 
+enum {
+    TPP_PHYS_BTN_LEFT = 0,
+    TPP_PHYS_BTN_RIGHT = 1,
+    TPP_PHYS_BTN_MIDDLE = 2,
+    TPP_PHYS_BTN_COUNT = 3
+};
+
 typedef enum {
     TPP_TAP_IDLE = 0,
     TPP_TAP_TOUCHING,
@@ -81,14 +88,16 @@ typedef struct {
     int max_fingers;
     int n_anchors;
     tpp_tap_anchor_t anchors[TPP_MAX_CONTACTS];
-    uint32_t held_virtual_for_phys[3]; /* indexed by 0=LEFT, 1=RIGHT, 2=MIDDLE */
+    uint32_t held_virtual_for_phys[TPP_PHYS_BTN_COUNT]; /* indexed by TPP_PHYS_BTN_* */
     tpp_middle_emu_state_t middle_emu_state;
     uint64_t middle_emu_down_ns;
     uint32_t middle_emu_pending_virtual;
 } tpp_tap_click_t;
 
+/* Initialize (or reset) tap/click arbiter state. */
 void tpp_tap_click_init(tpp_tap_click_t *tap);
 
+/* Advance the tap/drag/drag-lock FSM for one contact frame and emit button events. */
 int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                                 const tpp_config_t *cfg,
                                 uint64_t t_ns,
@@ -98,6 +107,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                                 tpp_event_button_t *out_btns,
                                 int max_btns);
 
+/* Process a physical button press/release (clickfinger, button areas, left-handed, middle-emu). */
 int tpp_tap_click_step_button(tpp_tap_click_t *tap,
                               const tpp_config_t *cfg,
                               uint64_t t_ns,
@@ -108,6 +118,7 @@ int tpp_tap_click_step_button(tpp_tap_click_t *tap,
                               int max_btns,
                               tpp_click_notify_t *click_notify_out);
 
+/* Expire pending tap, verify-wait, drag-lock, and middle-button-emulation timers at t_ns. */
 int tpp_tap_click_tick(tpp_tap_click_t *tap,
                        const tpp_config_t *cfg,
                        uint64_t t_ns,
@@ -115,39 +126,47 @@ int tpp_tap_click_tick(tpp_tap_click_t *tap,
                        int max_btns,
                        tpp_click_notify_t *click_notify_out);
 
+/* Reconcile active tap/drag/middle-emu state after a config update and emit cleanup events. */
 int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
                                    const tpp_config_t *cfg,
                                    bool has_contacts,
                                    tpp_event_button_t *out_btns,
                                    int max_btns);
 
+/* Apply async hardware telemetry for an anchored contact (cancel palm or early-release verified tap). */
 int tpp_tap_click_on_telemetry(tpp_tap_click_t *tap,
-                               const tpp_config_t *cfg,
                                int32_t contact_id,
                                bool is_palm,
                                bool has_live_non_palm,
                                tpp_event_button_t *out_btns,
                                int max_btns);
 
+/* Return true when contact_id is currently anchored in an active or pending tap/drag state. */
 bool tpp_tap_click_has_anchor(const tpp_tap_click_t *tap, int32_t contact_id);
 
+/* Release all held physical and synthetic buttons and reset to idle. */
 int tpp_tap_click_cancel_all(tpp_tap_click_t *tap,
                              tpp_event_button_t *out_btns,
                              int max_btns);
 
+/* Acquire synthetic BTN_LEFT for multi-finger drag (flushing pending taps or handing off tap-drag). */
 int tpp_tap_click_begin_multifinger_drag(tpp_tap_click_t *tap,
                                          tpp_event_button_t *out_btns,
                                          int max_btns);
 
+/* Release multi-finger drag BTN_LEFT; set consume_touch to suppress tapping until fingers lift. */
 int tpp_tap_click_end_multifinger_drag(tpp_tap_click_t *tap,
                                        bool consume_touch,
                                        tpp_event_button_t *out_btns,
                                        int max_btns);
 
+/* Return true while any physical switch or middle-button-emulation chord is held. */
 bool tpp_tap_click_has_held_physical_button(const tpp_tap_click_t *tap);
 
+/* Return true when a timer is pending and VSync ticks must continue. */
 bool tpp_tap_click_needs_tick(const tpp_tap_click_t *tap, const tpp_config_t *cfg);
 
+/* Return true while any tap-drag, multi-finger drag, or physical button hold is active. */
 bool tpp_tap_click_is_dragging(const tpp_tap_click_t *tap);
 
 #ifdef __cplusplus

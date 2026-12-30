@@ -1343,7 +1343,6 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
 
         tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
         int n_btns = tpp_tap_click_on_telemetry(&engine->tap_click,
-                                                &engine->cfg,
                                                 it->contact_id,
                                                 is_palm,
                                                 has_other_live_non_palm,

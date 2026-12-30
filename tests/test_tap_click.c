@@ -1,10 +1,11 @@
-/* Standalone unit tests for src/tap_click.c verifying the 9-state tap/drag/drag-lock
+/* Standalone unit tests for src/tap_click.c verifying the 10-state tap/drag/drag-lock
  * FSM, timeout boundaries, LRM/LMR tap mapping, off-to-on tap_to_click toggle safety,
  * late palm-lock cancellation, clickfinger/button-areas/none click methods, left-handed
  * mapping, 50 ms middle-button emulation chord FSM, physical handoff, and multi-button
  * tracking without physics_model.c.
  */
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1209,7 +1210,7 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(222), NULL, 0, &ctx0, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);
     TPP_CHECK(tpp_tap_click_needs_tick(&tap, &cfg));
-    n = tpp_tap_click_on_telemetry(&tap, &cfg, 1, false, false, btns, 4);
+    n = tpp_tap_click_on_telemetry(&tap, 1, false, false, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
@@ -1220,7 +1221,7 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(300), &c1, 1, &ctx1, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(322), NULL, 0, &ctx0, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);
-    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, &cfg, 1, true, false, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, 1, true, false, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
     TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(500), btns, 4, NULL), 0);
 
@@ -1267,6 +1268,89 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_MULTIFINGER_DRAG);
 }
 
+static void test_dead_state_clears_anchors_and_nonfinite_guards(void) {
+    tpp_tap_click_t tap;
+    tpp_config_t cfg = make_cfg(false);
+    tpp_event_button_t btns[4];
+    tpp_tap_frame_ctx_t ctx1 = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx0 = make_ctx(0);
+    tpp_contact_t down = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.6);
+
+    /* 1. Move-exceeded disqualification clears anchors immediately upon entering TPP_TAP_DEAD. */
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), &down, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK(tpp_tap_click_has_anchor(&tap, 1));
+    tpp_contact_t moved = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 53.0, 40.0, 0.6);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(120), &moved, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+    TPP_CHECK(!tpp_tap_click_has_anchor(&tap, 1));
+
+    /* 2. Duration-exceeded disqualification clears anchors immediately upon entering TPP_TAP_DEAD. */
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(200), &down, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK(tpp_tap_click_has_anchor(&tap, 1));
+    tpp_contact_t still = tpp_make_contact(1, TPP_CONTACT_TOUCHING, 50.0, 40.0, 0.6);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(430), &still, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+    TPP_CHECK(!tpp_tap_click_has_anchor(&tap, 1));
+
+    /* 3. Physical click or middle-emu MAYBE during TOUCHING clears anchors in TPP_TAP_DEAD. */
+    tpp_tap_button_ctx_t pad_1f = make_btn_ctx(1, true, &down, 1);
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(500), &down, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK(tpp_tap_click_has_anchor(&tap, 1));
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg, MS(510), &pad_1f, TPP_BTN_LEFT, true, btns, 4, NULL), 1);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+    TPP_CHECK(!tpp_tap_click_has_anchor(&tap, 1));
+
+    tpp_config_t cfg_mid = cfg;
+    cfg_mid.middle_button_emulation = true;
+    tpp_tap_button_ctx_t nonpad_1f = make_btn_ctx(1, false, &down, 1);
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_mid, MS(600), &down, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK(tpp_tap_click_has_anchor(&tap, 1));
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_button(&tap, &cfg_mid, MS(610), &nonpad_1f, TPP_BTN_LEFT, true, btns, 4, NULL), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+    TPP_CHECK(!tpp_tap_click_has_anchor(&tap, 1));
+
+    /* 4. NaN coordinates during TOUCHING disqualify to DEAD instead of passing move threshold. */
+    tpp_tap_click_init(&tap);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(700), &down, 1, &ctx1, btns, 4), 0);
+    tpp_contact_t bad_move = tpp_make_contact(1, TPP_CONTACT_TOUCHING, NAN, 40.0, 0.6);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(710), &bad_move, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(720), NULL, 0, &ctx0, btns, 4), 0);
+
+    /* 5. Button areas reject non-finite pad dimensions and skip contacts with NaN coordinates. */
+    tpp_config_t cfg_areas = make_cfg(false);
+    cfg_areas.click_method = TPP_CLICK_METHOD_BUTTON_AREAS;
+    tpp_contact_t br = tpp_make_contact(2, TPP_CONTACT_TOUCHING, 110.0, 3.0, 0.6);
+    tpp_tap_button_ctx_t bad_pad = make_btn_ctx(1, true, &br, 1);
+    bad_pad.pad_width_mm = NAN;
+    tpp_tap_click_init(&tap);
+    int n = tpp_tap_click_step_button(&tap, &cfg_areas, MS(800), &bad_pad, TPP_BTN_LEFT, true, btns, 4, NULL);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    tpp_tap_click_step_button(&tap, &cfg_areas, MS(810), &bad_pad, TPP_BTN_LEFT, false, btns, 4, NULL);
+
+    bad_pad.pad_width_mm = 120.0;
+    bad_pad.pad_height_mm = INFINITY;
+    n = tpp_tap_click_step_button(&tap, &cfg_areas, MS(820), &bad_pad, TPP_BTN_LEFT, true, btns, 4, NULL);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
+    tpp_tap_click_step_button(&tap, &cfg_areas, MS(830), &bad_pad, TPP_BTN_LEFT, false, btns, 4, NULL);
+
+    tpp_contact_t nan_and_br[2] = {
+        tpp_make_contact(3, TPP_CONTACT_TOUCHING, NAN, 1.0, 0.6),
+        br,
+    };
+    tpp_tap_button_ctx_t mixed = make_btn_ctx(2, true, nan_and_br, 2);
+    n = tpp_tap_click_step_button(&tap, &cfg_areas, MS(840), &mixed, TPP_BTN_LEFT, true, btns, 4, NULL);
+    TPP_REQUIRE(n == 1);
+    TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_RIGHT);
+    tpp_tap_click_step_button(&tap, &cfg_areas, MS(850), &mixed, TPP_BTN_LEFT, false, btns, 4, NULL);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_tap_thresholds_mapping_and_disqualification);
     TPP_RUN_TEST(test_deferred_tap_drag_multitap_and_config_guards);
@@ -1278,6 +1362,7 @@ int main(void) {
     TPP_RUN_TEST(test_multifinger_drag_arbitration_and_handoff);
     TPP_RUN_TEST(test_late_palm_lock_cancels_anchored_tap_and_drag);
     TPP_RUN_TEST(test_tap_verify_wait_early_release_cancel_and_fail_open);
+    TPP_RUN_TEST(test_dead_state_clears_anchors_and_nonfinite_guards);
 
     int rc = tpp_test_finish();
     if (rc == 0) {
