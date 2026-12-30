@@ -90,7 +90,7 @@ Choosing strict `-std=c11 -Wall -Wextra -Werror` for the math and state-machine 
 Linux compositors already manage `evdev` file descriptors through `logind` or `seatd` and handle VT pause/resume revocation. Putting device discovery or `read()` loops inside `libtouchpadphysics` would fight the compositor's session manager and pull OS syscalls into the core library.
 
 Instead:
-* `src/evdev_decoder.c` (`<touchpadphysics-evdev.h>`) is a pure, OS-independent state machine fed individual `(type, code, value, ev_time_ns)` tuples. It never includes `<sys/ioctl.h>`, keeping `libtouchpadphysics.so` auditable as zero-syscall (`nm -u`).
+* `src/evdev_decoder.c` (`<touchpadphysics-evdev.h>`) is a pure, OS-independent state machine fed individual `(type, code, value, ev_time_ns)` tuples. It never includes `<sys/ioctl.h>`, keeping `libtouchpadphysics.so` auditable as zero-syscall (`nm -D -u`).
 * `include/touchpadphysics-evdev-linux.h` provides optional, header-only `static inline` `ioctl` helpers (`tpp_evdev_caps_from_fd`, `tpp_evdev_sync_from_fd`, and `tpp_evdev_set_monotonic_clock`) so compositors holding a `libseat` fd do not need `libevdev` to query `ABS_MT_*` capabilities, synchronize slot state, or configure `CLOCK_MONOTONIC` timestamps.
 
 ---
