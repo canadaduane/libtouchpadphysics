@@ -528,11 +528,14 @@ static void *pixart_worker_main(void *arg) {
                     tpp_assist_log_push(px->log, &brec);
                 }
                 tpp_log_record_t rrec = pixart_make_log(
-                    t_end, TPP_LOG_TRACE, TPP_LOG_ASSIST_READ_OK);
+                    t_end,
+                    tpp_pixart_read_ok_log_level(plan.n_targets, n_items),
+                    TPP_LOG_ASSIST_READ_OK);
                 rrec.data.assist_read.duration_ns = dur_ns;
                 rrec.data.assist_read.rows_read = plan.rows_read;
                 rrec.data.assist_read.n_blobs = (uint32_t)n_blobs;
                 rrec.data.assist_read.n_matched = (uint32_t)n_items;
+                rrec.data.assist_read.n_targets = (plan.n_targets > 0) ? (uint32_t)plan.n_targets : 0U;
                 tpp_assist_log_push(px->log, &rrec);
             } else {
                 tpp_assist_timing_observe_err(&px->timing, t_end);
@@ -547,6 +550,7 @@ static void *pixart_worker_main(void *arg) {
                 erec.data.assist_read.reason = err_reason;
                 erec.data.assist_read.os_errno = (int32_t)err_no;
                 erec.data.assist_read.consecutive_errors = errs;
+                erec.data.assist_read.n_targets = (plan.n_targets > 0) ? (uint32_t)plan.n_targets : 0U;
                 tpp_assist_log_push(px->log, &erec);
 
                 if (!was_in_backoff && now_in_backoff) {

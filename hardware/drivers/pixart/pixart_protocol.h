@@ -113,4 +113,7 @@ bool tpp_pixart_frame_is_plausible(const int16_t *cells,
                                    uint32_t decoded_cells,
                                    uint32_t total_cells);
 
+/* Return TPP_LOG_DEBUG when requested targets went unmatched, else TPP_LOG_TRACE. */
+uint32_t tpp_pixart_read_ok_log_level(int n_targets, int n_matched);
+
 #endif /* TPP_HARDWARE_PIXART_PROTOCOL_H */

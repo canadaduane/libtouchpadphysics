@@ -212,9 +212,21 @@ static void test_pixart_frame_plausibility_guard(void) {
     TPP_CHECK(!tpp_pixart_frame_is_plausible(cells, total_cells + 1U, total_cells));
 }
 
+static void test_pixart_read_ok_log_level_promotion(void) {
+    /* Idle reprobe (0 targets) and fully matched reads stay at TRACE. */
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(0, 0), TPP_LOG_TRACE);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(1, 1), TPP_LOG_TRACE);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2, 2), TPP_LOG_TRACE);
+    /* Zero-match and partial-match reads promote to DEBUG. */
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(1, 0), TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2, 0), TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2, 1), TPP_LOG_DEBUG);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_pixart_frame_codec_and_hid_uevent_parsing);
     TPP_RUN_TEST(test_pixart_read_planner_dedup_deadlines_and_partial_rows);
     TPP_RUN_TEST(test_pixart_frame_plausibility_guard);
+    TPP_RUN_TEST(test_pixart_read_ok_log_level_promotion);
     return tpp_test_finish();
 }

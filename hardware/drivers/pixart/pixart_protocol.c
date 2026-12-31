@@ -240,3 +240,10 @@ bool tpp_pixart_frame_is_plausible(const int16_t *cells,
     }
     return true;
 }
+
+uint32_t tpp_pixart_read_ok_log_level(int n_targets, int n_matched) {
+    if (n_targets > 0 && n_matched < n_targets) {
+        return TPP_LOG_DEBUG;
+    }
+    return TPP_LOG_TRACE;
+}
