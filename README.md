@@ -116,6 +116,7 @@ See [docs/foundation.md](docs/foundation.md) for the complete C11 initialization
 
 * [docs/foundation.md](docs/foundation.md): Architecture, C11 API contract, complete C11 setup example, and Wayland compositor integration guide.
 * [docs/hardware-assist.md](docs/hardware-assist.md): Raw capacitive palm/graze detection, Framework/PixArt `udev` setup, compositor wiring, and adding vendor drivers.
+* [docs/logging-and-tracing.md](docs/logging-and-tracing.md): Decision logging (`COSMIC_TOUCHPAD_LOG`), rolling raw trace recording (`COSMIC_TOUCHPAD_TRACE`), false-positive click diagnosis, and Rust/C11 integration examples.
 * [docs/rationale.md](docs/rationale.md): Empirical evidence (`uinput`, Wayland `axis_source`, I2C sensor timing) and design tradeoffs.
 * [docs/app-recommendations.md](docs/app-recommendations.md): Per-app scroll settings for Chromium, Electron, Firefox/Gecko, and WebKitGTK/GTK 3.
 * [docs/glossary.md](docs/glossary.md): Plain-English definitions for touchpad physics, signal processing, and Linux input terms.

@@ -1,0 +1,276 @@
+# Logging and trace recording
+
+`libtouchpadphysics` supports two separate diagnostic tools because investigating a bug and improving a touch classifier need different data:
+
+| Tool | Question it answers | Data volume | Where output goes |
+| --- | --- | --- | --- |
+| **Decision logging** (`COSMIC_TOUCHPAD_LOG` / `drain_logs`) | "Why did the current engine accept, reject, or cancel this touch?" | Small (discrete state transitions only; zero lines during steady pointer movement) | Compositor log (`systemd-journald`) |
+| **Raw trace recording** (`COSMIC_TOUCHPAD_TRACE` / `drain_raw_frames`) | "What did the touchpad and capacitance sensor actually report so we can replay and improve the algorithm?" | Rolling in-RAM buffer (default 5 minutes, capped at 16 MiB) | Atomic `.jsonl` file written on demand |
+
+Both tools are pull-based and default to zero or minimal overhead: core `libtouchpadphysics.so` never opens files, formats strings, or makes OS syscalls. The compositor shell owns log formatting, `journald` output, in-memory trace buffering, and disk writes.
+
+```mermaid
+flowchart LR
+    subgraph Core["libtouchpadphysics (zero syscalls)"]
+        Eng["tpp_engine_t"] --> EngLog["64-slot log ring"]
+    end
+
+    subgraph Hw["libtouchpadphysics-hardware (worker thread)"]
+        SRAM["Capacitance SRAM read"] --> HwLog["64-slot log ring"]
+        SRAM -->|"when raw capture enabled"| HwRaw["16-slot raw heatmap ring"]
+    end
+
+    subgraph Shell["Compositor shell (for example cosmic-comp)"]
+        EngLog --> Journal["tracing -> systemd-journald"]
+        HwLog --> Journal
+        EngLog -->|"when trace enabled"| Buf["Rolling RAM trace buffer (5 min / 16 MiB)"]
+        HwLog -->|"when trace enabled"| Buf
+        HwRaw -->|"when trace enabled"| Buf
+        Evdev["evdev contacts + typing timestamps + VSync"] -->|"when trace enabled"| Buf
+        Sock["Unix socket: dump [note]"] --> File["Atomic .jsonl file"]
+        Buf --> File
+    end
+```
+
+---
+
+## 1. Quick start for users and testers (COSMIC)
+
+If you are running `cosmic-comp` with `COSMIC_TOUCHPAD_ENGINE=tpp`, configure diagnostics through your session environment (for example `~/.config/environment.d/cosmic-touchpad.conf`), then log out and back in.
+
+```ini
+COSMIC_TOUCHPAD_ENGINE=tpp
+
+# Decision logs in systemd-journald (defaults to warn when unset)
+COSMIC_TOUCHPAD_LOG=debug
+
+# Rolling in-RAM trace recorder in seconds (1/true/on = 300s, clamped to 10..3600)
+COSMIC_TOUCHPAD_TRACE=300
+
+# Optional output directory for dumped trace files (defaults to ~/touchpad-traces)
+# COSMIC_TOUCHPAD_TRACE_DIR=/path/to/traces
+```
+
+### 1.1 Reading decision logs (`COSMIC_TOUCHPAD_LOG`)
+
+Decision logging works in standard release builds of `cosmic-comp` without rebuilding in debug mode.
+
+- **Unset (default):** `warn` across all subsystems. Healthy sessions emit zero lines; real failures (`hidraw` read errors, backoff, ring overflows, or rejected config) appear automatically.
+- **Disabled:** `COSMIC_TOUCHPAD_LOG=off`
+- **Uniform level:** `error`, `warn`, `info`, `debug`, or `trace`
+- **Per-subsystem filter:** comma-separated `subsystem=level` entries using `engine`, `contacts`, `scroll`, `tap`, `gesture`, `assist`, or `all`. Examples:
+  - `COSMIC_TOUCHPAD_LOG=contacts=debug,tap=debug,assist=debug`
+  - `COSMIC_TOUCHPAD_LOG=warn,tap=debug,assist=trace`
+
+View recent decision logs from the last 5 minutes:
+
+```bash
+journalctl --user _COMM=cosmic-comp --since "5 minutes ago" -o short-precise | grep libtouchpadphysics
+```
+
+Watch decision logs live in a terminal while reproducing an issue:
+
+```bash
+journalctl --user -f _COMM=cosmic-comp -o short-precise | grep --line-buffered libtouchpadphysics
+```
+
+### 1.2 Capturing a raw trace on demand (`COSMIC_TOUCHPAD_TRACE`)
+
+When `COSMIC_TOUCHPAD_TRACE` is unset, `0`, `false`, or `off`, `cosmic-comp` allocates zero trace memory, skips raw heatmap copies, and opens no socket.
+
+When enabled (for example `COSMIC_TOUCHPAD_TRACE=300`), `cosmic-comp` keeps a rolling in-RAM buffer of the last 5 minutes (capped at 16 MiB), turns on raw capacitance heatmap capture in `libtouchpadphysics-hardware`, and listens on a private `0600` Unix socket at `$XDG_RUNTIME_DIR/cosmic-touchpad-trace.sock` (falling back to `cosmic-touchpad-trace-<pid>.sock` if another live compositor owns the default path). Saved traces automatically include `debug`-level decision logs even if `COSMIC_TOUCHPAD_LOG` stays at its quiet `warn` default.
+
+Right after an unwanted click or missed gesture happens, save the buffer to `~/touchpad-traces/`:
+
+```bash
+printf 'dump\n' | nc -U "$XDG_RUNTIME_DIR/cosmic-touchpad-trace.sock"
+```
+
+You can add any short free-form note after `dump ` to remind yourself what happened (sanitized to ASCII letters, digits, `_`, `-`, `.`, and spaces, up to 80 characters):
+
+```bash
+printf 'dump thumb graze while typing\n' | nc -U "$XDG_RUNTIME_DIR/cosmic-touchpad-trace.sock"
+```
+
+The socket replies with the exact saved path:
+
+```text
+OK /home/duane/touchpad-traces/tpp-trace-20261231-094512.jsonl
+```
+
+Triggering two dumps within 2 seconds returns `ERR rate_limited`. Back-to-back dumps never overwrite an existing file.
+
+To save traces with a single keypress and see a desktop notification, bind a COSMIC custom keyboard shortcut to:
+
+```bash
+sh -c 'res=$(printf "dump\n" | nc -U "$XDG_RUNTIME_DIR/cosmic-touchpad-trace.sock"); notify-send "Touchpad trace" "$res"'
+```
+
+### 1.3 Privacy boundary
+
+Trace files are designed to be safe to share on issue trackers.
+
+| Recorded in `.jsonl` traces | Never recorded |
+| --- | --- |
+| Touchpad contact coordinates, states, ellipses, and button transitions (`evdev_frame`) | Keyboard keycodes, keysyms, or typed characters |
+| Raw 2D capacitance grids and demanded target coordinates (`heatmap_frame`) | Window titles, application names, or Wayland surface IDs |
+| Monotonic timestamps of typing bursts (`typing`) and focus changes (`focus_changed`) | Clipboard contents or screen contents |
+| Modifier bitmask (`Ctrl`, `Alt`, `Super`, `Shift`) | File paths from socket input |
+| Device dimensions, active `tpp_config_t`, emitted Wayland deltas, and decision logs | Network or user account data |
+
+---
+
+## 2. Reading the output
+
+### 2.1 Anatomy of a decision log line
+
+Each structured record formats as:
+
+```text
+[LEVEL][subsystem] kind cid=<contact_id> key=value ...
+```
+
+- **`LEVEL`**: `ERROR`, `WARN`, `INFO`, `DEBUG`, or `TRACE`.
+- **`subsystem`**: `engine`, `contacts`, `scroll`, `tap`, `gesture`, or `assist`.
+- **`kind`**: discrete event name such as `tap_committed`, `palm_locked`, `telemetry_cleared`, `contact_promoted`, `dwt_suppressed`, or `assist_read_err`.
+- **`cid=<id>`**: per-touch tracking ID (omitted for global records such as `engine_reset` or `assist_backoff_changed`).
+- **`t_ns`** (logged as a structured field alongside `device` in `journald`): host `CLOCK_MONOTONIC` timestamp in nanoseconds.
+
+Example sequence of an intentional tap verified early by PixArt hardware assist:
+
+```text
+[DEBUG][tap] tap_verify_wait cid=14 btn=0x110 deadline_ns=482194000000
+[DEBUG][contacts] telemetry_cleared cid=14 major=9.40 minor=6.80 pressure=0.612 x=54.20 y=39.10 flags=0xe age_ns=28400000 anchor=1
+[DEBUG][tap] tap_committed cid=14 path=early_release btn=0x110 fingers=1 verified=1 x=54.20 y=39.10 major=9.40 pressure=0.612 travel=0.18 duration=0.042s dt_since_key=none flags=0xe
+```
+
+### 2.2 Diagnosing false-positive clicks and assist failures
+
+Start at the unwanted `tap_committed` line (`cid=<id>`) and read the 2 to 5 lines immediately before and after it:
+
+| Observed log sequence | Cause and what to inspect |
+| --- | --- |
+| `tap_verify_wait` -> `tap_committed path=verify_timeout verified=0` (optionally followed by `telemetry_cleared ... anchor=0` or `palm_locked async=1`) | Hardware assist did not answer before the verify deadline, so the tap failed open. Check `telemetry_window_changed`, `assist_read_err`, and `assist_backoff_changed`. |
+| `tap_verify_wait` -> `assist_read_ok ... targets=1 blobs=0 matched=0` -> `tap_committed path=verify_timeout verified=0` | The capacitance read succeeded, but no segmented blob matched the contact's `(x, y)` coordinates (`assist_read_ok` automatically promotes from `TRACE` to `DEBUG` whenever `matched < targets`). Capture a raw trace to inspect the 2D grid. |
+| `telemetry_cleared major=18.20 minor=11.40 pressure=0.310 ... anchor=1` -> `tap_committed path=early_release verified=1` | Hardware assist matched the contact, but its `major_mm` was below `palm.max_major_mm` (`22.0 mm`) and `pressure` was at least `palm.min_pressure` (`0.26`). Capture a raw trace to compare against real finger taps. |
+| `palm_locked reason=edge` (or `thumb_suppressed`) -> `contact_promoted reason=edge_escaped\|edge_paired\|thumb_cleared` -> `tap_committed` | The touch initially triggered non-sticky edge or thumb suppression, then escaped inward, paired within `pair_exempt_mm`, or left the thumb zone before lifting. |
+| `tap_committed ... dt_since_key=0.312s` or `dt_since_key=none` | The tap landed after `dwt_timeout_s` (`0.300 s` default) expired, or typing activity was not forwarded via `tpp_notify_typing_activity()`. |
+| `assist_probe_fail step=open errno=13` on attach | The user lacks read/write access to `/dev/hidraw*` (`EACCES`). Install the `udev` `uaccess` rule in [hardware-assist.md](hardware-assist.md#2-enabling-pixart-pixa3854-on-linux-framework-laptops). |
+| `assist_read_err reason=flock_busy` or `assist_backoff_changed in_backoff=1` | Another process holds the `hidraw` advisory lock or I2C feature reports are failing; the engine drops the tap-verify window to `0` until reads recover. |
+
+### 2.3 Inside a saved `.jsonl` trace file
+
+Each line in `~/touchpad-traces/tpp-trace-*.jsonl` is one self-contained JSON object:
+
+```json
+{"type":"session_meta","schema_version":1,"wall_unix_ms":1798711512000,"dump_t_ns":482200000000,"window_secs":300,"entry_count":412,"evicted_count":0,"devices":[{"sysname":"event6","name":"PIXA3854:00 093A:0274 Touchpad","dev_info":{"width_mm":111.4,"height_mm":73.0,"lookback_ns":0,"is_clickpad":true,"x_counts":1337,"y_counts":876,"firmware_deadband_mm":0.4},"config":{...},"assist_driver":"pixart","heatmap_geom":{"rows":19,"cols":29,"width_mm":111.4,"height_mm":73.0,"origin_top_left":true}}]}
+{"type":"typing","t_ns":482180000000}
+{"type":"evdev_frame","t_ns":482191000000,"device":"event6","syn_dropped":false,"contacts":[{"id":14,"state":"make_touch","flags":0,"x_mm":54.2,"y_mm":39.1,"fw_palm":false}],"buttons":[]}
+{"type":"heatmap_frame","t_start_ns":482191500000,"t_end_ns":482219900000,"device":"event6","geom":{"rows":19,"cols":29,"width_mm":111.4,"height_mm":73.0,"origin_top_left":true},"rows_read":13,"decoded_cells":377,"is_reprobe":false,"n_blobs":1,"n_matched":1,"targets":[{"contact_id":14,"reason":"tap_verify","wanted_flags":14,"x_mm":54.2,"y_mm":39.1,"touchdown_ns":482191000000,"deadline_ns":482271000000}],"cells":[0,2,5,...]}
+{"type":"telemetry_applied","t_ns":482220100000,"device":"event6","items":[{"contact_id":14,"sample_time_ns":482219900000,"flags":14,"major_mm":9.4,"minor_mm":6.8,"orientation_rad":0.12,"pressure":0.612,"fw_palm":false}]}
+{"type":"tpp_events","t_ns":482220100000,"device":"event6","overflow":false,"events":[{"kind":"button","code":272,"pressed":true},{"kind":"button","code":272,"pressed":false}]}
+{"type":"tpp_log","t_ns":482220100000,"device":"event6","level":"DEBUG","subsystem":"tap","contact_id":14,"message":"[DEBUG][tap] tap_committed cid=14 ..."}
+{"type":"marker","t_ns":482250000000,"event":"incident_dump","note":"thumb graze while typing"}
+```
+
+Each `heatmap_frame` stores the exact `targets` list the worker matched against alongside the row-major `cells` array (`rows * cols`, with unread rows in a partial burst zero-filled), so offline replay reproduces the exact segmentation and matching step.
+
+---
+
+## 3. Integrating into a Wayland compositor
+
+### 3.1 Why pull-based rings instead of `printf` or callbacks
+
+- **Zero syscalls in the core library.** `libtouchpadphysics.so` never imports `stdio`, `vsnprintf`, or locale glue; formatting happens in Rust (`Display`, `no_std`) or optional C header `touchpadphysics-log-fmt.h`.
+- **No re-entrancy or cross-thread callbacks.** Draining happens on the compositor's main loop after engine calls and on `notify_fd` wakeups, never mid-transition and never from the hardware assist worker thread.
+- **Zero cost when off.** `TPP_LOG_OFF` skips log writes with one branch check, and raw heatmap capture defaults to `false` with zero allocated ring memory and zero cell copies.
+
+### 3.2 Rust compositor example
+
+Configure filters on attach, enable raw capture only when tracing is active, and drain logs after engine calls plus in the canonical 4-step `notify_fd` wakeup order:
+
+```rust
+use touchpadphysics::{ContactTelemetry, Engine, LogLevel, LogSubsystems};
+use touchpadphysics_hardware::{HardwareAssist, HeatmapFrame};
+
+// 1. On touchpad attach:
+engine.set_log_filter(LogLevel::Debug, LogSubsystems::ALL);
+if let Some(hw) = assist.as_mut() {
+    hw.set_log_filter(LogLevel::Debug, LogSubsystems::ALL);
+    if trace_enabled {
+        let _ = hw.set_raw_capture(true);
+    }
+}
+
+// 2. On notify_fd readable wakeup (canonical 4-step order):
+let mut items = [ContactTelemetry::default(); touchpadphysics::MAX_CONTACTS];
+let n = hw.poll_into(&mut items);
+let (tail_ns, margin_ns) = hw.latency();
+engine.set_telemetry_latency(tail_ns, margin_ns);
+
+let hw_logs = hw.drain_logs();
+for rec in &hw_logs {
+    // Emit to your logger; rec implements Display with zero heap allocations.
+    eprintln!("{rec}");
+}
+
+if trace_enabled {
+    let mut frames: Vec<HeatmapFrame> = Vec::new();
+    let dropped_frames = hw.drain_raw_frames(&mut frames);
+    // Append frames to your rolling trace buffer.
+    let _ = dropped_frames;
+}
+
+if n > 0 {
+    let batch = engine.push_contact_telemetry(&items[..n]);
+    dispatch_events(batch);
+}
+
+for rec in &engine.drain_logs() {
+    eprintln!("{rec}");
+}
+```
+
+**Release-build note for `tracing` users:** If your compositor builds with `tracing`'s `release_max_level_info` feature (as `cosmic-comp` does), `tracing::debug!` and `tracing::trace!` are stripped at compile time in release builds. Keep `release_max_level_info` intact for compositor performance, gate emission in the engine via `set_log_filter()`, and emit drained `Info`/`Debug`/`Trace` records through `tracing::info!` with a `level = %rec.level` field under the `libtouchpadphysics` target.
+
+### 3.3 C11 compositor example
+
+Include `touchpadphysics-log-fmt.h` in your C/C++ compositor shell (never inside `libtouchpadphysics.so`) to format drained records with `tpp_log_record_format()`:
+
+```c
+#include "touchpadphysics.h"
+#include "touchpadphysics-log-fmt.h"
+#include "touchpadphysics-assist.h"
+
+static void flush_logs(tpp_engine_t *eng, tpp_assist_t *assist) {
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+    uint32_t dropped = 0U;
+    char line[256];
+
+    uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    for (uint32_t i = 0U; i < n; i++) {
+        if (tpp_log_record_format(&recs[i], line, sizeof(line)) > 0) {
+            fprintf(stderr, "%s\n", line);
+        }
+    }
+
+    if (assist) {
+        n = tpp_assist_drain_logs(assist, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        for (uint32_t i = 0U; i < n; i++) {
+            if (tpp_log_record_format(&recs[i], line, sizeof(line)) > 0) {
+                fprintf(stderr, "%s\n", line);
+            }
+        }
+    }
+}
+```
+
+On `tpp_assist_probe_evdev()` failure, pass a `tpp_assist_probe_result_t` (`sizeof(result)`) and format `result.detail` when `result.detail.kind != 0` to see the failing step (`open`, `flock`, `reg_read`, `unsupported_part`, `sram_init`, `eventfd`, or `thread`) and `errno`. When trace capture is enabled, call `tpp_assist_set_raw_capture(assist, true)` on attach and drain `tpp_assist_heatmap_frame_t` snapshots via `tpp_assist_drain_raw_frames()` right after `tpp_assist_drain_logs()`.
+
+---
+
+## 4. Related documentation
+
+- [docs/foundation.md](foundation.md): Core C11 architecture, struct layouts, ABI contract, and Wayland compositor integration walkthrough.
+- [docs/hardware-assist.md](hardware-assist.md): PixArt PIXA3854 `udev` setup, heatmap segmentation details, and how to add new hardware assist drivers.
+- [docs/engineering-practices.md](engineering-practices.md): Zero-syscall enforcement, sanitizer verification, and ABI checking rules.

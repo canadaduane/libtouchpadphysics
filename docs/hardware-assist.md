@@ -99,33 +99,11 @@ Compositors integrate `libtouchpadphysics-hardware` through five narrow calls on
 
 ---
 
-## 4. Diagnosing false-positive clicks
+## 4. Diagnostics and opt-in raw capacitance capture
 
-When a palm or thumb graze slips through and emits a tap click, run the compositor with:
+For user-facing instructions on diagnosing false-positive clicks (`COSMIC_TOUCHPAD_LOG`), capturing rolling `.jsonl` traces (`COSMIC_TOUCHPAD_TRACE`), and reading decision log sequences, see [logging-and-tracing.md](logging-and-tracing.md).
 
-```bash
-RUST_LOG=info,libtouchpadphysics=debug
-```
-
-At `DEBUG`, `libtouchpadphysics` emits only discrete decision records (never per-VSync motion frames), so log volume stays small over an entire session. Add `libtouchpadphysics::assist=trace` only if you also want per-read timing on fully matched heatmap reads. Under `systemd`, capture a snapshot right after an accidental click with:
-
-```bash
-journalctl --user _COMM=cosmic-comp --since "5 minutes ago" -o short-precise > touchpad-incident.log
-```
-
-Read the records around the offending `tap_committed` line (`cid=<id>`) to pinpoint the cause:
-
-| Observed log sequence | Meaning |
-| --- | --- |
-| `tap_verify_wait` -> `tap_committed path=verify_timeout verified=false` (optionally followed by `telemetry_cleared ... anchor=false` or `palm_locked async=true`) | Hardware assist did not answer before the verify deadline, so the tap failed open. Check `telemetry_window_changed` and `assist_read_err` / `assist_backoff_changed`. |
-| `tap_verify_wait` -> `assist_read_ok ... targets=1 blobs=... matched=0` -> `tap_committed path=verify_timeout verified=false` | The heatmap read succeeded, but no segmented blob matched the contact's `(x, y)` coordinates (promoted to `DEBUG` automatically when `matched < targets`). |
-| `telemetry_cleared major=... minor=... pressure=... anchor=true` -> `tap_committed path=early_release verified=true` | Hardware assist matched the contact, but its measured `major_mm` was below `palm.max_major_mm` (`22.0 mm`) and `pressure` was at least `palm.min_pressure` (`0.26`). Inspect those values to tune thresholds. |
-| `palm_locked reason=edge` (or `thumb_suppressed`) -> `contact_promoted reason=edge_escaped\|edge_paired\|thumb_cleared` -> `tap_committed` | The touch initially triggered non-sticky edge or thumb suppression, then escaped inward, paired within `pair_exempt_mm`, or left the thumb zone before lifting. |
-| `tap_committed ... dt_since_key=0.312s` or `dt_since_key=none` | The tap landed after `dwt_timeout_s` expired (`0.300 s` default), or the compositor did not forward typing activity via `tpp_notify_typing_activity()`. |
-
-### Opt-in raw capacitance heatmap capture
-
-Decision logs show why the current classifier accepted or rejected a touch, but improving palm and thumb classification across different hands and sensors also requires replaying the raw 2D capacitance grids offline. `libtouchpadphysics-hardware` exposes an opt-in pull ring on `tpp_assist_t` for compositor trace recorders:
+`libtouchpadphysics-hardware` exposes an opt-in pull ring on `tpp_assist_t` for compositor trace recorders:
 
 - **Zero overhead when off.** Capture defaults to disabled (`false`). While disabled, `tpp_assist_t` allocates zero ring memory and the worker thread skips copying cell arrays.
 - **Lazy 16-frame ring.** Calling `tpp_assist_set_raw_capture(assist, true)` (`HardwareAssist::set_raw_capture(true)` in Rust) allocates a `TPP_ASSIST_RAW_RING_CAPACITY` (`16`) slot ring and returns `false` if allocation fails. Calling it with `false` frees the ring immediately. The enabled setting stays intact across `tpp_assist_pause()`, `tpp_assist_resume()`, and `tpp_assist_reset()`.
