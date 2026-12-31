@@ -122,6 +122,7 @@ endif
 
 if get_option('hardware_assist')
   hw_inc_dir = include_directories('hardware/include')
+  hw_src_dir = include_directories('hardware/src')
   pixart_inc_dir = include_directories('hardware/drivers/pixart')
   hw_sources = files(
     'hardware/src/heatmap.c',
@@ -170,7 +171,7 @@ if get_option('hardware_assist')
   test_assist_timing = executable(
     'test_assist_timing',
     files('tests/test_assist_timing.c'),
-    include_directories : [inc_dir, hw_inc_dir],
+    include_directories : [inc_dir, hw_inc_dir, hw_src_dir],
     link_with : libtouchpadphysics_hardware.get_shared_lib(),
     dependencies : [m_dep],
   )

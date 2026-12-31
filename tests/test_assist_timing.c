@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "touchpadphysics-assist.h"
+#include "assist_raw_ring.h"
 #include "tpp_test.h"
 
 #define MS(x) ((uint64_t)(x) * 1000000ULL)
@@ -171,17 +172,113 @@ static void test_backoff_edge_cases_ring_bounds_and_probe_invalid_args(void) {
     TPP_CHECK_EQ_I64(res.status, TPP_ASSIST_PROBE_UNSUPPORTED);
     TPP_CHECK_EQ_U64(res.detail.kind, 0U);
 
-    /* Null-safe assist log APIs. */
+    /* Null-safe assist log and raw capture APIs. */
     tpp_log_record_t log_recs[4];
     uint32_t dropped = 77U;
     tpp_assist_set_log_filter(NULL, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
     TPP_CHECK_EQ_U64(tpp_assist_drain_logs(NULL, log_recs, 4U, &dropped), 0U);
     TPP_CHECK_EQ_U64(dropped, 0U);
+
+    tpp_assist_heatmap_frame_t raw_frame;
+    dropped = 55U;
+    TPP_CHECK(!tpp_assist_set_raw_capture(NULL, true));
+    TPP_CHECK(!tpp_assist_set_raw_capture(NULL, false));
+    TPP_CHECK_EQ_U64(tpp_assist_drain_raw_frames(NULL, &raw_frame, 1U, &dropped), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+}
+
+static void test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup(void) {
+    tpp_assist_raw_ring_t ring;
+    tpp_assist_raw_ring_init(&ring);
+
+    /* Disabled by default: zero allocation, push ignored, drain empty. */
+    TPP_CHECK(!ring.enabled);
+    TPP_CHECK(ring.frames == NULL);
+
+    tpp_assist_heatmap_frame_t in_frame;
+    memset(&in_frame, 0, sizeof(in_frame));
+    in_frame.t_start_ns = MS(10);
+    in_frame.t_end_ns = MS(20);
+    in_frame.geom.rows = 19U;
+    in_frame.geom.cols = 29U;
+    in_frame.geom.width_mm = 111.4;
+    in_frame.geom.height_mm = 73.0;
+    in_frame.geom.origin_top_left = true;
+    in_frame.rows_read = 19U;
+    in_frame.decoded_cells = 19U * 29U;
+    in_frame.cells[0] = 420;
+    TPP_CHECK(!tpp_assist_raw_ring_push(&ring, &in_frame));
+
+    tpp_assist_heatmap_frame_t out[4];
+    uint32_t dropped = 9U;
+    bool more = true;
+    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, out, 4U, &dropped, &more), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    TPP_CHECK(!more);
+
+    /* Enable allocates lazily and preserves FIFO ordering across partial drains. */
+    TPP_REQUIRE(tpp_assist_raw_ring_set_enabled(&ring, true));
+    TPP_CHECK(ring.enabled);
+    TPP_CHECK(ring.frames != NULL);
+
+    for (uint32_t i = 0U; i < 3U; i++) {
+        in_frame.t_start_ns = MS(100 + i);
+        in_frame.t_end_ns = MS(105 + i);
+        in_frame.cells[0] = (int16_t)(100 + (int)i);
+        TPP_CHECK(tpp_assist_raw_ring_push(&ring, &in_frame));
+    }
+
+    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, out, 2U, &dropped, &more), 2U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    TPP_CHECK(more);
+    TPP_CHECK_EQ_U64(out[0].t_start_ns, MS(100));
+    TPP_CHECK_EQ_I64(out[0].cells[0], 100);
+    TPP_CHECK_EQ_U64(out[1].t_start_ns, MS(101));
+    TPP_CHECK_EQ_I64(out[1].cells[0], 101);
+
+    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, out, 4U, &dropped, &more), 1U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    TPP_CHECK(!more);
+    TPP_CHECK_EQ_U64(out[0].t_start_ns, MS(102));
+    TPP_CHECK_EQ_I64(out[0].cells[0], 102);
+
+    /* Push TPP_ASSIST_RAW_RING_CAPACITY + 5 frames: oldest 5 dropped, newest 16 preserved FIFO. */
+    uint32_t total = TPP_ASSIST_RAW_RING_CAPACITY + 5U;
+    for (uint32_t i = 0U; i < total; i++) {
+        in_frame.t_start_ns = MS(1000 + i);
+        in_frame.cells[0] = (int16_t)(1000 + (int)i);
+        TPP_CHECK(tpp_assist_raw_ring_push(&ring, &in_frame));
+    }
+
+    tpp_assist_heatmap_frame_t drained[TPP_ASSIST_RAW_RING_CAPACITY];
+    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, drained, TPP_ASSIST_RAW_RING_CAPACITY,
+                                               &dropped, &more),
+                     TPP_ASSIST_RAW_RING_CAPACITY);
+    TPP_CHECK_EQ_U64(dropped, 5U);
+    TPP_CHECK(!more);
+    for (uint32_t i = 0U; i < TPP_ASSIST_RAW_RING_CAPACITY; i++) {
+        TPP_CHECK_EQ_U64(drained[i].t_start_ns, MS(1005 + i));
+        TPP_CHECK_EQ_I64(drained[i].cells[0], (int64_t)(1005 + i));
+    }
+
+    /* Disabling frees ring storage and clears counters cleanly (verified under ASan). */
+    TPP_CHECK(tpp_assist_raw_ring_set_enabled(&ring, false));
+    TPP_CHECK(!ring.enabled);
+    TPP_CHECK(ring.frames == NULL);
+    TPP_CHECK(!tpp_assist_raw_ring_push(&ring, &in_frame));
+
+    /* Re-enable, push one frame, and verify destroy frees without leaking. */
+    TPP_REQUIRE(tpp_assist_raw_ring_set_enabled(&ring, true));
+    TPP_CHECK(tpp_assist_raw_ring_push(&ring, &in_frame));
+    tpp_assist_raw_ring_destroy(&ring);
+    TPP_CHECK(!ring.enabled);
+    TPP_CHECK(ring.frames == NULL);
 }
 
 int main(void) {
     TPP_RUN_TEST(test_timing_p95_window_ignores_single_stall_and_reprobes);
     TPP_RUN_TEST(test_timing_error_backoff_and_resume_reset);
     TPP_RUN_TEST(test_backoff_edge_cases_ring_bounds_and_probe_invalid_args);
+    TPP_RUN_TEST(test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup);
     return tpp_test_finish();
 }

@@ -41,7 +41,7 @@ typedef struct {
     int notify_fd;
     tpp_heatmap_geometry_t geom;
     tpp_assist_options_t opts;
-    tpp_assist_log_t *log;
+    tpp_assist_sinks_t *sinks;
 
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -470,7 +470,7 @@ static void *pixart_worker_main(void *arg) {
         if (plan.is_reprobe) {
             tpp_log_record_t rec = pixart_make_log(now_ns, TPP_LOG_DEBUG, TPP_LOG_ASSIST_REPROBE);
             rec.data.assist_reprobe.elapsed_ns = plan.reprobe_elapsed_ns;
-            tpp_assist_log_push(px->log, &rec);
+            tpp_assist_log_push(px->sinks, &rec);
         }
 
         uint32_t err_reason = 0U;
@@ -483,11 +483,12 @@ static void *pixart_worker_main(void *arg) {
 
         int n_blobs = 0;
         int n_items = 0;
+        uint32_t decoded_cells = 0U;
+        uint32_t n_cells = 0U;
         if (ok) {
-            uint32_t decoded_cells = 0U;
-            uint32_t n_cells = tpp_pixart_unpack_sram(raw_buf, plan.total_bytes,
-                                                      geom.rows, geom.cols,
-                                                      cells, &decoded_cells);
+            n_cells = tpp_pixart_unpack_sram(raw_buf, plan.total_bytes,
+                                             geom.rows, geom.cols,
+                                             cells, &decoded_cells);
             if (n_cells == 0U) {
                 err_reason = TPP_LOG_ASSIST_ERR_UNPACK_FAIL;
                 ok = false;
@@ -504,9 +505,37 @@ static void *pixart_worker_main(void *arg) {
             }
         }
 
+        tpp_assist_heatmap_frame_t raw_frame;
+        bool raw_ready = false;
+        if (ok && tpp_assist_raw_is_enabled(px->sinks)) {
+            memset(&raw_frame, 0, sizeof(raw_frame));
+            raw_frame.t_start_ns = t_start;
+            raw_frame.t_end_ns = t_end;
+            raw_frame.geom = geom;
+            raw_frame.rows_read = plan.rows_read;
+            raw_frame.decoded_cells = decoded_cells;
+            uint32_t nt = (plan.n_targets > 0) ? (uint32_t)plan.n_targets : 0U;
+            if (nt > TPP_MAX_CONTACTS) nt = TPP_MAX_CONTACTS;
+            raw_frame.n_targets = nt;
+            raw_frame.n_blobs = (n_blobs > 0) ? (uint32_t)n_blobs : 0U;
+            raw_frame.n_matched = (n_items > 0) ? (uint32_t)n_items : 0U;
+            raw_frame.is_reprobe = plan.is_reprobe;
+            if (nt > 0U) {
+                memcpy(raw_frame.targets, plan.targets, nt * sizeof(tpp_telemetry_target_t));
+            }
+            uint32_t copy_cells = (n_cells <= TPP_HEATMAP_MAX_CELLS) ? n_cells : TPP_HEATMAP_MAX_CELLS;
+            if (copy_cells > 0U) {
+                memcpy(raw_frame.cells, cells, copy_cells * sizeof(int16_t));
+            }
+            raw_ready = true;
+        }
+
+        tpp_log_record_t pending_logs[2];
+        uint32_t n_pending_logs = 0U;
+        bool should_push_raw = false;
         pthread_mutex_lock(&px->mu);
-        px->in_flight = false;
         if (px->state == PIXART_STATE_RUNNING && px->session_gen == gen) {
+            should_push_raw = raw_ready;
             bool was_in_backoff = tpp_assist_timing_in_backoff(&px->timing);
             if (ok) {
                 tpp_assist_timing_observe_ok(&px->timing, t_end, dur_ns);
@@ -525,7 +554,7 @@ static void *pixart_worker_main(void *arg) {
                     tpp_log_record_t brec = pixart_make_log(
                         t_end, TPP_LOG_INFO, TPP_LOG_ASSIST_BACKOFF_CHANGED);
                     brec.data.assist_backoff.in_backoff = false;
-                    tpp_assist_log_push(px->log, &brec);
+                    pending_logs[n_pending_logs++] = brec;
                 }
                 tpp_log_record_t rrec = pixart_make_log(
                     t_end,
@@ -536,7 +565,7 @@ static void *pixart_worker_main(void *arg) {
                 rrec.data.assist_read.n_blobs = (uint32_t)n_blobs;
                 rrec.data.assist_read.n_matched = (uint32_t)n_items;
                 rrec.data.assist_read.n_targets = (plan.n_targets > 0) ? (uint32_t)plan.n_targets : 0U;
-                tpp_assist_log_push(px->log, &rrec);
+                pending_logs[n_pending_logs++] = rrec;
             } else {
                 tpp_assist_timing_observe_err(&px->timing, t_end);
                 bool now_in_backoff = tpp_assist_timing_in_backoff(&px->timing);
@@ -551,7 +580,7 @@ static void *pixart_worker_main(void *arg) {
                 erec.data.assist_read.os_errno = (int32_t)err_no;
                 erec.data.assist_read.consecutive_errors = errs;
                 erec.data.assist_read.n_targets = (plan.n_targets > 0) ? (uint32_t)plan.n_targets : 0U;
-                tpp_assist_log_push(px->log, &erec);
+                pending_logs[n_pending_logs++] = erec;
 
                 if (!was_in_backoff && now_in_backoff) {
                     /* Always wake compositor on backoff entry so it syncs latency -> 0. */
@@ -561,10 +590,20 @@ static void *pixart_worker_main(void *arg) {
                     brec.data.assist_backoff.backoff_ns = backoff_ns;
                     brec.data.assist_backoff.consecutive_errors = errs;
                     brec.data.assist_backoff.in_backoff = true;
-                    tpp_assist_log_push(px->log, &brec);
+                    pending_logs[n_pending_logs++] = brec;
                 }
             }
         }
+        /* Keep in_flight true across the unlocked sink push so pause() waits for quiescence
+         * and never races with notify_fd writes, while avoiding nested px->mu -> sinks->mu locks.
+         */
+        if (n_pending_logs > 0U || should_push_raw) {
+            pthread_mutex_unlock(&px->mu);
+            tpp_assist_sinks_push(px->sinks, pending_logs, n_pending_logs,
+                                  should_push_raw ? &raw_frame : NULL);
+            pthread_mutex_lock(&px->mu);
+        }
+        px->in_flight = false;
         /* Wake pause()/destroy() if they are waiting for in_flight to clear. */
         pthread_cond_broadcast(&px->cv);
     }
@@ -575,7 +614,7 @@ static void *pixart_worker_main(void *arg) {
 static void *pixart_probe_evdev(const char *evdev_sysname,
                                 const tpp_device_info_t *dev,
                                 const tpp_assist_options_t *opts,
-                                tpp_assist_log_t *log,
+                                tpp_assist_sinks_t *sinks,
                                 tpp_assist_probe_status_t *status_out,
                                 tpp_log_record_t *diag_out) {
     char hidraw_path[PIXART_PATH_MAX];
@@ -613,7 +652,7 @@ static void *pixart_probe_evdev(const char *evdev_sysname,
     px->hidraw_path[sizeof(px->hidraw_path) - 1U] = '\0';
     px->hidraw_fd = fd;
     px->notify_fd = efd;
-    px->log = log;
+    px->sinks = sinks;
     px->geom.rows = rows;
     px->geom.cols = cols;
     px->geom.width_mm = dev->width_mm;
@@ -636,10 +675,10 @@ static void *pixart_probe_evdev(const char *evdev_sysname,
     }
     cv_init = true;
 
-    tpp_assist_log_set_notify_fd(log, efd);
+    tpp_assist_sinks_set_notify_fd(sinks, efd);
     rc = pthread_create(&px->worker, NULL, pixart_worker_main, px);
     if (rc != 0) {
-        tpp_assist_log_set_notify_fd(log, -1);
+        tpp_assist_sinks_set_notify_fd(sinks, -1);
         fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_THREAD, rc, 0U, rows, cols);
         goto fail;
     }
@@ -669,6 +708,7 @@ static void pixart_destroy(void *impl) {
         pthread_join(px->worker, NULL);
     }
 
+    tpp_assist_sinks_set_notify_fd(px->sinks, -1);
     pthread_cond_destroy(&px->cv);
     pthread_mutex_destroy(&px->mu);
     if (px->hidraw_fd >= 0) close(px->hidraw_fd);
@@ -765,6 +805,8 @@ static void pixart_pause(void *impl) {
 static void pixart_resume(void *impl) {
     pixart_linux_t *px = (pixart_linux_t *)impl;
     if (!px) return;
+    tpp_log_record_t resume_err;
+    bool emit_resume_err = false;
     pthread_mutex_lock(&px->mu);
     if (px->state == PIXART_STATE_STOPPING) {
         pthread_mutex_unlock(&px->mu);
@@ -782,15 +824,18 @@ static void pixart_resume(void *impl) {
             px->geom.rows = rows;
             px->geom.cols = cols;
         } else {
-            tpp_log_record_t erec = pixart_make_log(
+            resume_err = pixart_make_log(
                 monotonic_now_ns(), TPP_LOG_WARN, TPP_LOG_ASSIST_READ_ERR);
-            erec.data.assist_read.reason = TPP_LOG_ASSIST_ERR_RESUME_OPEN_FAIL;
-            erec.data.assist_read.os_errno = resume_diag.data.assist_probe.os_errno;
-            tpp_assist_log_push(px->log, &erec);
+            resume_err.data.assist_read.reason = TPP_LOG_ASSIST_ERR_RESUME_OPEN_FAIL;
+            resume_err.data.assist_read.os_errno = resume_diag.data.assist_probe.os_errno;
+            emit_resume_err = true;
         }
     }
     px->state = PIXART_STATE_RUNNING;
     pthread_mutex_unlock(&px->mu);
+    if (emit_resume_err) {
+        tpp_assist_log_push(px->sinks, &resume_err);
+    }
 }
 
 static void pixart_reset(void *impl) {

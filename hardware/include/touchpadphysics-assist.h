@@ -13,6 +13,7 @@ extern "C" {
 #endif
 
 #define TPP_ASSIST_TIMING_WINDOW 20
+#define TPP_ASSIST_RAW_RING_CAPACITY 16U
 
 typedef struct {
     uint64_t initial_estimate_ns;    /* 0 = let driver supply its default cold-start estimate */
@@ -58,6 +59,21 @@ typedef struct {
     uint32_t reserved;       /* always 0 */
     tpp_log_record_t detail; /* detail.kind == 0 when absent; populated on probe failure */
 } tpp_assist_probe_result_t;
+
+typedef struct {
+    uint64_t t_start_ns;                              /* host CLOCK_MONOTONIC read start */
+    uint64_t t_end_ns;                                /* host CLOCK_MONOTONIC read end */
+    tpp_heatmap_geometry_t geom;                      /* 32 bytes: rows, cols, width_mm, height_mm, origin_top_left */
+    uint32_t rows_read;                               /* actual rows read in partial burst (<= geom.rows) */
+    uint32_t decoded_cells;                           /* bytes-backed cells (trailing cells zero-filled) */
+    uint32_t n_targets;                               /* demanded targets snapshotted for this read */
+    uint32_t n_blobs;                                 /* segmented blobs */
+    uint32_t n_matched;                               /* matched telemetry items */
+    bool is_reprobe;                                  /* true when triggered by idle reprobe */
+    uint8_t reserved[3];                              /* always 0 */
+    tpp_telemetry_target_t targets[TPP_MAX_CONTACTS]; /* 480 bytes: exact worker demand snapshot */
+    int16_t cells[TPP_HEATMAP_MAX_CELLS];             /* 4096 bytes: row-major capacitance deltas */
+} tpp_assist_heatmap_frame_t;
 
 typedef struct tpp_assist tpp_assist_t;
 
@@ -153,12 +169,29 @@ TPP_API void tpp_assist_set_log_filter(tpp_assist_t *assist,
 
 /* Drain up to max_records buffered assist log entries in FIFO order.
  * Canonical notify_fd wakeup order: tpp_assist_poll() -> tpp_assist_get_latency() ->
- * tpp_assist_drain_logs(). Re-signals notify_fd if unread log records remain after a partial drain.
+ * tpp_assist_drain_logs() -> tpp_assist_drain_raw_frames().
+ * Re-signals notify_fd if unread log records remain after a partial drain.
  */
 TPP_API uint32_t tpp_assist_drain_logs(tpp_assist_t *assist,
                                        tpp_log_record_t *out_records,
                                        uint32_t max_records,
                                        uint32_t *dropped_out);
+
+/* Enable or disable opt-in raw heatmap frame capture (default: false).
+ * Ring storage is allocated lazily when enabled and freed when disabled or destroyed.
+ * Returns false on NULL assist or allocation failure (leaving capture disabled).
+ */
+TPP_API bool tpp_assist_set_raw_capture(tpp_assist_t *assist, bool enabled);
+
+/* Drain up to max_frames buffered raw heatmap frames in FIFO order.
+ * Canonical notify_fd wakeup order: tpp_assist_poll() -> tpp_assist_get_latency() ->
+ * tpp_assist_drain_logs() -> tpp_assist_drain_raw_frames().
+ * Re-signals notify_fd if unread frames remain after a partial drain.
+ */
+TPP_API uint32_t tpp_assist_drain_raw_frames(tpp_assist_t *assist,
+                                             tpp_assist_heatmap_frame_t *out_frames,
+                                             uint32_t max_frames,
+                                             uint32_t *dropped_out);
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(tpp_assist_timing_params_t) == 48, "tpp_assist_timing_params_t size");
@@ -192,6 +225,20 @@ _Static_assert(sizeof(tpp_assist_probe_result_t) == 72, "tpp_assist_probe_result
 _Static_assert(offsetof(tpp_assist_probe_result_t, status) == 0, "tpp_assist_probe_result_t.status");
 _Static_assert(offsetof(tpp_assist_probe_result_t, reserved) == 4, "tpp_assist_probe_result_t.reserved");
 _Static_assert(offsetof(tpp_assist_probe_result_t, detail) == 8, "tpp_assist_probe_result_t.detail");
+
+_Static_assert(sizeof(tpp_assist_heatmap_frame_t) == 4648, "tpp_assist_heatmap_frame_t size");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, t_start_ns) == 0, "tpp_assist_heatmap_frame_t.t_start_ns");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, t_end_ns) == 8, "tpp_assist_heatmap_frame_t.t_end_ns");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, geom) == 16, "tpp_assist_heatmap_frame_t.geom");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, rows_read) == 48, "tpp_assist_heatmap_frame_t.rows_read");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, decoded_cells) == 52, "tpp_assist_heatmap_frame_t.decoded_cells");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, n_targets) == 56, "tpp_assist_heatmap_frame_t.n_targets");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, n_blobs) == 60, "tpp_assist_heatmap_frame_t.n_blobs");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, n_matched) == 64, "tpp_assist_heatmap_frame_t.n_matched");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, is_reprobe) == 68, "tpp_assist_heatmap_frame_t.is_reprobe");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, reserved) == 69, "tpp_assist_heatmap_frame_t.reserved");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, targets) == 72, "tpp_assist_heatmap_frame_t.targets");
+_Static_assert(offsetof(tpp_assist_heatmap_frame_t, cells) == 552, "tpp_assist_heatmap_frame_t.cells");
 #endif
 
 #ifdef __cplusplus
