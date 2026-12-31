@@ -99,7 +99,33 @@ Compositors integrate `libtouchpadphysics-hardware` through five narrow calls on
 
 ---
 
-## 4. Adding another hardware driver
+## 4. Diagnosing false-positive clicks
+
+When a palm or thumb graze slips through and emits a tap click, run the compositor with:
+
+```bash
+RUST_LOG=info,libtouchpadphysics=debug
+```
+
+At `DEBUG`, `libtouchpadphysics` emits only discrete decision records (never per-VSync motion frames), so log volume stays small over an entire session. Add `libtouchpadphysics::assist=trace` only if you also want per-read timing on fully matched heatmap reads. Under `systemd`, capture a snapshot right after an accidental click with:
+
+```bash
+journalctl --user _COMM=cosmic-comp --since "5 minutes ago" -o short-precise > touchpad-incident.log
+```
+
+Read the records around the offending `tap_committed` line (`cid=<id>`) to pinpoint the cause:
+
+| Observed log sequence | Meaning |
+| --- | --- |
+| `tap_verify_wait` -> `tap_committed path=verify_timeout verified=false` (optionally followed by `telemetry_cleared ... anchor=false` or `palm_locked async=true`) | Hardware assist did not answer before the verify deadline, so the tap failed open. Check `telemetry_window_changed` and `assist_read_err` / `assist_backoff_changed`. |
+| `tap_verify_wait` -> `assist_read_ok ... targets=1 blobs=... matched=0` -> `tap_committed path=verify_timeout verified=false` | The heatmap read succeeded, but no segmented blob matched the contact's `(x, y)` coordinates (promoted to `DEBUG` automatically when `matched < targets`). |
+| `telemetry_cleared major=... minor=... pressure=... anchor=true` -> `tap_committed path=early_release verified=true` | Hardware assist matched the contact, but its measured `major_mm` was below `palm.max_major_mm` (`22.0 mm`) and `pressure` was at least `palm.min_pressure` (`0.26`). Inspect those values to tune thresholds. |
+| `palm_locked reason=edge` (or `thumb_suppressed`) -> `contact_promoted reason=edge_escaped\|edge_paired\|thumb_cleared` -> `tap_committed` | The touch initially triggered non-sticky edge or thumb suppression, then escaped inward, paired within `pair_exempt_mm`, or left the thumb zone before lifting. |
+| `tap_committed ... dt_since_key=0.312s` or `dt_since_key=none` | The tap landed after `dwt_timeout_s` expired (`0.300 s` default), or the compositor did not forward typing activity via `tpp_notify_typing_activity()`. |
+
+---
+
+## 5. Adding another hardware driver
 
 The `hardware/` directory separates shared code from vendor drivers:
 
