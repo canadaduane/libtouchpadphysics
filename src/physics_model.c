@@ -3573,16 +3573,8 @@ void tpp_model_mark_contact_palm_locked(tpp_model_t *model, int32_t contact_id) 
     }
 }
 
-bool tpp_model_contact_touchdown_pos(const tpp_model_t *model,
-                                     int32_t contact_id,
-                                     double *touch_x_mm_out,
-                                     double *touch_y_mm_out) {
-    if (!model) return false;
-    int idx = find_slot(&model->contacts, contact_id);
-    if (idx < 0) return false;
-    if (touch_x_mm_out) *touch_x_mm_out = model->contacts.slots[idx].touch_x_mm;
-    if (touch_y_mm_out) *touch_y_mm_out = model->contacts.slots[idx].touch_y_mm;
-    return true;
+bool tpp_model_has_contact(const tpp_model_t *model, int32_t contact_id) {
+    return model != NULL && find_slot(&model->contacts, contact_id) >= 0;
 }
 
 bool tpp_model_contact_is_tap_eligible(const tpp_model_t *model, int32_t contact_id) {

@@ -20,8 +20,11 @@
 typedef struct {
     uint64_t touchdown_t_ns;
     uint64_t last_seen_seq;
+    double touchdown_x_mm;
+    double touchdown_y_mm;
     double last_x_mm;
     double last_y_mm;
+    double max_travel_mm;
     double major_mm;
     double minor_mm;
     double orientation_rad;
@@ -29,6 +32,7 @@ typedef struct {
     int32_t contact_id;
     uint32_t flags;
     bool occupied;
+    bool has_touchdown_pos;
     bool verified;
     bool palm_rejected;
 } tpp_telemetry_cache_entry_t;
@@ -142,6 +146,17 @@ static const tpp_telemetry_cache_entry_t *telemetry_cache_find_const(const tpp_e
     return (idx >= 0) ? &engine->telemetry_cache[idx] : NULL;
 }
 
+static void telemetry_cache_init_entry(tpp_telemetry_cache_entry_t *entry,
+                                       int32_t contact_id,
+                                       uint64_t touchdown_t_ns,
+                                       uint64_t seq) {
+    memset(entry, 0, sizeof(*entry));
+    entry->occupied = true;
+    entry->contact_id = contact_id;
+    entry->touchdown_t_ns = touchdown_t_ns;
+    entry->last_seen_seq = seq;
+}
+
 static tpp_telemetry_cache_entry_t *telemetry_cache_get_or_alloc(tpp_engine_t *engine,
                                                                  int32_t contact_id,
                                                                  uint64_t touchdown_t_ns) {
@@ -162,7 +177,7 @@ static tpp_telemetry_cache_entry_t *telemetry_cache_get_or_alloc(tpp_engine_t *e
         }
         int32_t cid = engine->telemetry_cache[i].contact_id;
         bool protected_id = tpp_tap_click_has_anchor(&engine->tap_click, cid) ||
-                            tpp_model_contact_touchdown_pos(&engine->model, cid, NULL, NULL) ||
+                            tpp_model_has_contact(&engine->model, cid) ||
                             find_live_contact_in_latest(engine, cid) != NULL;
         if (!protected_id &&
             (evict_unprotected < 0 ||
@@ -179,11 +194,7 @@ static tpp_telemetry_cache_entry_t *telemetry_cache_get_or_alloc(tpp_engine_t *e
     int slot = (free_idx >= 0) ? free_idx
              : (evict_unprotected >= 0) ? evict_unprotected : evict_any;
     tpp_telemetry_cache_entry_t *entry = &engine->telemetry_cache[slot];
-    memset(entry, 0, sizeof(*entry));
-    entry->occupied = true;
-    entry->contact_id = contact_id;
-    entry->touchdown_t_ns = touchdown_t_ns;
-    entry->last_seen_seq = ++engine->telemetry_seq;
+    telemetry_cache_init_entry(entry, contact_id, touchdown_t_ns, ++engine->telemetry_seq);
     return entry;
 }
 
@@ -1091,16 +1102,31 @@ bool tpp_push_contacts(tpp_engine_t *engine,
     if (!contacts || n_contacts < 0) n_contacts = 0;
     if (n_contacts > TPP_MAX_CONTACTS) n_contacts = TPP_MAX_CONTACTS;
 
-    /* Record host monotonic touchdown timestamps and latest positions immediately so demand
-     * queries before the next VSync tick and post-lift telemetry logs stay accurate.
+    /* Record host monotonic touchdown timestamps, touchdown positions, and high-water travel
+     * immediately so pre-VSync demand queries, stale async palm guards, and logs stay accurate.
      */
     for (int i = 0; i < n_contacts; i++) {
         if (!tpp_contact_is_valid_touch(&contacts[i])) continue;
+        bool is_fresh_make = (contacts[i].state == TPP_CONTACT_MAKE_TOUCH) &&
+                             (find_live_contact_in_latest(engine, contacts[i].id) == NULL);
         tpp_telemetry_cache_entry_t *entry =
             telemetry_cache_get_or_alloc(engine, contacts[i].id, t_ns);
+        if (is_fresh_make) {
+            telemetry_cache_init_entry(entry, contacts[i].id, t_ns, entry->last_seen_seq);
+        }
         if (isfinite(contacts[i].x_mm) && isfinite(contacts[i].y_mm)) {
+            if (!entry->has_touchdown_pos) {
+                entry->touchdown_x_mm = contacts[i].x_mm;
+                entry->touchdown_y_mm = contacts[i].y_mm;
+                entry->has_touchdown_pos = true;
+            }
             entry->last_x_mm = contacts[i].x_mm;
             entry->last_y_mm = contacts[i].y_mm;
+            double travel_mm = hypot(contacts[i].x_mm - entry->touchdown_x_mm,
+                                     contacts[i].y_mm - entry->touchdown_y_mm);
+            if (travel_mm > entry->max_travel_mm) {
+                entry->max_travel_mm = travel_mm;
+            }
         }
         if (contact_has_native_verify(&contacts[i])) {
             entry->verified = true;
@@ -1283,6 +1309,15 @@ bool tpp_need_vsync_tick(const tpp_engine_t *engine) {
            tpp_tap_click_needs_tick(&engine->tap_click, &engine->cfg);
 }
 
+static bool contact_exceeded_palm_verify_travel(const tpp_engine_t *engine,
+                                                const tpp_telemetry_cache_entry_t *entry) {
+    double max_travel = engine->model.params.telemetry.palm_verify_max_travel_mm;
+    return (max_travel > 0.0 &&
+            entry != NULL &&
+            entry->has_touchdown_pos &&
+            entry->max_travel_mm >= max_travel);
+}
+
 static bool demand_contains_id(const tpp_telemetry_demand_t *demand, int32_t contact_id) {
     for (uint32_t i = 0; i < demand->count; i++) {
         if (demand->targets[i].contact_id == contact_id) return true;
@@ -1347,14 +1382,9 @@ void tpp_engine_telemetry_demand(const tpp_engine_t *engine,
         const tpp_telemetry_cache_entry_t *entry = telemetry_cache_find_const(engine, c->id);
         if (entry && (entry->verified || entry->palm_rejected)) continue;
 
-        double touch_x = c->x_mm;
-        double touch_y = c->y_mm;
-        bool in_model = tpp_model_contact_touchdown_pos(&engine->model, c->id, &touch_x, &touch_y);
+        bool in_model = tpp_model_has_contact(&engine->model, c->id);
         if (in_model && !tpp_model_contact_is_not_palm_locked(&engine->model, c->id)) continue;
-        if (in_model && telemetry_params->palm_verify_max_travel_mm > 0.0) {
-            double travel_mm = hypot(c->x_mm - touch_x, c->y_mm - touch_y);
-            if (travel_mm >= telemetry_params->palm_verify_max_travel_mm) continue;
-        }
+        if (contact_exceeded_palm_verify_travel(engine, entry)) continue;
 
         uint64_t td_ns = entry ? entry->touchdown_t_ns : latest->t_ns;
         bool likely_new_tap = (!in_model && engine->cfg.tap_to_click && tap_idle);
@@ -1430,6 +1460,18 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
         uint32_t palm_reason = tpp_model_classify_palm_metrics(
             palm, flags, 0.0, it->major_mm, it->pressure);
         bool is_palm = (palm_reason != 0U);
+
+        /* Discard stale in-flight palm rejections once a non-tap contact has moved past
+         * palm_verify_max_travel_mm (for example when a fast swipe left the queried spot).
+         */
+        const tpp_telemetry_cache_entry_t *existing =
+            telemetry_cache_find_const(engine, it->contact_id);
+        if (is_palm &&
+            !(existing && existing->palm_rejected) &&
+            !tpp_tap_click_has_anchor(&engine->tap_click, it->contact_id) &&
+            contact_exceeded_palm_verify_travel(engine, existing)) {
+            continue;
+        }
 
         tpp_telemetry_cache_entry_t *entry =
             telemetry_cache_get_or_alloc(engine, it->contact_id, it->sample_time_ns);

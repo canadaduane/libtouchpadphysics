@@ -3243,6 +3243,108 @@ static void test_async_palm_telemetry_cancels_short_tap_and_manages_demand(void)
     tpp_engine_telemetry_demand(eng, &demand);
     TPP_CHECK_EQ_U64(demand.count, 0);
 
+    /* 5. Pre-VSync and in-flight stale palm telemetry must not palm-lock a contact that has
+     *    already moved >= palm_verify_max_travel_mm (4.0 mm), even if it circles back; reusing
+     *    the same ID on a fresh MAKE_TOUCH resets travel so a stationary palm still locks.
+     */
+    tpp_engine_reset(eng, NULL);
+    tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
+    tpp_log_record_t log_recs[TPP_LOG_RING_CAPACITY];
+    uint32_t log_dropped = 0U;
+    (void)tpp_engine_drain_logs(eng, log_recs, TPP_LOG_RING_CAPACITY, &log_dropped);
+
+    /* 5a. Pre-VSync movement >= 4 mm omits demand and ignores stale pre-VSync pressure=0.0. */
+    uint64_t t6 = 8000000000ULL;
+    tpp_contact_t fast_c = tpp_make_contact(9501, TPP_CONTACT_MAKE_TOUCH, 40.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t6, t6, &fast_c, 1);
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 1);
+
+    fast_c.state = TPP_CONTACT_TOUCHING;
+    fast_c.x_mm = 46.0; /* 6 mm >= 4 mm before first VSync tick */
+    tpp_push_contacts(eng, t6 + 7000000ULL, t6 + 7000000ULL, &fast_c, 1);
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 0);
+
+    /* Circle back within 4 mm of touchdown; high-water max_travel_mm stays >= 4 mm. */
+    fast_c.x_mm = 42.0;
+    tpp_push_contacts(eng, t6 + 14000000ULL, t6 + 14000000ULL, &fast_c, 1);
+
+    tpp_contact_telemetry_t stale_empty_glass = {
+        .contact_id = 9501,
+        .flags = TPP_CONTACT_HAS_PRESSURE,
+        .sample_time_ns = t6 + 18000000ULL,
+        .pressure = 0.0,
+    };
+    tpp_push_contact_telemetry(eng, &stale_empty_glass, 1, &tel_batch);
+
+    /* First VSync + continued swipe must still emit normal pointer motion (not palm-locked). */
+    b = tick_vsync_at(eng, t6 + 24000000ULL);
+    fast_c.x_mm = 50.0;
+    tpp_push_contacts(eng, t6 + 28000000ULL, t6 + 28000000ULL, &fast_c, 1);
+    tpp_event_batch_t b2 = tick_vsync_at(eng, t6 + 40000000ULL);
+    /* Post-VSync stale arrival must also be ignored. */
+    stale_empty_glass.sample_time_ns = t6 + 42000000ULL;
+    tpp_push_contact_telemetry(eng, &stale_empty_glass, 1, &tel_batch);
+    fast_c.x_mm = 56.0;
+    tpp_push_contacts(eng, t6 + 46000000ULL, t6 + 46000000ULL, &fast_c, 1);
+    tpp_event_batch_t b3 = tick_vsync_at(eng, t6 + 56000000ULL);
+
+    double total_dx = 0.0;
+    const tpp_event_batch_t *batches[3] = { &b, &b2, &b3 };
+    for (int bi = 0; bi < 3; bi++) {
+        for (uint32_t ei = 0U; ei < batches[bi]->count; ei++) {
+            if (batches[bi]->events[ei].type == TPP_EVENT_POINTER_MOTION) {
+                total_dx += fabs(batches[bi]->events[ei].data.pointer_motion.dx);
+            }
+        }
+    }
+    TPP_CHECK(total_dx > 5.0);
+
+    uint32_t n_logs = tpp_engine_drain_logs(eng, log_recs, TPP_LOG_RING_CAPACITY, &log_dropped);
+    for (uint32_t i = 0U; i < n_logs; i++) {
+        TPP_CHECK(log_recs[i].kind != TPP_LOG_PALM_LOCKED);
+    }
+
+    /* 5b. Lift and reuse the same ID 9501 on a fresh stationary MAKE_TOUCH: palm lock works. */
+    tpp_push_contacts(eng, t6 + 64000000ULL, t6 + 64000000ULL, NULL, 0);
+    tick_vsync_at(eng, t6 + 76000000ULL);
+
+    uint64_t t7 = t6 + 120000000ULL;
+    tpp_contact_t reused_palm = tpp_make_contact(9501, TPP_CONTACT_MAKE_TOUCH, 40.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t7, t7, &reused_palm, 1);
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 1);
+
+    tpp_contact_telemetry_t stationary_palm = {
+        .contact_id = 9501,
+        .flags = TPP_CONTACT_HAS_PRESSURE,
+        .sample_time_ns = t7 + 10000000ULL,
+        .pressure = 0.0,
+    };
+    tpp_push_contact_telemetry(eng, &stationary_palm, 1, &tel_batch);
+    tick_vsync_at(eng, t7 + 20000000ULL);
+    reused_palm.state = TPP_CONTACT_TOUCHING;
+    reused_palm.x_mm = 50.0;
+    tpp_push_contacts(eng, t7 + 28000000ULL, t7 + 28000000ULL, &reused_palm, 1);
+    tpp_event_batch_t b_palm = tick_vsync_at(eng, t7 + 40000000ULL);
+    double palm_dx = 0.0;
+    for (uint32_t ei = 0U; ei < b_palm.count; ei++) {
+        if (b_palm.events[ei].type == TPP_EVENT_POINTER_MOTION) {
+            palm_dx += fabs(b_palm.events[ei].data.pointer_motion.dx);
+        }
+    }
+    TPP_CHECK_NEAR(palm_dx, 0.0, 1e-9);
+
+    int reused_palm_logs = 0;
+    n_logs = tpp_engine_drain_logs(eng, log_recs, TPP_LOG_RING_CAPACITY, &log_dropped);
+    for (uint32_t i = 0U; i < n_logs; i++) {
+        if (log_recs[i].kind == TPP_LOG_PALM_LOCKED && log_recs[i].contact_id == 9501) {
+            reused_palm_logs++;
+        }
+    }
+    TPP_CHECK_EQ_I64(reused_palm_logs, 1);
+
     tpp_engine_destroy(eng);
 }
 

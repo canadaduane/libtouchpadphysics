@@ -370,10 +370,7 @@ bool tpp_model_is_palm_by_metrics(const tpp_palm_params_t *palm,
                                   double major_mm,
                                   double pressure);
 void tpp_model_mark_contact_palm_locked(tpp_model_t *model, int32_t contact_id);
-bool tpp_model_contact_touchdown_pos(const tpp_model_t *model,
-                                     int32_t contact_id,
-                                     double *touch_x_mm_out,
-                                     double *touch_y_mm_out);
+bool tpp_model_has_contact(const tpp_model_t *model, int32_t contact_id);
 bool tpp_model_contact_is_tap_eligible(const tpp_model_t *model, int32_t contact_id);
 bool tpp_model_contact_is_not_palm_locked(const tpp_model_t *model, int32_t contact_id);
 int tpp_model_collect_palm_locked_ids(const tpp_model_t *model, int32_t *out_ids, int max_ids);

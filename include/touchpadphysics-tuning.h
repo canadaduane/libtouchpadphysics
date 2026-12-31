@@ -126,7 +126,7 @@ typedef struct {
 /* Async hardware telemetry demand and tap-verification timing ceilings. */
 typedef struct {
     double tap_verify_ceiling_s;      /* max grace wait from touchdown when tap_drag == false (default 0.080; 0 disables) */
-    double palm_verify_max_travel_mm; /* travel past which core stops requesting palm verify (default 4.0; 0 disables) */
+    double palm_verify_max_travel_mm; /* travel past which core skips async palm verification (default 4.0; 0 disables) */
     double palm_verify_deadline_s;    /* deadline from touchdown for resting-contact palm verify (default 0.500) */
 } tpp_telemetry_params_t;
 
