@@ -36,19 +36,19 @@ flowchart LR
 
 ## 1. Quick start for users and testers (COSMIC)
 
-If you are running `cosmic-comp` with `COSMIC_TOUCHPAD_ENGINE=tpp`, configure diagnostics through your session environment (for example `~/.config/environment.d/cosmic-touchpad.conf`), then log out and back in.
+If you are running `cosmic-comp` with `COSMIC_TOUCHPAD_ENGINE=tpp`, export the variables in your login shell profile (such as `~/.zprofile` or `~/.profile`, or a session wrapper sourced by your `wayland-sessions` launcher), then log out and back in. `/usr/bin/start-cosmic` launches `cosmic-session` and `cosmic-comp` directly through `${SHELL} -l`, so `~/.config/environment.d/` does not reach `cosmic-comp`.
 
-```ini
-COSMIC_TOUCHPAD_ENGINE=tpp
+```sh
+export COSMIC_TOUCHPAD_ENGINE=tpp
 
 # Decision logs in systemd-journald (defaults to warn when unset)
-COSMIC_TOUCHPAD_LOG=debug
+export COSMIC_TOUCHPAD_LOG=debug
 
 # Rolling in-RAM trace recorder in seconds (1/true/on = 300s, clamped to 10..3600)
-COSMIC_TOUCHPAD_TRACE=300
+export COSMIC_TOUCHPAD_TRACE=300
 
 # Optional output directory for dumped trace files (defaults to ~/touchpad-traces)
-# COSMIC_TOUCHPAD_TRACE_DIR=/path/to/traces
+# export COSMIC_TOUCHPAD_TRACE_DIR=/path/to/traces
 ```
 
 ### 1.1 Reading decision logs (`COSMIC_TOUCHPAD_LOG`)
@@ -65,13 +65,20 @@ Decision logging works in standard release builds of `cosmic-comp` without rebui
 View recent decision logs from the last 5 minutes:
 
 ```bash
-journalctl --user _COMM=cosmic-comp --since "5 minutes ago" -o short-precise | grep libtouchpadphysics
+journalctl --user _COMM=cosmic-comp --since "5 minutes ago" -o short-precise
+```
+
+`tracing-journald` stores `libtouchpadphysics::*` in the structured `TARGET` field rather than inside the message text, so filter by subsystem natively with `TARGET=` (do not pipe through `grep libtouchpadphysics`):
+
+```bash
+journalctl --user _COMM=cosmic-comp --since "5 minutes ago" -o short-precise \
+  TARGET=libtouchpadphysics::tap + TARGET=libtouchpadphysics::contacts + TARGET=libtouchpadphysics::assist
 ```
 
 Watch decision logs live in a terminal while reproducing an issue:
 
 ```bash
-journalctl --user -f _COMM=cosmic-comp -o short-precise | grep --line-buffered libtouchpadphysics
+journalctl --user -f _COMM=cosmic-comp -o short-precise
 ```
 
 ### 1.2 Capturing a raw trace on demand (`COSMIC_TOUCHPAD_TRACE`)
@@ -95,7 +102,7 @@ printf 'dump thumb graze while typing\n' | nc -U "$XDG_RUNTIME_DIR/cosmic-touchp
 The socket replies with the exact saved path:
 
 ```text
-OK /home/duane/touchpad-traces/tpp-trace-20261231-094512.jsonl
+OK /home/<user>/touchpad-traces/tpp-trace-20261231-094512.jsonl
 ```
 
 Triggering two dumps within 2 seconds returns `ERR rate_limited`. Back-to-back dumps never overwrite an existing file.
@@ -104,6 +111,14 @@ To save traces with a single keypress and see a desktop notification, bind a COS
 
 ```bash
 sh -c 'res=$(printf "dump\n" | nc -U "$XDG_RUNTIME_DIR/cosmic-touchpad-trace.sock"); notify-send "Touchpad trace" "$res"'
+```
+
+To confirm the running compositor picked up your variables and opened the socket after logging back in:
+
+```bash
+pid=$(pgrep -x cosmic-comp | head -n1)
+tr '\0' '\n' < "/proc/$pid/environ" | grep '^COSMIC_TOUCHPAD_'
+ls -l "$XDG_RUNTIME_DIR/cosmic-touchpad-trace.sock"
 ```
 
 ### 1.3 Privacy boundary
@@ -124,24 +139,25 @@ Trace files are designed to be safe to share on issue trackers.
 
 ### 2.1 Anatomy of a decision log line
 
-Each structured record formats as:
+In `cosmic-comp` (and Rust's `LogRecord::Display`), each message formats as:
 
 ```text
-[LEVEL][subsystem] kind cid=<contact_id> key=value ...
+cid=<contact_id> <kind> key=value ...
 ```
 
-- **`LEVEL`**: `ERROR`, `WARN`, `INFO`, `DEBUG`, or `TRACE`.
-- **`subsystem`**: `engine`, `contacts`, `scroll`, `tap`, `gesture`, or `assist`.
-- **`kind`**: discrete event name such as `tap_committed`, `palm_locked`, `telemetry_cleared`, `contact_promoted`, `dwt_suppressed`, or `assist_read_err`.
-- **`cid=<id>`**: per-touch tracking ID (omitted for global records such as `engine_reset` or `assist_backoff_changed`).
-- **`t_ns`** (logged as a structured field alongside `device` in `journald`): host `CLOCK_MONOTONIC` timestamp in nanoseconds.
+- **`cid=<id>`**: per-touch tracking ID (omitted for global records such as `mode_changed`, `engine_reset`, or `assist_backoff_changed`).
+- **`<kind>`**: discrete event name such as `tap_committed`, `palm_locked`, `telemetry_cleared`, `contact_promoted`, `dwt_suppressed`, or `assist_read_err`.
+- **`TARGET`, `LEVEL`, `DEVICE`, `T_NS`**: attached as structured `journald` fields (and as top-level JSON fields on `tpp_log` entries inside `.jsonl` traces), where `TARGET` is `libtouchpadphysics::<subsystem>` and `T_NS` is host `CLOCK_MONOTONIC` time in nanoseconds.
 
-Example sequence of an intentional tap verified early by PixArt hardware assist:
+(The C header formatter `tpp_log_record_format()` in Section 3.3 uses a `[LEVEL][subsystem] <kind> cid=<id> ...` prefix and prints booleans as `1`/`0` instead of `true`/`false`.)
+
+Example sequence from a live `cosmic-comp` session showing an intentional tap cleared by PixArt hardware assist:
 
 ```text
-[DEBUG][tap] tap_verify_wait cid=14 btn=0x110 deadline_ns=482194000000
-[DEBUG][contacts] telemetry_cleared cid=14 major=9.40 minor=6.80 pressure=0.612 x=54.20 y=39.10 flags=0xe age_ns=28400000 anchor=1
-[DEBUG][tap] tap_committed cid=14 path=early_release btn=0x110 fingers=1 verified=1 x=54.20 y=39.10 major=9.40 pressure=0.612 travel=0.18 duration=0.042s dt_since_key=none flags=0xe
+mode_changed IDLE->POINTER fingers=1
+cid=24 telemetry_cleared major=15.37 minor=13.55 pressure=1.023 x=55.91 y=33.57 flags=0xe age_ns=40217396 anchor=true
+mode_changed POINTER->IDLE fingers=0
+cid=24 tap_committed path=tapped_timeout btn=0x110 fingers=1 verified=true x=55.91 y=33.57 major=15.37 pressure=1.023 travel=0.11 duration=0.108s dt_since_key=26.663s flags=0xe
 ```
 
 ### 2.2 Diagnosing false-positive clicks and assist failures
@@ -150,13 +166,13 @@ Start at the unwanted `tap_committed` line (`cid=<id>`) and read the 2 to 5 line
 
 | Observed log sequence | Cause and what to inspect |
 | --- | --- |
-| `tap_verify_wait` -> `tap_committed path=verify_timeout verified=0` (optionally followed by `telemetry_cleared ... anchor=0` or `palm_locked async=1`) | Hardware assist did not answer before the verify deadline, so the tap failed open. Check `telemetry_window_changed`, `assist_read_err`, and `assist_backoff_changed`. |
-| `tap_verify_wait` -> `assist_read_ok ... targets=1 blobs=0 matched=0` -> `tap_committed path=verify_timeout verified=0` | The capacitance read succeeded, but no segmented blob matched the contact's `(x, y)` coordinates (`assist_read_ok` automatically promotes from `TRACE` to `DEBUG` whenever `matched < targets`). Capture a raw trace to inspect the 2D grid. |
-| `telemetry_cleared major=18.20 minor=11.40 pressure=0.310 ... anchor=1` -> `tap_committed path=early_release verified=1` | Hardware assist matched the contact, but its `major_mm` was below `palm.max_major_mm` (`22.0 mm`) and `pressure` was at least `palm.min_pressure` (`0.26`). Capture a raw trace to compare against real finger taps. |
+| `tap_verify_wait` -> `tap_committed path=verify_timeout verified=false` (optionally followed by `telemetry_cleared ... anchor=false` or `palm_locked async=true`) | Hardware assist did not answer before the verify deadline, so the tap failed open. Check `telemetry_window_changed`, `assist_read_err`, and `assist_backoff_changed`. |
+| `tap_verify_wait` -> `assist_read_ok ... targets=1 blobs=0 matched=0` -> `tap_committed path=verify_timeout verified=false` | The capacitance read succeeded, but no segmented blob matched the contact's `(x, y)` coordinates (`assist_read_ok` automatically promotes from `TRACE` to `DEBUG` whenever `matched < targets`). Capture a raw trace to inspect the 2D grid. |
+| `telemetry_cleared major=18.20 minor=11.40 pressure=0.310 ... anchor=true` -> `tap_committed path=early_release verified=true` | Hardware assist matched the contact, but its `major_mm` was below `palm.max_major_mm` (`22.0 mm`) and `pressure` was at least `palm.min_pressure` (`0.26`). Capture a raw trace to compare against real finger taps. |
 | `palm_locked reason=edge` (or `thumb_suppressed`) -> `contact_promoted reason=edge_escaped\|edge_paired\|thumb_cleared` -> `tap_committed` | The touch initially triggered non-sticky edge or thumb suppression, then escaped inward, paired within `pair_exempt_mm`, or left the thumb zone before lifting. |
 | `tap_committed ... dt_since_key=0.312s` or `dt_since_key=none` | The tap landed after `dwt_timeout_s` (`0.300 s` default) expired, or typing activity was not forwarded via `tpp_notify_typing_activity()`. |
 | `assist_probe_fail step=open errno=13` on attach | The user lacks read/write access to `/dev/hidraw*` (`EACCES`). Install the `udev` `uaccess` rule in [hardware-assist.md](hardware-assist.md#2-enabling-pixart-pixa3854-on-linux-framework-laptops). |
-| `assist_read_err reason=flock_busy` or `assist_backoff_changed in_backoff=1` | Another process holds the `hidraw` advisory lock or I2C feature reports are failing; the engine drops the tap-verify window to `0` until reads recover. |
+| `assist_read_err reason=flock_busy` or `assist_backoff_changed in_backoff=true` | Another process holds the `hidraw` advisory lock or I2C feature reports are failing; the engine drops the tap-verify window to `0` until reads recover. |
 
 ### 2.3 Inside a saved `.jsonl` trace file
 
@@ -169,7 +185,7 @@ Each line in `~/touchpad-traces/tpp-trace-*.jsonl` is one self-contained JSON ob
 {"type":"heatmap_frame","t_start_ns":482191500000,"t_end_ns":482219900000,"device":"event6","geom":{"rows":19,"cols":29,"width_mm":111.4,"height_mm":73.0,"origin_top_left":true},"rows_read":13,"decoded_cells":377,"is_reprobe":false,"n_blobs":1,"n_matched":1,"targets":[{"contact_id":14,"reason":"tap_verify","wanted_flags":14,"x_mm":54.2,"y_mm":39.1,"touchdown_ns":482191000000,"deadline_ns":482271000000}],"cells":[0,2,5,...]}
 {"type":"telemetry_applied","t_ns":482220100000,"device":"event6","items":[{"contact_id":14,"sample_time_ns":482219900000,"flags":14,"major_mm":9.4,"minor_mm":6.8,"orientation_rad":0.12,"pressure":0.612,"fw_palm":false}]}
 {"type":"tpp_events","t_ns":482220100000,"device":"event6","overflow":false,"events":[{"kind":"button","code":272,"pressed":true},{"kind":"button","code":272,"pressed":false}]}
-{"type":"tpp_log","t_ns":482220100000,"device":"event6","level":"DEBUG","subsystem":"tap","contact_id":14,"message":"[DEBUG][tap] tap_committed cid=14 ..."}
+{"type":"tpp_log","t_ns":482220100000,"device":"event6","level":"DEBUG","subsystem":"tap","contact_id":14,"message":"cid=14 tap_committed path=early_release btn=0x110 ..."}
 {"type":"marker","t_ns":482250000000,"event":"incident_dump","note":"thumb graze while typing"}
 ```
 
