@@ -28,6 +28,26 @@ static inline const char *tpp_log_palm_reason_name(uint32_t reason) {
     }
 }
 
+static inline const char *tpp_log_contact_promote_reason_name(uint32_t reason) {
+    switch (reason) {
+    case TPP_LOG_PROMOTE_EDGE_ESCAPED:  return "edge_escaped";
+    case TPP_LOG_PROMOTE_EDGE_PAIRED:   return "edge_paired";
+    case TPP_LOG_PROMOTE_THUMB_CLEARED: return "thumb_cleared";
+    default:                            return "unknown";
+    }
+}
+
+static inline const char *tpp_log_tap_commit_path_name(uint32_t path) {
+    switch (path) {
+    case TPP_LOG_TAP_COMMIT_IMMEDIATE:      return "immediate";
+    case TPP_LOG_TAP_COMMIT_EARLY_RELEASE:  return "early_release";
+    case TPP_LOG_TAP_COMMIT_VERIFY_TIMEOUT: return "verify_timeout";
+    case TPP_LOG_TAP_COMMIT_TAPPED_TIMEOUT: return "tapped_timeout";
+    case TPP_LOG_TAP_COMMIT_FLUSHED:        return "flushed";
+    default:                                return "unknown";
+    }
+}
+
 static inline const char *tpp_log_tap_cancel_reason_name(uint32_t reason) {
     switch (reason) {
     case TPP_LOG_TAP_CANCEL_PALM:       return "palm";
@@ -156,6 +176,27 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
                          rec->data.pair_span.dropped_contact_id,
                          rec->data.pair_span.kept_contact_id);
         break;
+    case TPP_LOG_TELEMETRY_CLEARED:
+        extra = snprintf(tail, rem,
+                         " major=%.2f minor=%.2f pressure=%.3f x=%.2f y=%.2f flags=0x%" PRIx32
+                         " age_ns=%" PRIu64 " anchor=%u",
+                         (double)rec->data.telemetry_cleared.major_mm,
+                         (double)rec->data.telemetry_cleared.minor_mm,
+                         (double)rec->data.telemetry_cleared.pressure,
+                         (double)rec->data.telemetry_cleared.x_mm,
+                         (double)rec->data.telemetry_cleared.y_mm,
+                         rec->data.telemetry_cleared.flags,
+                         rec->data.telemetry_cleared.age_ns,
+                         rec->data.telemetry_cleared.has_tap_anchor ? 1U : 0U);
+        break;
+    case TPP_LOG_CONTACT_PROMOTED:
+        extra = snprintf(tail, rem,
+                         " reason=%s x=%.2f y=%.2f flags=0x%" PRIx32,
+                         tpp_log_contact_promote_reason_name(rec->data.contact_promoted.reason),
+                         rec->data.contact_promoted.x_mm,
+                         rec->data.contact_promoted.y_mm,
+                         rec->data.contact_promoted.flags);
+        break;
     case TPP_LOG_TAP_CANCELLED:
         extra = snprintf(tail, rem,
                          " reason=%s fingers=%" PRIu32 " travel=%.2f duration=%.3fs",
@@ -165,11 +206,36 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
                          rec->data.tap_cancel.duration_s);
         break;
     case TPP_LOG_TAP_VERIFY_WAIT:
-    case TPP_LOG_TAP_EARLY_RELEASED:
         extra = snprintf(tail, rem, " btn=0x%" PRIx32 " deadline_ns=%" PRIu64,
                          rec->data.tap_verify.button_code,
                          rec->data.tap_verify.deadline_ns);
         break;
+    case TPP_LOG_TAP_COMMITTED: {
+        char dt_buf[32];
+        if (rec->data.tap_commit.has_last_key) {
+            (void)snprintf(dt_buf, sizeof(dt_buf), "%.3fs",
+                           (double)rec->data.tap_commit.dt_since_key_s);
+        } else {
+            (void)snprintf(dt_buf, sizeof(dt_buf), "none");
+        }
+        extra = snprintf(tail, rem,
+                         " path=%s btn=0x%" PRIx32 " fingers=%u verified=%u x=%.2f y=%.2f"
+                         " major=%.2f pressure=%.3f travel=%.2f duration=%.3fs"
+                         " dt_since_key=%s flags=0x%" PRIx32,
+                         tpp_log_tap_commit_path_name(rec->data.tap_commit.commit_path),
+                         rec->data.tap_commit.button_code,
+                         (unsigned)rec->data.tap_commit.fingers,
+                         rec->data.tap_commit.verified ? 1U : 0U,
+                         (double)rec->data.tap_commit.x_mm,
+                         (double)rec->data.tap_commit.y_mm,
+                         (double)rec->data.tap_commit.major_mm,
+                         (double)rec->data.tap_commit.pressure,
+                         (double)rec->data.tap_commit.travel_mm,
+                         (double)rec->data.tap_commit.duration_s,
+                         dt_buf,
+                         rec->data.tap_commit.flags);
+        break;
+    }
     case TPP_LOG_DWT_SUPPRESSED:
         extra = snprintf(tail, rem, " dt_since_key=%.3fs",
                          rec->data.dwt.dt_since_key_s);
@@ -217,18 +283,22 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
         break;
     case TPP_LOG_ASSIST_READ_OK:
         extra = snprintf(tail, rem,
-                         " dur_ns=%" PRIu64 " rows=%" PRIu32 " blobs=%" PRIu32 " matched=%" PRIu32,
+                         " dur_ns=%" PRIu64 " rows=%" PRIu32 " targets=%" PRIu32
+                         " blobs=%" PRIu32 " matched=%" PRIu32,
                          rec->data.assist_read.duration_ns,
                          rec->data.assist_read.rows_read,
+                         rec->data.assist_read.n_targets,
                          rec->data.assist_read.n_blobs,
                          rec->data.assist_read.n_matched);
         break;
     case TPP_LOG_ASSIST_READ_ERR:
         extra = snprintf(tail, rem,
-                         " reason=%s errno=%" PRId32 " dur_ns=%" PRIu64 " errors=%" PRIu32,
+                         " reason=%s errno=%" PRId32 " dur_ns=%" PRIu64
+                         " targets=%" PRIu32 " errors=%" PRIu32,
                          tpp_log_assist_err_reason_name(rec->data.assist_read.reason),
                          rec->data.assist_read.os_errno,
                          rec->data.assist_read.duration_ns,
+                         rec->data.assist_read.n_targets,
                          rec->data.assist_read.consecutive_errors);
         break;
     case TPP_LOG_ASSIST_BACKOFF_CHANGED:

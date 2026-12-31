@@ -58,24 +58,26 @@ typedef enum {
     TPP_LOG_PALM_LOCKED              = 5,
     TPP_LOG_THUMB_SUPPRESSED         = 6,
     TPP_LOG_PAIR_SPAN_DROPPED        = 7,
+    TPP_LOG_TELEMETRY_CLEARED        = 8,
+    TPP_LOG_CONTACT_PROMOTED         = 9,
     /* TAP */
-    TPP_LOG_TAP_CANCELLED            = 8,
-    TPP_LOG_TAP_VERIFY_WAIT          = 9,
-    TPP_LOG_TAP_EARLY_RELEASED       = 10,
-    TPP_LOG_DWT_SUPPRESSED           = 11,
+    TPP_LOG_TAP_CANCELLED            = 10,
+    TPP_LOG_TAP_VERIFY_WAIT          = 11,
+    TPP_LOG_TAP_COMMITTED            = 12,
+    TPP_LOG_DWT_SUPPRESSED           = 13,
     /* SCROLL */
-    TPP_LOG_MODE_CHANGED             = 12,
-    TPP_LOG_SCROLL_MOMENTUM_LAUNCH   = 13,
-    TPP_LOG_SCROLL_MOMENTUM_CANCEL   = 14,
+    TPP_LOG_MODE_CHANGED             = 14,
+    TPP_LOG_SCROLL_MOMENTUM_LAUNCH   = 15,
+    TPP_LOG_SCROLL_MOMENTUM_CANCEL   = 16,
     /* GESTURE */
-    TPP_LOG_PINCH_CLASSIFIED         = 15,
-    TPP_LOG_MULTIFINGER_DRAG_STATE   = 16,
+    TPP_LOG_PINCH_CLASSIFIED         = 17,
+    TPP_LOG_MULTIFINGER_DRAG_STATE   = 18,
     /* ASSIST */
-    TPP_LOG_ASSIST_PROBE_FAIL        = 17,
-    TPP_LOG_ASSIST_READ_OK           = 18,
-    TPP_LOG_ASSIST_READ_ERR          = 19,
-    TPP_LOG_ASSIST_BACKOFF_CHANGED   = 20,
-    TPP_LOG_ASSIST_REPROBE           = 21
+    TPP_LOG_ASSIST_PROBE_FAIL        = 19,
+    TPP_LOG_ASSIST_READ_OK           = 20,
+    TPP_LOG_ASSIST_READ_ERR          = 21,
+    TPP_LOG_ASSIST_BACKOFF_CHANGED   = 22,
+    TPP_LOG_ASSIST_REPROBE           = 23
 } tpp_log_kind_t;
 
 typedef enum {
@@ -87,6 +89,20 @@ typedef enum {
     TPP_LOG_PALM_REASON_THUMB_RESTING    = 6,
     TPP_LOG_PALM_REASON_THUMB_SOFTBUTTON = 7
 } tpp_log_palm_reason_t;
+
+typedef enum {
+    TPP_LOG_PROMOTE_EDGE_ESCAPED  = 1,
+    TPP_LOG_PROMOTE_EDGE_PAIRED   = 2,
+    TPP_LOG_PROMOTE_THUMB_CLEARED = 3
+} tpp_log_contact_promote_reason_t;
+
+typedef enum {
+    TPP_LOG_TAP_COMMIT_IMMEDIATE      = 1,
+    TPP_LOG_TAP_COMMIT_EARLY_RELEASE  = 2,
+    TPP_LOG_TAP_COMMIT_VERIFY_TIMEOUT = 3,
+    TPP_LOG_TAP_COMMIT_TAPPED_TIMEOUT = 4,
+    TPP_LOG_TAP_COMMIT_FLUSHED        = 5
+} tpp_log_tap_commit_path_t;
 
 typedef enum {
     TPP_LOG_TAP_CANCEL_PALM       = 1,
@@ -170,6 +186,25 @@ typedef struct {
 } tpp_log_pair_span_t;
 
 typedef struct {
+    uint64_t age_ns;             /* sample_time_ns - touchdown_t_ns, or 0 if unknown */
+    float major_mm;
+    float minor_mm;
+    float pressure;
+    float x_mm;                  /* live or touchdown x_mm */
+    float y_mm;                  /* live or touchdown y_mm */
+    uint32_t flags;              /* sanitized tpp_contact_flags_t */
+    bool has_tap_anchor;         /* true if contact_id is still anchored in tap_click */
+    uint8_t reserved[7];         /* always 0 */
+} tpp_log_telemetry_cleared_t;
+
+typedef struct {
+    double x_mm;
+    double y_mm;
+    uint32_t reason;             /* tpp_log_contact_promote_reason_t */
+    uint32_t flags;              /* tpp_contact_flags_t */
+} tpp_log_contact_promoted_t;
+
+typedef struct {
     double travel_mm;
     double duration_s;
     uint32_t reason;             /* tpp_log_tap_cancel_reason_t */
@@ -181,6 +216,22 @@ typedef struct {
     uint32_t button_code;        /* TPP_BTN_LEFT / RIGHT / MIDDLE */
     uint32_t reserved;           /* always 0 */
 } tpp_log_tap_verify_t;
+
+typedef struct {
+    float x_mm;                  /* primary anchor touchdown x_mm */
+    float y_mm;                  /* primary anchor touchdown y_mm */
+    float major_mm;              /* peak major_mm (HAS_ELLIPSE) or peak size (HAS_SIZE) */
+    float pressure;              /* peak pressure (HAS_PRESSURE) */
+    float travel_mm;             /* max anchor travel across the tap */
+    float duration_s;            /* contact duration from touchdown to lift */
+    float dt_since_key_s;        /* seconds since last key at touchdown (0.0f if !has_last_key) */
+    uint32_t flags;              /* union of tpp_contact_flags_t seen on primary anchor */
+    uint32_t button_code;        /* TPP_BTN_LEFT / RIGHT / MIDDLE */
+    uint8_t commit_path;         /* tpp_log_tap_commit_path_t */
+    uint8_t fingers;             /* tap finger count */
+    bool verified;               /* true when all anchors were verified (native or assist) */
+    bool has_last_key;           /* true when dt_since_key_s holds a real keystroke delta */
+} tpp_log_tap_commit_t;
 
 typedef struct {
     double dt_since_key_s;
@@ -227,6 +278,8 @@ typedef struct {
     uint32_t n_blobs;
     uint32_t n_matched;
     uint32_t consecutive_errors;
+    uint32_t n_targets;          /* requested targets on READ_OK and READ_ERR */
+    uint32_t reserved;           /* always 0 */
 } tpp_log_assist_read_t;
 
 typedef struct {
@@ -245,8 +298,11 @@ typedef union {
     tpp_log_telemetry_window_t telemetry_window;
     tpp_log_palm_t palm;
     tpp_log_pair_span_t pair_span;
+    tpp_log_telemetry_cleared_t telemetry_cleared;
+    tpp_log_contact_promoted_t contact_promoted;
     tpp_log_tap_cancel_t tap_cancel;
     tpp_log_tap_verify_t tap_verify;
+    tpp_log_tap_commit_t tap_commit;
     tpp_log_dwt_t dwt;
     tpp_log_state_change_t state_change;
     tpp_log_momentum_t momentum;
@@ -301,6 +357,23 @@ _Static_assert(offsetof(tpp_log_pair_span_t, max_span_mm) == 8, "tpp_log_pair_sp
 _Static_assert(offsetof(tpp_log_pair_span_t, dropped_contact_id) == 16, "tpp_log_pair_span_t.dropped_contact_id");
 _Static_assert(offsetof(tpp_log_pair_span_t, kept_contact_id) == 20, "tpp_log_pair_span_t.kept_contact_id");
 
+_Static_assert(sizeof(tpp_log_telemetry_cleared_t) == 40, "tpp_log_telemetry_cleared_t size");
+_Static_assert(offsetof(tpp_log_telemetry_cleared_t, age_ns) == 0, "tpp_log_telemetry_cleared_t.age_ns");
+_Static_assert(offsetof(tpp_log_telemetry_cleared_t, major_mm) == 8, "tpp_log_telemetry_cleared_t.major_mm");
+_Static_assert(offsetof(tpp_log_telemetry_cleared_t, minor_mm) == 12, "tpp_log_telemetry_cleared_t.minor_mm");
+_Static_assert(offsetof(tpp_log_telemetry_cleared_t, pressure) == 16, "tpp_log_telemetry_cleared_t.pressure");
+_Static_assert(offsetof(tpp_log_telemetry_cleared_t, x_mm) == 20, "tpp_log_telemetry_cleared_t.x_mm");
+_Static_assert(offsetof(tpp_log_telemetry_cleared_t, y_mm) == 24, "tpp_log_telemetry_cleared_t.y_mm");
+_Static_assert(offsetof(tpp_log_telemetry_cleared_t, flags) == 28, "tpp_log_telemetry_cleared_t.flags");
+_Static_assert(offsetof(tpp_log_telemetry_cleared_t, has_tap_anchor) == 32, "tpp_log_telemetry_cleared_t.has_tap_anchor");
+_Static_assert(offsetof(tpp_log_telemetry_cleared_t, reserved) == 33, "tpp_log_telemetry_cleared_t.reserved");
+
+_Static_assert(sizeof(tpp_log_contact_promoted_t) == 24, "tpp_log_contact_promoted_t size");
+_Static_assert(offsetof(tpp_log_contact_promoted_t, x_mm) == 0, "tpp_log_contact_promoted_t.x_mm");
+_Static_assert(offsetof(tpp_log_contact_promoted_t, y_mm) == 8, "tpp_log_contact_promoted_t.y_mm");
+_Static_assert(offsetof(tpp_log_contact_promoted_t, reason) == 16, "tpp_log_contact_promoted_t.reason");
+_Static_assert(offsetof(tpp_log_contact_promoted_t, flags) == 20, "tpp_log_contact_promoted_t.flags");
+
 _Static_assert(sizeof(tpp_log_tap_cancel_t) == 24, "tpp_log_tap_cancel_t size");
 _Static_assert(offsetof(tpp_log_tap_cancel_t, travel_mm) == 0, "tpp_log_tap_cancel_t.travel_mm");
 _Static_assert(offsetof(tpp_log_tap_cancel_t, duration_s) == 8, "tpp_log_tap_cancel_t.duration_s");
@@ -311,6 +384,21 @@ _Static_assert(sizeof(tpp_log_tap_verify_t) == 16, "tpp_log_tap_verify_t size");
 _Static_assert(offsetof(tpp_log_tap_verify_t, deadline_ns) == 0, "tpp_log_tap_verify_t.deadline_ns");
 _Static_assert(offsetof(tpp_log_tap_verify_t, button_code) == 8, "tpp_log_tap_verify_t.button_code");
 _Static_assert(offsetof(tpp_log_tap_verify_t, reserved) == 12, "tpp_log_tap_verify_t.reserved");
+
+_Static_assert(sizeof(tpp_log_tap_commit_t) == 40, "tpp_log_tap_commit_t size");
+_Static_assert(offsetof(tpp_log_tap_commit_t, x_mm) == 0, "tpp_log_tap_commit_t.x_mm");
+_Static_assert(offsetof(tpp_log_tap_commit_t, y_mm) == 4, "tpp_log_tap_commit_t.y_mm");
+_Static_assert(offsetof(tpp_log_tap_commit_t, major_mm) == 8, "tpp_log_tap_commit_t.major_mm");
+_Static_assert(offsetof(tpp_log_tap_commit_t, pressure) == 12, "tpp_log_tap_commit_t.pressure");
+_Static_assert(offsetof(tpp_log_tap_commit_t, travel_mm) == 16, "tpp_log_tap_commit_t.travel_mm");
+_Static_assert(offsetof(tpp_log_tap_commit_t, duration_s) == 20, "tpp_log_tap_commit_t.duration_s");
+_Static_assert(offsetof(tpp_log_tap_commit_t, dt_since_key_s) == 24, "tpp_log_tap_commit_t.dt_since_key_s");
+_Static_assert(offsetof(tpp_log_tap_commit_t, flags) == 28, "tpp_log_tap_commit_t.flags");
+_Static_assert(offsetof(tpp_log_tap_commit_t, button_code) == 32, "tpp_log_tap_commit_t.button_code");
+_Static_assert(offsetof(tpp_log_tap_commit_t, commit_path) == 36, "tpp_log_tap_commit_t.commit_path");
+_Static_assert(offsetof(tpp_log_tap_commit_t, fingers) == 37, "tpp_log_tap_commit_t.fingers");
+_Static_assert(offsetof(tpp_log_tap_commit_t, verified) == 38, "tpp_log_tap_commit_t.verified");
+_Static_assert(offsetof(tpp_log_tap_commit_t, has_last_key) == 39, "tpp_log_tap_commit_t.has_last_key");
 
 _Static_assert(sizeof(tpp_log_dwt_t) == 8, "tpp_log_dwt_t size");
 _Static_assert(offsetof(tpp_log_dwt_t, dt_since_key_s) == 0, "tpp_log_dwt_t.dt_since_key_s");
@@ -344,7 +432,7 @@ _Static_assert(offsetof(tpp_log_assist_probe_t, rows) == 12, "tpp_log_assist_pro
 _Static_assert(offsetof(tpp_log_assist_probe_t, cols) == 16, "tpp_log_assist_probe_t.cols");
 _Static_assert(offsetof(tpp_log_assist_probe_t, reserved) == 20, "tpp_log_assist_probe_t.reserved");
 
-_Static_assert(sizeof(tpp_log_assist_read_t) == 32, "tpp_log_assist_read_t size");
+_Static_assert(sizeof(tpp_log_assist_read_t) == 40, "tpp_log_assist_read_t size");
 _Static_assert(offsetof(tpp_log_assist_read_t, duration_ns) == 0, "tpp_log_assist_read_t.duration_ns");
 _Static_assert(offsetof(tpp_log_assist_read_t, reason) == 8, "tpp_log_assist_read_t.reason");
 _Static_assert(offsetof(tpp_log_assist_read_t, os_errno) == 12, "tpp_log_assist_read_t.os_errno");
@@ -352,6 +440,8 @@ _Static_assert(offsetof(tpp_log_assist_read_t, rows_read) == 16, "tpp_log_assist
 _Static_assert(offsetof(tpp_log_assist_read_t, n_blobs) == 20, "tpp_log_assist_read_t.n_blobs");
 _Static_assert(offsetof(tpp_log_assist_read_t, n_matched) == 24, "tpp_log_assist_read_t.n_matched");
 _Static_assert(offsetof(tpp_log_assist_read_t, consecutive_errors) == 28, "tpp_log_assist_read_t.consecutive_errors");
+_Static_assert(offsetof(tpp_log_assist_read_t, n_targets) == 32, "tpp_log_assist_read_t.n_targets");
+_Static_assert(offsetof(tpp_log_assist_read_t, reserved) == 36, "tpp_log_assist_read_t.reserved");
 
 _Static_assert(sizeof(tpp_log_assist_backoff_t) == 16, "tpp_log_assist_backoff_t size");
 _Static_assert(offsetof(tpp_log_assist_backoff_t, backoff_ns) == 0, "tpp_log_assist_backoff_t.backoff_ns");

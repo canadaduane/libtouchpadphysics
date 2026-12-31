@@ -62,6 +62,8 @@ typedef struct {
     const int32_t *palm_locked_ids;
     int n_palm_locked;
     uint64_t verify_window_ns;
+    bool has_last_key;
+    double dt_since_key_s;
 } tpp_tap_frame_ctx_t;
 
 typedef struct {
@@ -100,6 +102,8 @@ typedef struct {
     uint32_t verify_button_code;
     int max_fingers;
     int n_anchors;
+    bool touchdown_has_last_key;
+    float touchdown_dt_since_key_s;
     tpp_tap_anchor_t anchors[TPP_MAX_CONTACTS];
     uint32_t held_virtual_for_phys[TPP_PHYS_BTN_COUNT]; /* indexed by TPP_PHYS_BTN_* */
     tpp_middle_emu_state_t middle_emu_state;
@@ -150,12 +154,15 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
                                    tpp_event_button_t *out_btns,
                                    int max_btns);
 
-/* Apply async hardware telemetry for an anchored contact (cancel palm or early-release verified tap). */
+/* Apply async hardware telemetry for an anchored contact (cancel palm or early-release verified tap).
+ * Optional `telemetry` carries sanitized metrics (flags, major_mm, pressure) to merge on clearance.
+ */
 int tpp_tap_click_on_telemetry(tpp_tap_click_t *tap,
                                uint64_t sample_time_ns,
                                int32_t contact_id,
                                bool is_palm,
                                bool has_live_non_palm,
+                               const tpp_contact_telemetry_t *telemetry,
                                tpp_event_button_t *out_btns,
                                int max_btns);
 

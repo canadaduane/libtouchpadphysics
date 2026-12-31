@@ -693,6 +693,8 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
         .palm_locked_ids = palm_locked_ids,
         .n_palm_locked = n_palm_locked,
         .verify_window_ns = engine->active_verify_window_ns,
+        .has_last_key = engine->has_last_key,
+        .dt_since_key_s = engine->has_last_key ? tpp_ns_diff_s(t_ns, engine->last_key_ns) : 0.0,
     };
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
     int n_btns = tpp_tap_click_step_contacts(&engine->tap_click,
@@ -1469,12 +1471,15 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
         }
 
         bool has_other_live_non_palm = has_other_live_non_palm_contact(engine, it->contact_id);
+        tpp_contact_telemetry_t sanitized = *it;
+        sanitized.flags = flags;
         tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
         int n_btns = tpp_tap_click_on_telemetry(&engine->tap_click,
                                                 it->sample_time_ns,
                                                 it->contact_id,
                                                 is_palm,
                                                 has_other_live_non_palm,
+                                                &sanitized,
                                                 btns,
                                                 TPP_ENGINE_MAX_STEP_BUTTONS);
         batch_emit_buttons(engine, out, btns, n_btns);

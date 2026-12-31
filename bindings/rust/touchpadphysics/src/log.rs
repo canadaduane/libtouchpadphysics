@@ -126,6 +126,30 @@ c_str_enum! {
 }
 
 c_str_enum! {
+    /// Reason a previously suppressed edge-palm or thumb contact promoted back to active.
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum ContactPromoteReason {
+        EdgeEscaped = sys::TPP_LOG_PROMOTE_EDGE_ESCAPED => "edge_escaped",
+        EdgePaired = sys::TPP_LOG_PROMOTE_EDGE_PAIRED => "edge_paired",
+        ThumbCleared = sys::TPP_LOG_PROMOTE_THUMB_CLEARED => "thumb_cleared",
+    }
+}
+
+c_str_enum! {
+    /// Path by which a tap click committed in [`LogPayload::TapCommitted`].
+    #[non_exhaustive]
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    pub enum TapCommitPath {
+        Immediate = sys::TPP_LOG_TAP_COMMIT_IMMEDIATE => "immediate",
+        EarlyRelease = sys::TPP_LOG_TAP_COMMIT_EARLY_RELEASE => "early_release",
+        VerifyTimeout = sys::TPP_LOG_TAP_COMMIT_VERIFY_TIMEOUT => "verify_timeout",
+        TappedTimeout = sys::TPP_LOG_TAP_COMMIT_TAPPED_TIMEOUT => "tapped_timeout",
+        Flushed = sys::TPP_LOG_TAP_COMMIT_FLUSHED => "flushed",
+    }
+}
+
+c_str_enum! {
     /// Reason a pending tap or tap-drag was cancelled.
     #[non_exhaustive]
     #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -236,6 +260,22 @@ pub enum LogPayload {
         dropped_contact_id: i32,
         kept_contact_id: i32,
     },
+    TelemetryCleared {
+        age_ns: u64,
+        major_mm: f32,
+        minor_mm: f32,
+        pressure: f32,
+        x_mm: f32,
+        y_mm: f32,
+        flags: ContactFlags,
+        has_tap_anchor: bool,
+    },
+    ContactPromoted {
+        reason: Option<ContactPromoteReason>,
+        x_mm: f64,
+        y_mm: f64,
+        flags: ContactFlags,
+    },
     TapCancelled {
         reason: Option<TapCancelReason>,
         travel_mm: f64,
@@ -246,9 +286,19 @@ pub enum LogPayload {
         deadline_ns: u64,
         button_code: u32,
     },
-    TapEarlyReleased {
-        deadline_ns: u64,
+    TapCommitted {
+        commit_path: Option<TapCommitPath>,
         button_code: u32,
+        fingers: u8,
+        verified: bool,
+        x_mm: f32,
+        y_mm: f32,
+        major_mm: f32,
+        pressure: f32,
+        travel_mm: f32,
+        duration_s: f32,
+        dt_since_key_s: Option<f32>,
+        flags: ContactFlags,
     },
     DwtSuppressed {
         dt_since_key_s: f64,
@@ -291,6 +341,7 @@ pub enum LogPayload {
     AssistReadOk {
         duration_ns: u64,
         rows_read: u32,
+        n_targets: u32,
         n_blobs: u32,
         n_matched: u32,
     },
@@ -298,6 +349,7 @@ pub enum LogPayload {
         reason: Option<AssistErrorReason>,
         os_errno: i32,
         duration_ns: u64,
+        n_targets: u32,
         consecutive_errors: u32,
     },
     AssistBackoffChanged {
@@ -386,6 +438,28 @@ impl LogRecord {
                         kept_contact_id: ps.kept_contact_id,
                     }
                 }
+                sys::TPP_LOG_TELEMETRY_CLEARED => {
+                    let tc = raw.data.telemetry_cleared;
+                    LogPayload::TelemetryCleared {
+                        age_ns: tc.age_ns,
+                        major_mm: tc.major_mm,
+                        minor_mm: tc.minor_mm,
+                        pressure: tc.pressure,
+                        x_mm: tc.x_mm,
+                        y_mm: tc.y_mm,
+                        flags: ContactFlags::from_bits(tc.flags),
+                        has_tap_anchor: tc.has_tap_anchor,
+                    }
+                }
+                sys::TPP_LOG_CONTACT_PROMOTED => {
+                    let cp = raw.data.contact_promoted;
+                    LogPayload::ContactPromoted {
+                        reason: ContactPromoteReason::from_raw(cp.reason),
+                        x_mm: cp.x_mm,
+                        y_mm: cp.y_mm,
+                        flags: ContactFlags::from_bits(cp.flags),
+                    }
+                }
                 sys::TPP_LOG_TAP_CANCELLED => {
                     let tc = raw.data.tap_cancel;
                     LogPayload::TapCancelled {
@@ -402,11 +476,21 @@ impl LogRecord {
                         button_code: tv.button_code,
                     }
                 }
-                sys::TPP_LOG_TAP_EARLY_RELEASED => {
-                    let tv = raw.data.tap_verify;
-                    LogPayload::TapEarlyReleased {
-                        deadline_ns: tv.deadline_ns,
-                        button_code: tv.button_code,
+                sys::TPP_LOG_TAP_COMMITTED => {
+                    let tc = raw.data.tap_commit;
+                    LogPayload::TapCommitted {
+                        commit_path: TapCommitPath::from_raw(tc.commit_path as u32),
+                        button_code: tc.button_code,
+                        fingers: tc.fingers,
+                        verified: tc.verified,
+                        x_mm: tc.x_mm,
+                        y_mm: tc.y_mm,
+                        major_mm: tc.major_mm,
+                        pressure: tc.pressure,
+                        travel_mm: tc.travel_mm,
+                        duration_s: tc.duration_s,
+                        dt_since_key_s: tc.has_last_key.then_some(tc.dt_since_key_s),
+                        flags: ContactFlags::from_bits(tc.flags),
                     }
                 }
                 sys::TPP_LOG_DWT_SUPPRESSED => LogPayload::DwtSuppressed {
@@ -472,6 +556,7 @@ impl LogRecord {
                     LogPayload::AssistReadOk {
                         duration_ns: ar.duration_ns,
                         rows_read: ar.rows_read,
+                        n_targets: ar.n_targets,
                         n_blobs: ar.n_blobs,
                         n_matched: ar.n_matched,
                     }
@@ -482,6 +567,7 @@ impl LogRecord {
                         reason: AssistErrorReason::from_raw(ar.reason),
                         os_errno: ar.os_errno,
                         duration_ns: ar.duration_ns,
+                        n_targets: ar.n_targets,
                         consecutive_errors: ar.consecutive_errors,
                     }
                 }
@@ -565,6 +651,31 @@ impl fmt::Display for LogRecord {
                 f,
                 "pair_span_dropped span={span_mm:.2} max={max_span_mm:.2} dropped={dropped_contact_id} kept={kept_contact_id}"
             ),
+            LogPayload::TelemetryCleared {
+                age_ns,
+                major_mm,
+                minor_mm,
+                pressure,
+                x_mm,
+                y_mm,
+                flags,
+                has_tap_anchor,
+            } => write!(
+                f,
+                "telemetry_cleared major={major_mm:.2} minor={minor_mm:.2} pressure={pressure:.3} x={x_mm:.2} y={y_mm:.2} flags={:#x} age_ns={age_ns} anchor={has_tap_anchor}",
+                flags.bits()
+            ),
+            LogPayload::ContactPromoted {
+                reason,
+                x_mm,
+                y_mm,
+                flags,
+            } => write!(
+                f,
+                "contact_promoted reason={} x={x_mm:.2} y={y_mm:.2} flags={:#x}",
+                reason.map_or("unknown", ContactPromoteReason::as_str),
+                flags.bits()
+            ),
             LogPayload::TapCancelled {
                 reason,
                 travel_mm,
@@ -582,13 +693,32 @@ impl fmt::Display for LogRecord {
                 f,
                 "tap_verify_wait btn={button_code:#x} deadline_ns={deadline_ns}"
             ),
-            LogPayload::TapEarlyReleased {
-                deadline_ns,
+            LogPayload::TapCommitted {
+                commit_path,
                 button_code,
-            } => write!(
-                f,
-                "tap_early_released btn={button_code:#x} deadline_ns={deadline_ns}"
-            ),
+                fingers,
+                verified,
+                x_mm,
+                y_mm,
+                major_mm,
+                pressure,
+                travel_mm,
+                duration_s,
+                dt_since_key_s,
+                flags,
+            } => {
+                write!(
+                    f,
+                    "tap_committed path={} btn={button_code:#x} fingers={fingers} verified={verified} x={x_mm:.2} y={y_mm:.2} major={major_mm:.2} pressure={pressure:.3} travel={travel_mm:.2} duration={duration_s:.3}s",
+                    commit_path.map_or("unknown", TapCommitPath::as_str)
+                )?;
+                if let Some(dt) = dt_since_key_s {
+                    write!(f, " dt_since_key={dt:.3}s")?;
+                } else {
+                    f.write_str(" dt_since_key=none")?;
+                }
+                write!(f, " flags={:#x}", flags.bits())
+            }
             LogPayload::DwtSuppressed { dt_since_key_s } => {
                 write!(f, "dwt_suppressed dt_since_key={dt_since_key_s:.3}s")
             }
@@ -638,20 +768,22 @@ impl fmt::Display for LogRecord {
             LogPayload::AssistReadOk {
                 duration_ns,
                 rows_read,
+                n_targets,
                 n_blobs,
                 n_matched,
             } => write!(
                 f,
-                "assist_read_ok dur_ns={duration_ns} rows={rows_read} blobs={n_blobs} matched={n_matched}"
+                "assist_read_ok dur_ns={duration_ns} rows={rows_read} targets={n_targets} blobs={n_blobs} matched={n_matched}"
             ),
             LogPayload::AssistReadErr {
                 reason,
                 os_errno,
                 duration_ns,
+                n_targets,
                 consecutive_errors,
             } => write!(
                 f,
-                "assist_read_err reason={} errno={os_errno} dur_ns={duration_ns} errors={consecutive_errors}",
+                "assist_read_err reason={} errno={os_errno} dur_ns={duration_ns} targets={n_targets} errors={consecutive_errors}",
                 reason.map_or("unknown", AssistErrorReason::as_str)
             ),
             LogPayload::AssistBackoffChanged {

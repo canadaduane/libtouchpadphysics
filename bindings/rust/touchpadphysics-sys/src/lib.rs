@@ -73,20 +73,22 @@ pub const TPP_LOG_ENGINE_RESET: u32 = 4;
 pub const TPP_LOG_PALM_LOCKED: u32 = 5;
 pub const TPP_LOG_THUMB_SUPPRESSED: u32 = 6;
 pub const TPP_LOG_PAIR_SPAN_DROPPED: u32 = 7;
-pub const TPP_LOG_TAP_CANCELLED: u32 = 8;
-pub const TPP_LOG_TAP_VERIFY_WAIT: u32 = 9;
-pub const TPP_LOG_TAP_EARLY_RELEASED: u32 = 10;
-pub const TPP_LOG_DWT_SUPPRESSED: u32 = 11;
-pub const TPP_LOG_MODE_CHANGED: u32 = 12;
-pub const TPP_LOG_SCROLL_MOMENTUM_LAUNCH: u32 = 13;
-pub const TPP_LOG_SCROLL_MOMENTUM_CANCEL: u32 = 14;
-pub const TPP_LOG_PINCH_CLASSIFIED: u32 = 15;
-pub const TPP_LOG_MULTIFINGER_DRAG_STATE: u32 = 16;
-pub const TPP_LOG_ASSIST_PROBE_FAIL: u32 = 17;
-pub const TPP_LOG_ASSIST_READ_OK: u32 = 18;
-pub const TPP_LOG_ASSIST_READ_ERR: u32 = 19;
-pub const TPP_LOG_ASSIST_BACKOFF_CHANGED: u32 = 20;
-pub const TPP_LOG_ASSIST_REPROBE: u32 = 21;
+pub const TPP_LOG_TELEMETRY_CLEARED: u32 = 8;
+pub const TPP_LOG_CONTACT_PROMOTED: u32 = 9;
+pub const TPP_LOG_TAP_CANCELLED: u32 = 10;
+pub const TPP_LOG_TAP_VERIFY_WAIT: u32 = 11;
+pub const TPP_LOG_TAP_COMMITTED: u32 = 12;
+pub const TPP_LOG_DWT_SUPPRESSED: u32 = 13;
+pub const TPP_LOG_MODE_CHANGED: u32 = 14;
+pub const TPP_LOG_SCROLL_MOMENTUM_LAUNCH: u32 = 15;
+pub const TPP_LOG_SCROLL_MOMENTUM_CANCEL: u32 = 16;
+pub const TPP_LOG_PINCH_CLASSIFIED: u32 = 17;
+pub const TPP_LOG_MULTIFINGER_DRAG_STATE: u32 = 18;
+pub const TPP_LOG_ASSIST_PROBE_FAIL: u32 = 19;
+pub const TPP_LOG_ASSIST_READ_OK: u32 = 20;
+pub const TPP_LOG_ASSIST_READ_ERR: u32 = 21;
+pub const TPP_LOG_ASSIST_BACKOFF_CHANGED: u32 = 22;
+pub const TPP_LOG_ASSIST_REPROBE: u32 = 23;
 
 pub const TPP_LOG_PALM_REASON_EDGE: u32 = 1;
 pub const TPP_LOG_PALM_REASON_SIZE: u32 = 2;
@@ -95,6 +97,16 @@ pub const TPP_LOG_PALM_REASON_PRESSURE: u32 = 4;
 pub const TPP_LOG_PALM_REASON_FW_PALM: u32 = 5;
 pub const TPP_LOG_PALM_REASON_THUMB_RESTING: u32 = 6;
 pub const TPP_LOG_PALM_REASON_THUMB_SOFTBUTTON: u32 = 7;
+
+pub const TPP_LOG_PROMOTE_EDGE_ESCAPED: u32 = 1;
+pub const TPP_LOG_PROMOTE_EDGE_PAIRED: u32 = 2;
+pub const TPP_LOG_PROMOTE_THUMB_CLEARED: u32 = 3;
+
+pub const TPP_LOG_TAP_COMMIT_IMMEDIATE: u32 = 1;
+pub const TPP_LOG_TAP_COMMIT_EARLY_RELEASE: u32 = 2;
+pub const TPP_LOG_TAP_COMMIT_VERIFY_TIMEOUT: u32 = 3;
+pub const TPP_LOG_TAP_COMMIT_TAPPED_TIMEOUT: u32 = 4;
+pub const TPP_LOG_TAP_COMMIT_FLUSHED: u32 = 5;
 
 pub const TPP_LOG_TAP_CANCEL_PALM: u32 = 1;
 pub const TPP_LOG_TAP_CANCEL_ASYNC_PALM: u32 = 2;
@@ -517,6 +529,29 @@ pub struct tpp_log_pair_span_t {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_log_telemetry_cleared_t {
+    pub age_ns: u64,
+    pub major_mm: f32,
+    pub minor_mm: f32,
+    pub pressure: f32,
+    pub x_mm: f32,
+    pub y_mm: f32,
+    pub flags: u32,
+    pub has_tap_anchor: bool,
+    pub reserved: [u8; 7],
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_log_contact_promoted_t {
+    pub x_mm: f64,
+    pub y_mm: f64,
+    pub reason: u32,
+    pub flags: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
 pub struct tpp_log_tap_cancel_t {
     pub travel_mm: f64,
     pub duration_s: f64,
@@ -530,6 +565,24 @@ pub struct tpp_log_tap_verify_t {
     pub deadline_ns: u64,
     pub button_code: u32,
     pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct tpp_log_tap_commit_t {
+    pub x_mm: f32,
+    pub y_mm: f32,
+    pub major_mm: f32,
+    pub pressure: f32,
+    pub travel_mm: f32,
+    pub duration_s: f32,
+    pub dt_since_key_s: f32,
+    pub flags: u32,
+    pub button_code: u32,
+    pub commit_path: u8,
+    pub fingers: u8,
+    pub verified: bool,
+    pub has_last_key: bool,
 }
 
 #[repr(C)]
@@ -589,6 +642,8 @@ pub struct tpp_log_assist_read_t {
     pub n_blobs: u32,
     pub n_matched: u32,
     pub consecutive_errors: u32,
+    pub n_targets: u32,
+    pub reserved: u32,
 }
 
 #[repr(C)]
@@ -613,8 +668,11 @@ pub union tpp_log_data_t {
     pub telemetry_window: tpp_log_telemetry_window_t,
     pub palm: tpp_log_palm_t,
     pub pair_span: tpp_log_pair_span_t,
+    pub telemetry_cleared: tpp_log_telemetry_cleared_t,
+    pub contact_promoted: tpp_log_contact_promoted_t,
     pub tap_cancel: tpp_log_tap_cancel_t,
     pub tap_verify: tpp_log_tap_verify_t,
+    pub tap_commit: tpp_log_tap_commit_t,
     pub dwt: tpp_log_dwt_t,
     pub state_change: tpp_log_state_change_t,
     pub momentum: tpp_log_momentum_t,
@@ -952,6 +1010,19 @@ mod tests {
             rust_abi_field!(tpp_log_pair_span_t, max_span_mm),
             rust_abi_field!(tpp_log_pair_span_t, dropped_contact_id),
             rust_abi_field!(tpp_log_pair_span_t, kept_contact_id),
+            rust_abi_field!(tpp_log_telemetry_cleared_t, age_ns),
+            rust_abi_field!(tpp_log_telemetry_cleared_t, major_mm),
+            rust_abi_field!(tpp_log_telemetry_cleared_t, minor_mm),
+            rust_abi_field!(tpp_log_telemetry_cleared_t, pressure),
+            rust_abi_field!(tpp_log_telemetry_cleared_t, x_mm),
+            rust_abi_field!(tpp_log_telemetry_cleared_t, y_mm),
+            rust_abi_field!(tpp_log_telemetry_cleared_t, flags),
+            rust_abi_field!(tpp_log_telemetry_cleared_t, has_tap_anchor),
+            rust_abi_field!(tpp_log_telemetry_cleared_t, reserved),
+            rust_abi_field!(tpp_log_contact_promoted_t, x_mm),
+            rust_abi_field!(tpp_log_contact_promoted_t, y_mm),
+            rust_abi_field!(tpp_log_contact_promoted_t, reason),
+            rust_abi_field!(tpp_log_contact_promoted_t, flags),
             rust_abi_field!(tpp_log_tap_cancel_t, travel_mm),
             rust_abi_field!(tpp_log_tap_cancel_t, duration_s),
             rust_abi_field!(tpp_log_tap_cancel_t, reason),
@@ -959,6 +1030,19 @@ mod tests {
             rust_abi_field!(tpp_log_tap_verify_t, deadline_ns),
             rust_abi_field!(tpp_log_tap_verify_t, button_code),
             rust_abi_field!(tpp_log_tap_verify_t, reserved),
+            rust_abi_field!(tpp_log_tap_commit_t, x_mm),
+            rust_abi_field!(tpp_log_tap_commit_t, y_mm),
+            rust_abi_field!(tpp_log_tap_commit_t, major_mm),
+            rust_abi_field!(tpp_log_tap_commit_t, pressure),
+            rust_abi_field!(tpp_log_tap_commit_t, travel_mm),
+            rust_abi_field!(tpp_log_tap_commit_t, duration_s),
+            rust_abi_field!(tpp_log_tap_commit_t, dt_since_key_s),
+            rust_abi_field!(tpp_log_tap_commit_t, flags),
+            rust_abi_field!(tpp_log_tap_commit_t, button_code),
+            rust_abi_field!(tpp_log_tap_commit_t, commit_path),
+            rust_abi_field!(tpp_log_tap_commit_t, fingers),
+            rust_abi_field!(tpp_log_tap_commit_t, verified),
+            rust_abi_field!(tpp_log_tap_commit_t, has_last_key),
             rust_abi_field!(tpp_log_dwt_t, dt_since_key_s),
             rust_abi_field!(tpp_log_state_change_t, from_state),
             rust_abi_field!(tpp_log_state_change_t, to_state),
@@ -988,6 +1072,8 @@ mod tests {
             rust_abi_field!(tpp_log_assist_read_t, n_blobs),
             rust_abi_field!(tpp_log_assist_read_t, n_matched),
             rust_abi_field!(tpp_log_assist_read_t, consecutive_errors),
+            rust_abi_field!(tpp_log_assist_read_t, n_targets),
+            rust_abi_field!(tpp_log_assist_read_t, reserved),
             rust_abi_field!(tpp_log_assist_backoff_t, backoff_ns),
             rust_abi_field!(tpp_log_assist_backoff_t, consecutive_errors),
             rust_abi_field!(tpp_log_assist_backoff_t, in_backoff),
@@ -1103,9 +1189,11 @@ mod tests {
             rust_abi_u64!(TPP_LOG_PALM_LOCKED),
             rust_abi_u64!(TPP_LOG_THUMB_SUPPRESSED),
             rust_abi_u64!(TPP_LOG_PAIR_SPAN_DROPPED),
+            rust_abi_u64!(TPP_LOG_TELEMETRY_CLEARED),
+            rust_abi_u64!(TPP_LOG_CONTACT_PROMOTED),
             rust_abi_u64!(TPP_LOG_TAP_CANCELLED),
             rust_abi_u64!(TPP_LOG_TAP_VERIFY_WAIT),
-            rust_abi_u64!(TPP_LOG_TAP_EARLY_RELEASED),
+            rust_abi_u64!(TPP_LOG_TAP_COMMITTED),
             rust_abi_u64!(TPP_LOG_DWT_SUPPRESSED),
             rust_abi_u64!(TPP_LOG_MODE_CHANGED),
             rust_abi_u64!(TPP_LOG_SCROLL_MOMENTUM_LAUNCH),
@@ -1124,6 +1212,14 @@ mod tests {
             rust_abi_u64!(TPP_LOG_PALM_REASON_FW_PALM),
             rust_abi_u64!(TPP_LOG_PALM_REASON_THUMB_RESTING),
             rust_abi_u64!(TPP_LOG_PALM_REASON_THUMB_SOFTBUTTON),
+            rust_abi_u64!(TPP_LOG_PROMOTE_EDGE_ESCAPED),
+            rust_abi_u64!(TPP_LOG_PROMOTE_EDGE_PAIRED),
+            rust_abi_u64!(TPP_LOG_PROMOTE_THUMB_CLEARED),
+            rust_abi_u64!(TPP_LOG_TAP_COMMIT_IMMEDIATE),
+            rust_abi_u64!(TPP_LOG_TAP_COMMIT_EARLY_RELEASE),
+            rust_abi_u64!(TPP_LOG_TAP_COMMIT_VERIFY_TIMEOUT),
+            rust_abi_u64!(TPP_LOG_TAP_COMMIT_TAPPED_TIMEOUT),
+            rust_abi_u64!(TPP_LOG_TAP_COMMIT_FLUSHED),
             rust_abi_u64!(TPP_LOG_TAP_CANCEL_PALM),
             rust_abi_u64!(TPP_LOG_TAP_CANCEL_ASYNC_PALM),
             rust_abi_u64!(TPP_LOG_TAP_CANCEL_MOVE),

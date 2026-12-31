@@ -33,9 +33,11 @@ const char *tpp_log_kind_name(uint32_t kind) {
     case TPP_LOG_PALM_LOCKED:              return "palm_locked";
     case TPP_LOG_THUMB_SUPPRESSED:         return "thumb_suppressed";
     case TPP_LOG_PAIR_SPAN_DROPPED:        return "pair_span_dropped";
+    case TPP_LOG_TELEMETRY_CLEARED:        return "telemetry_cleared";
+    case TPP_LOG_CONTACT_PROMOTED:         return "contact_promoted";
     case TPP_LOG_TAP_CANCELLED:            return "tap_cancelled";
     case TPP_LOG_TAP_VERIFY_WAIT:          return "tap_verify_wait";
-    case TPP_LOG_TAP_EARLY_RELEASED:       return "tap_early_released";
+    case TPP_LOG_TAP_COMMITTED:            return "tap_committed";
     case TPP_LOG_DWT_SUPPRESSED:           return "dwt_suppressed";
     case TPP_LOG_MODE_CHANGED:             return "mode_changed";
     case TPP_LOG_SCROLL_MOMENTUM_LAUNCH:   return "scroll_momentum_launch";

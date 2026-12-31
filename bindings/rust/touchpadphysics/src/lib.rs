@@ -2211,5 +2211,40 @@ mod tests {
         let ovf = eng.drain_logs();
         assert_eq!(ovf.len(), LOG_RING_CAPACITY);
         assert_eq!(ovf.dropped, 4);
+
+        // TapCommitted decodes and formats cleanly across immediate and verify-timeout paths.
+        let mut tap_cfg = Config::default();
+        tap_cfg.tap_drag = false;
+        assert!(eng.set_config(tap_cfg).is_some());
+        eng.set_log_filter(LogLevel::Debug, LogSubsystems::TAP);
+        eng.set_telemetry_latency(40_000_000, 10_000_000);
+        eng.notify_typing_activity(100_000_000);
+        let c = Contact::new(5, ContactState::MakeTouch, 50.0, 35.0).with_size(0.4);
+        let _ = eng.push_contacts(600_000_000, 600_000_000, &[c]);
+        let _ = eng.tick_vsync(610_000_000, 610_000_000);
+        let _ = eng.push_contacts(620_000_000, 620_000_000, &[]);
+        let _ = eng.tick_vsync(630_000_000, 630_000_000);
+        let _ = eng.tick_vsync(680_000_000, 680_000_000);
+
+        let tap_logs = eng.drain_logs();
+        let committed = tap_logs
+            .iter()
+            .find(|r| matches!(r.payload, LogPayload::TapCommitted { .. }))
+            .expect("expected TapCommitted record");
+        assert!(matches!(
+            committed.payload,
+            LogPayload::TapCommitted {
+                commit_path: Some(TapCommitPath::VerifyTimeout),
+                button_code: BTN_LEFT,
+                fingers: 1,
+                verified: false,
+                dt_since_key_s: Some(_),
+                ..
+            }
+        ));
+        let rendered = committed.to_string();
+        assert!(rendered.contains("tap_committed path=verify_timeout"));
+        assert!(rendered.contains("verified=false"));
+        assert!(rendered.contains("dt_since_key="));
     }
 }

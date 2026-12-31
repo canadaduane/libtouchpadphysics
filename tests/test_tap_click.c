@@ -1210,7 +1210,7 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(222), NULL, 0, &ctx0, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);
     TPP_CHECK(tpp_tap_click_needs_tick(&tap, &cfg));
-    n = tpp_tap_click_on_telemetry(&tap, MS(240), 1, false, false, btns, 4);
+    n = tpp_tap_click_on_telemetry(&tap, MS(240), 1, false, false, NULL, btns, 4);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed);
@@ -1221,7 +1221,7 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(300), &c1, 1, &ctx1, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(322), NULL, 0, &ctx0, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_VERIFY_WAIT);
-    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(340), 1, true, false, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(340), 1, true, false, NULL, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
     TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(500), btns, 4, NULL), 0);
 
@@ -1440,33 +1440,126 @@ static void test_tap_click_standalone_log_records(void) {
     ctx0.verify_window_ns = MS(65);
     tpp_event_button_t btns[4];
 
-    /* Enter VERIFY_WAIT then early-release via clean async telemetry. */
+    /* 1. Enter VERIFY_WAIT then early-release via clean async telemetry with merged metrics. */
+    tpp_contact_telemetry_t clean_tel;
+    memset(&clean_tel, 0, sizeof(clean_tel));
+    clean_tel.contact_id = 7;
+    clean_tel.sample_time_ns = MS(135);
+    clean_tel.flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
+    clean_tel.major_mm = 7.5;
+    clean_tel.minor_mm = 5.0;
+    clean_tel.pressure = 0.25;
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), &c1, 1, &ctx1, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(120), NULL, 0, &ctx0, btns, 4), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(135), 7, false, false, btns, 4), 2);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(135), 7, false, false, &clean_tel, btns, 4), 2);
 
-    /* Next tap cancelled asynchronously as palm. */
+    /* 2. Next tap cancelled asynchronously as palm. */
     tpp_contact_t c2 = tpp_make_contact(8, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(200), &c2, 1, &ctx1, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(215), NULL, 0, &ctx0, btns, 4), 0);
-    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(230), 8, true, false, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(230), 8, true, false, NULL, btns, 4), 0);
+
+    /* 3. Verify-wait fail-open timeout logs TAP_COMMITTED with VERIFY_TIMEOUT and verified=false. */
+    tpp_contact_t c3 = tpp_make_contact(9, TPP_CONTACT_MAKE_TOUCH, 32.0, 18.0, 0.45);
+    ctx1.has_last_key = true;
+    ctx1.dt_since_key_s = 0.420;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(300), &c3, 1, &ctx1, btns, 4), 0);
+    tpp_contact_t c3_move = tpp_make_contact(9, TPP_CONTACT_TOUCHING, 32.5, 18.0, 0.55);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(310), &c3_move, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(320), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, MS(365), btns, 4, NULL), 2);
 
     tpp_log_record_t recs[16];
     uint32_t dropped = 0U;
     uint32_t n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
-    TPP_REQUIRE(n == 4U);
+    TPP_REQUIRE(n == 6U);
     TPP_CHECK_EQ_U64(dropped, 0U);
+
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_VERIFY_WAIT);
     TPP_CHECK_EQ_I64(recs[0].contact_id, 7);
     TPP_CHECK_EQ_U64(recs[0].t_ns, MS(120));
-    TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TAP_EARLY_RELEASED);
+
+    TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TAP_COMMITTED);
     TPP_CHECK_EQ_I64(recs[1].contact_id, 7);
     TPP_CHECK_EQ_U64(recs[1].t_ns, MS(135));
+    TPP_CHECK_EQ_U64(recs[1].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_EARLY_RELEASE);
+    TPP_CHECK_EQ_U64(recs[1].data.tap_commit.button_code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_U64(recs[1].data.tap_commit.fingers, 1U);
+    TPP_CHECK(recs[1].data.tap_commit.verified);
+    TPP_CHECK(!recs[1].data.tap_commit.has_last_key);
+    TPP_CHECK_NEAR(recs[1].data.tap_commit.x_mm, 50.0, 1e-4);
+    TPP_CHECK_NEAR(recs[1].data.tap_commit.y_mm, 40.0, 1e-4);
+    TPP_CHECK_NEAR(recs[1].data.tap_commit.major_mm, 7.5, 1e-4);
+    TPP_CHECK_NEAR(recs[1].data.tap_commit.pressure, 0.25, 1e-4);
+    TPP_CHECK_NEAR(recs[1].data.tap_commit.duration_s, 0.020, 1e-4);
+    TPP_CHECK_EQ_U64(recs[1].data.tap_commit.flags &
+                         (TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE),
+                     TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE);
+
     TPP_CHECK_EQ_U64(recs[2].kind, TPP_LOG_TAP_VERIFY_WAIT);
     TPP_CHECK_EQ_U64(recs[3].kind, TPP_LOG_TAP_CANCELLED);
     TPP_CHECK_EQ_I64(recs[3].contact_id, 8);
     TPP_CHECK_EQ_U64(recs[3].t_ns, MS(230));
     TPP_CHECK_EQ_U64(recs[3].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_ASYNC_PALM);
+
+    TPP_CHECK_EQ_U64(recs[4].kind, TPP_LOG_TAP_VERIFY_WAIT);
+    TPP_CHECK_EQ_U64(recs[5].kind, TPP_LOG_TAP_COMMITTED);
+    TPP_CHECK_EQ_I64(recs[5].contact_id, 9);
+    TPP_CHECK_EQ_U64(recs[5].t_ns, MS(365));
+    TPP_CHECK_EQ_U64(recs[5].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_VERIFY_TIMEOUT);
+    TPP_CHECK(!recs[5].data.tap_commit.verified);
+    TPP_CHECK(recs[5].data.tap_commit.has_last_key);
+    TPP_CHECK_NEAR(recs[5].data.tap_commit.dt_since_key_s, 0.420, 1e-4);
+    TPP_CHECK_NEAR(recs[5].data.tap_commit.major_mm, 0.55, 1e-4);
+    TPP_CHECK_NEAR(recs[5].data.tap_commit.travel_mm, 0.5, 1e-4);
+    TPP_CHECK_NEAR(recs[5].data.tap_commit.duration_s, 0.020, 1e-4);
+
+    /* 4. Immediate commit (verify_window_ns == 0). */
+    ctx1.verify_window_ns = 0ULL;
+    ctx0.verify_window_ns = 0ULL;
+    ctx1.has_last_key = false;
+    tpp_contact_t c4 = tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 60.0, 25.0, 0.4);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(500), &c4, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(515), NULL, 0, &ctx0, btns, 4), 2);
+    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 1U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_COMMITTED);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, 10);
+    TPP_CHECK_EQ_U64(recs[0].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_IMMEDIATE);
+    TPP_CHECK_NEAR(recs[0].data.tap_commit.duration_s, 0.015, 1e-4);
+
+    /* 5. Tap-drag enabled: double-tap preserves second tap anchor on TAPPED_TIMEOUT, and
+     *    non-left physical press during TAPPED logs FLUSHED. */
+    tpp_config_t cfg_drag = make_cfg(true);
+    tpp_contact_t d1 = tpp_make_contact(11, TPP_CONTACT_MAKE_TOUCH, 40.0, 30.0, 0.4);
+    tpp_contact_t d2 = tpp_make_contact(12, TPP_CONTACT_MAKE_TOUCH, 42.0, 31.0, 0.5);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, MS(600), &d1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, MS(620), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, MS(660), &d2, 1, &ctx1, btns, 4), 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, MS(685), NULL, 0, &ctx0, btns, 4), 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg_drag, MS(865), btns, 4, NULL), 2);
+    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 1U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_COMMITTED);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, 12);
+    TPP_CHECK_EQ_U64(recs[0].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_TAPPED_TIMEOUT);
+    TPP_CHECK_NEAR(recs[0].data.tap_commit.x_mm, 42.0, 1e-4);
+    TPP_CHECK_NEAR(recs[0].data.tap_commit.y_mm, 31.0, 1e-4);
+    TPP_CHECK_NEAR(recs[0].data.tap_commit.duration_s, 0.025, 1e-4);
+
+    tpp_contact_t d3 = tpp_make_contact(13, TPP_CONTACT_MAKE_TOUCH, 45.0, 35.0, 0.4);
+    tpp_tap_button_ctx_t nonpad = make_btn_ctx(0, false, NULL, 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, MS(900), &d3, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, MS(915), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(
+        tpp_tap_click_step_button(&tap, &cfg_drag, MS(930), &nonpad, TPP_BTN_RIGHT, true, btns, 4, NULL),
+        3);
+    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 1U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_COMMITTED);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, 13);
+    TPP_CHECK_EQ_U64(recs[0].t_ns, MS(930));
+    TPP_CHECK_EQ_U64(recs[0].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_FLUSHED);
 }
 
 int main(void) {

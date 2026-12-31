@@ -3,6 +3,15 @@
 
 #include "../../abi_check_common.h"
 
+_Static_assert(sizeof(tpp_log_contact_promote_reason_t) == sizeof(uint32_t),
+               "tpp_log_contact_promote_reason_t size");
+_Static_assert(_Alignof(tpp_log_contact_promote_reason_t) == _Alignof(uint32_t),
+               "tpp_log_contact_promote_reason_t align");
+_Static_assert(sizeof(tpp_log_tap_commit_path_t) == sizeof(uint32_t),
+               "tpp_log_tap_commit_path_t size");
+_Static_assert(_Alignof(tpp_log_tap_commit_path_t) == _Alignof(uint32_t),
+               "tpp_log_tap_commit_path_t align");
+
 static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_device_info_t, width_mm),
     TPP_ABI_FIELD(tpp_device_info_t, height_mm),
@@ -189,6 +198,21 @@ static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_log_pair_span_t, dropped_contact_id),
     TPP_ABI_FIELD(tpp_log_pair_span_t, kept_contact_id),
 
+    TPP_ABI_FIELD(tpp_log_telemetry_cleared_t, age_ns),
+    TPP_ABI_FIELD(tpp_log_telemetry_cleared_t, major_mm),
+    TPP_ABI_FIELD(tpp_log_telemetry_cleared_t, minor_mm),
+    TPP_ABI_FIELD(tpp_log_telemetry_cleared_t, pressure),
+    TPP_ABI_FIELD(tpp_log_telemetry_cleared_t, x_mm),
+    TPP_ABI_FIELD(tpp_log_telemetry_cleared_t, y_mm),
+    TPP_ABI_FIELD(tpp_log_telemetry_cleared_t, flags),
+    TPP_ABI_FIELD(tpp_log_telemetry_cleared_t, has_tap_anchor),
+    TPP_ABI_FIELD(tpp_log_telemetry_cleared_t, reserved),
+
+    TPP_ABI_FIELD(tpp_log_contact_promoted_t, x_mm),
+    TPP_ABI_FIELD(tpp_log_contact_promoted_t, y_mm),
+    TPP_ABI_FIELD(tpp_log_contact_promoted_t, reason),
+    TPP_ABI_FIELD(tpp_log_contact_promoted_t, flags),
+
     TPP_ABI_FIELD(tpp_log_tap_cancel_t, travel_mm),
     TPP_ABI_FIELD(tpp_log_tap_cancel_t, duration_s),
     TPP_ABI_FIELD(tpp_log_tap_cancel_t, reason),
@@ -197,6 +221,20 @@ static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_log_tap_verify_t, deadline_ns),
     TPP_ABI_FIELD(tpp_log_tap_verify_t, button_code),
     TPP_ABI_FIELD(tpp_log_tap_verify_t, reserved),
+
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, x_mm),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, y_mm),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, major_mm),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, pressure),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, travel_mm),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, duration_s),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, dt_since_key_s),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, flags),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, button_code),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, commit_path),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, fingers),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, verified),
+    TPP_ABI_FIELD(tpp_log_tap_commit_t, has_last_key),
 
     TPP_ABI_FIELD(tpp_log_dwt_t, dt_since_key_s),
 
@@ -232,6 +270,8 @@ static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_log_assist_read_t, n_blobs),
     TPP_ABI_FIELD(tpp_log_assist_read_t, n_matched),
     TPP_ABI_FIELD(tpp_log_assist_read_t, consecutive_errors),
+    TPP_ABI_FIELD(tpp_log_assist_read_t, n_targets),
+    TPP_ABI_FIELD(tpp_log_assist_read_t, reserved),
 
     TPP_ABI_FIELD(tpp_log_assist_backoff_t, backoff_ns),
     TPP_ABI_FIELD(tpp_log_assist_backoff_t, consecutive_errors),
@@ -368,9 +408,11 @@ static const tpp_abi_u64_const_t k_sys_abi_u64_consts[] = {
     TPP_ABI_U64(TPP_LOG_PALM_LOCKED),
     TPP_ABI_U64(TPP_LOG_THUMB_SUPPRESSED),
     TPP_ABI_U64(TPP_LOG_PAIR_SPAN_DROPPED),
+    TPP_ABI_U64(TPP_LOG_TELEMETRY_CLEARED),
+    TPP_ABI_U64(TPP_LOG_CONTACT_PROMOTED),
     TPP_ABI_U64(TPP_LOG_TAP_CANCELLED),
     TPP_ABI_U64(TPP_LOG_TAP_VERIFY_WAIT),
-    TPP_ABI_U64(TPP_LOG_TAP_EARLY_RELEASED),
+    TPP_ABI_U64(TPP_LOG_TAP_COMMITTED),
     TPP_ABI_U64(TPP_LOG_DWT_SUPPRESSED),
     TPP_ABI_U64(TPP_LOG_MODE_CHANGED),
     TPP_ABI_U64(TPP_LOG_SCROLL_MOMENTUM_LAUNCH),
@@ -390,6 +432,16 @@ static const tpp_abi_u64_const_t k_sys_abi_u64_consts[] = {
     TPP_ABI_U64(TPP_LOG_PALM_REASON_FW_PALM),
     TPP_ABI_U64(TPP_LOG_PALM_REASON_THUMB_RESTING),
     TPP_ABI_U64(TPP_LOG_PALM_REASON_THUMB_SOFTBUTTON),
+
+    TPP_ABI_U64(TPP_LOG_PROMOTE_EDGE_ESCAPED),
+    TPP_ABI_U64(TPP_LOG_PROMOTE_EDGE_PAIRED),
+    TPP_ABI_U64(TPP_LOG_PROMOTE_THUMB_CLEARED),
+
+    TPP_ABI_U64(TPP_LOG_TAP_COMMIT_IMMEDIATE),
+    TPP_ABI_U64(TPP_LOG_TAP_COMMIT_EARLY_RELEASE),
+    TPP_ABI_U64(TPP_LOG_TAP_COMMIT_VERIFY_TIMEOUT),
+    TPP_ABI_U64(TPP_LOG_TAP_COMMIT_TAPPED_TIMEOUT),
+    TPP_ABI_U64(TPP_LOG_TAP_COMMIT_FLUSHED),
 
     TPP_ABI_U64(TPP_LOG_TAP_CANCEL_PALM),
     TPP_ABI_U64(TPP_LOG_TAP_CANCEL_ASYNC_PALM),
