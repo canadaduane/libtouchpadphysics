@@ -3928,6 +3928,151 @@ static void test_core_fsm_structured_log_events(void) {
     TPP_CHECK_EQ_I64(mf_armed, 1);
     TPP_CHECK_EQ_I64(mf_active, 1);
 
+    /* 5. Clean pre-VSync telemetry logs TELEMETRY_CLEARED with accurate age_ns from latest->t_ns. */
+    tpp_engine_reset(eng, NULL);
+    tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    t = 5000000000ULL;
+    tpp_contact_t pre_c = tpp_make_contact(50, TPP_CONTACT_MAKE_TOUCH, 55.0, 38.0, 0.0);
+    tpp_push_contacts(eng, t, t, &pre_c, 1);
+    tpp_contact_telemetry_t pre_tel;
+    memset(&pre_tel, 0, sizeof(pre_tel));
+    pre_tel.contact_id = 50;
+    pre_tel.flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
+    pre_tel.sample_time_ns = t + 12000000ULL;
+    pre_tel.major_mm = 8.2;
+    pre_tel.minor_mm = 5.4;
+    pre_tel.pressure = 0.65;
+    tpp_push_contact_telemetry(eng, &pre_tel, 1, NULL);
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    TPP_REQUIRE(n == 1U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TELEMETRY_CLEARED);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, 50);
+    TPP_CHECK_EQ_U64(recs[0].data.telemetry_cleared.age_ns, 12000000ULL);
+    TPP_CHECK_NEAR(recs[0].data.telemetry_cleared.major_mm, 8.2, 1e-4);
+    TPP_CHECK_NEAR(recs[0].data.telemetry_cleared.minor_mm, 5.4, 1e-4);
+    TPP_CHECK_NEAR(recs[0].data.telemetry_cleared.pressure, 0.65, 1e-4);
+    TPP_CHECK_NEAR(recs[0].data.telemetry_cleared.x_mm, 55.0, 1e-4);
+    TPP_CHECK_NEAR(recs[0].data.telemetry_cleared.y_mm, 38.0, 1e-4);
+    TPP_CHECK(!recs[0].data.telemetry_cleared.has_tap_anchor);
+
+    /* 6. In-window clearance logs TELEMETRY_CLEARED (anchor=1) + TAP_COMMITTED (early_release),
+     *    and late arrival after timeout logs TAP_COMMITTED (verify_timeout) then TELEMETRY_CLEARED (anchor=0).
+     */
+    tpp_engine_reset(eng, NULL);
+    tpp_engine_set_telemetry_latency(eng, 40000000ULL, 10000000ULL);
+    tpp_notify_typing_activity(eng, 6000000000ULL);
+    tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+
+    t = 6500000000ULL;
+    tpp_contact_t tap_ok = tpp_make_contact(51, TPP_CONTACT_MAKE_TOUCH, 60.0, 42.0, 0.0);
+    tpp_push_contacts(eng, t, t, &tap_ok, 1);
+    tick_vsync_at(eng, t + 10000000ULL);
+    tpp_push_contacts(eng, t + 20000000ULL, t + 20000000ULL, NULL, 0);
+    tick_vsync_at(eng, t + 30000000ULL);
+    tpp_contact_telemetry_t ok_tel;
+    memset(&ok_tel, 0, sizeof(ok_tel));
+    ok_tel.contact_id = 51;
+    ok_tel.flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
+    ok_tel.sample_time_ns = t + 35000000ULL;
+    ok_tel.major_mm = 7.4;
+    ok_tel.minor_mm = 4.9;
+    ok_tel.pressure = 0.55;
+    tpp_push_contact_telemetry(eng, &ok_tel, 1, NULL);
+
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    int cleared_anchored = 0;
+    int committed_early = 0;
+    char fmt_buf[256];
+    for (uint32_t i = 0U; i < n; i++) {
+        int flen = tpp_log_record_format(&recs[i], fmt_buf, sizeof(fmt_buf));
+        TPP_CHECK(flen > 0);
+        if (recs[i].kind == TPP_LOG_TELEMETRY_CLEARED && recs[i].contact_id == 51) {
+            cleared_anchored++;
+            TPP_CHECK(recs[i].data.telemetry_cleared.has_tap_anchor);
+            TPP_CHECK_NEAR(recs[i].data.telemetry_cleared.x_mm, 60.0, 1e-4);
+            TPP_CHECK_NEAR(recs[i].data.telemetry_cleared.y_mm, 42.0, 1e-4);
+            TPP_CHECK(strstr(fmt_buf, "telemetry_cleared") != NULL);
+            TPP_CHECK(strstr(fmt_buf, "anchor=1") != NULL);
+        } else if (recs[i].kind == TPP_LOG_TAP_COMMITTED && recs[i].contact_id == 51) {
+            committed_early++;
+            TPP_CHECK_EQ_U64(recs[i].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_EARLY_RELEASE);
+            TPP_CHECK(recs[i].data.tap_commit.verified);
+            TPP_CHECK(recs[i].data.tap_commit.has_last_key);
+            TPP_CHECK_NEAR(recs[i].data.tap_commit.dt_since_key_s, 0.510, 0.020);
+            TPP_CHECK(strstr(fmt_buf, "tap_committed") != NULL);
+            TPP_CHECK(strstr(fmt_buf, "path=early_release") != NULL);
+        }
+    }
+    TPP_CHECK_EQ_I64(cleared_anchored, 1);
+    TPP_CHECK_EQ_I64(committed_early, 1);
+
+    /* Late arrival after verify timeout: TAP_COMMITTED (verify_timeout, verified=0) then TELEMETRY_CLEARED (anchor=0). */
+    t = 7500000000ULL;
+    tpp_contact_t tap_late = tpp_make_contact(52, TPP_CONTACT_MAKE_TOUCH, 64.0, 44.0, 0.0);
+    tpp_push_contacts(eng, t, t, &tap_late, 1);
+    tick_vsync_at(eng, t + 10000000ULL);
+    tpp_push_contacts(eng, t + 20000000ULL, t + 20000000ULL, NULL, 0);
+    tick_vsync_at(eng, t + 30000000ULL);
+    tick_vsync_at(eng, t + 80000000ULL);
+    tpp_contact_telemetry_t late_tel = ok_tel;
+    late_tel.contact_id = 52;
+    late_tel.sample_time_ns = t + 90000000ULL;
+    tpp_push_contact_telemetry(eng, &late_tel, 1, NULL);
+
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    int committed_timeout = 0;
+    int cleared_late = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_TAP_COMMITTED && recs[i].contact_id == 52) {
+            committed_timeout++;
+            TPP_CHECK_EQ_U64(recs[i].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_VERIFY_TIMEOUT);
+            TPP_CHECK(!recs[i].data.tap_commit.verified);
+        } else if (recs[i].kind == TPP_LOG_TELEMETRY_CLEARED && recs[i].contact_id == 52) {
+            cleared_late++;
+            TPP_CHECK(!recs[i].data.telemetry_cleared.has_tap_anchor);
+            TPP_CHECK_NEAR(recs[i].data.telemetry_cleared.x_mm, 64.0, 1e-4);
+            TPP_CHECK_NEAR(recs[i].data.telemetry_cleared.y_mm, 44.0, 1e-4);
+            TPP_CHECK(recs[i].data.telemetry_cleared.age_ns >= 70000000ULL);
+        }
+    }
+    TPP_CHECK_EQ_I64(committed_timeout, 1);
+    TPP_CHECK_EQ_I64(cleared_late, 1);
+
+    /* Verify C formatter for CONTACT_PROMOTED, TAP_COMMITTED without key, and ASSIST_READ_OK/ERR targets. */
+    tpp_log_record_t synth;
+    memset(&synth, 0, sizeof(synth));
+    synth.level = TPP_LOG_DEBUG;
+    synth.subsystem = TPP_LOG_SUBSYS_CONTACTS;
+    synth.kind = TPP_LOG_CONTACT_PROMOTED;
+    synth.contact_id = 60;
+    synth.data.contact_promoted.reason = TPP_LOG_PROMOTE_EDGE_PAIRED;
+    synth.data.contact_promoted.x_mm = 6.0;
+    synth.data.contact_promoted.y_mm = 40.0;
+    TPP_CHECK(tpp_log_record_format(&synth, fmt_buf, sizeof(fmt_buf)) > 0);
+    TPP_CHECK(strstr(fmt_buf, "contact_promoted") != NULL);
+    TPP_CHECK(strstr(fmt_buf, "reason=edge_paired") != NULL);
+
+    memset(&synth, 0, sizeof(synth));
+    synth.level = TPP_LOG_DEBUG;
+    synth.subsystem = TPP_LOG_SUBSYS_TAP;
+    synth.kind = TPP_LOG_TAP_COMMITTED;
+    synth.contact_id = 61;
+    synth.data.tap_commit.commit_path = TPP_LOG_TAP_COMMIT_IMMEDIATE;
+    synth.data.tap_commit.has_last_key = false;
+    TPP_CHECK(tpp_log_record_format(&synth, fmt_buf, sizeof(fmt_buf)) > 0);
+    TPP_CHECK(strstr(fmt_buf, "dt_since_key=none") != NULL);
+
+    memset(&synth, 0, sizeof(synth));
+    synth.level = TPP_LOG_DEBUG;
+    synth.subsystem = TPP_LOG_SUBSYS_ASSIST;
+    synth.kind = TPP_LOG_ASSIST_READ_OK;
+    synth.contact_id = TPP_LOG_CONTACT_ID_NONE;
+    synth.data.assist_read.n_targets = 2U;
+    synth.data.assist_read.n_blobs = 1U;
+    synth.data.assist_read.n_matched = 1U;
+    TPP_CHECK(tpp_log_record_format(&synth, fmt_buf, sizeof(fmt_buf)) > 0);
+    TPP_CHECK(strstr(fmt_buf, "targets=2") != NULL);
+
     tpp_engine_destroy(eng);
 }
 

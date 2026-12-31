@@ -1292,6 +1292,20 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
                 rec.data.palm.reason = (uint16_t)thumb_reasons[touch_i];
                 tpp_log_ring_push(log, &rec);
             }
+        } else if (slot.role == TPP_ROLE_ACTIVE &&
+                   (ctx->prev_role == TPP_ROLE_PALM_EDGE || ctx->prev_role == TPP_ROLE_THUMB)) {
+            if (tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS)) {
+                tpp_log_record_t rec = tpp_log_make_record(
+                    t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS,
+                    TPP_LOG_CONTACT_PROMOTED, slot.id);
+                rec.data.contact_promoted.x_mm = ctx->contact.x_mm;
+                rec.data.contact_promoted.y_mm = ctx->contact.y_mm;
+                rec.data.contact_promoted.reason = (ctx->prev_role == TPP_ROLE_THUMB)
+                    ? TPP_LOG_PROMOTE_THUMB_CLEARED
+                    : (paired[touch_i] ? TPP_LOG_PROMOTE_EDGE_PAIRED : TPP_LOG_PROMOTE_EDGE_ESCAPED);
+                rec.data.contact_promoted.flags = ctx->contact.flags;
+                tpp_log_ring_push(log, &rec);
+            }
         }
 
         next.slots[next.count++] = slot;

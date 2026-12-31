@@ -1433,6 +1433,7 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
 
         tpp_telemetry_cache_entry_t *entry =
             telemetry_cache_get_or_alloc(engine, it->contact_id, it->sample_time_ns);
+        bool was_verified = entry->verified;
         bool was_palm_rejected = entry->palm_rejected;
         entry->verified = true;
         if (is_palm) {
@@ -1468,6 +1469,26 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
                 tpp_log_ring_push(&engine->log, &rec);
             }
             tpp_model_mark_contact_palm_locked(&engine->model, it->contact_id);
+        } else if (!was_verified && !was_palm_rejected &&
+                   tpp_log_ring_enabled(&engine->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS)) {
+            tpp_log_record_t rec = tpp_log_make_record(
+                it->sample_time_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS,
+                TPP_LOG_TELEMETRY_CLEARED, it->contact_id);
+            rec.data.telemetry_cleared.age_ns = (it->sample_time_ns >= entry->touchdown_t_ns)
+                ? (it->sample_time_ns - entry->touchdown_t_ns)
+                : 0ULL;
+            rec.data.telemetry_cleared.major_mm =
+                ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) ? (float)it->major_mm : 0.0f;
+            rec.data.telemetry_cleared.minor_mm =
+                ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) ? (float)it->minor_mm : 0.0f;
+            rec.data.telemetry_cleared.pressure =
+                ((flags & TPP_CONTACT_HAS_PRESSURE) != 0U) ? (float)it->pressure : 0.0f;
+            rec.data.telemetry_cleared.x_mm = (float)entry->last_x_mm;
+            rec.data.telemetry_cleared.y_mm = (float)entry->last_y_mm;
+            rec.data.telemetry_cleared.flags = flags;
+            rec.data.telemetry_cleared.has_tap_anchor =
+                tpp_tap_click_has_anchor(&engine->tap_click, it->contact_id);
+            tpp_log_ring_push(&engine->log, &rec);
         }
 
         bool has_other_live_non_palm = has_other_live_non_palm_contact(engine, it->contact_id);

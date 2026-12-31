@@ -2246,5 +2246,45 @@ mod tests {
         assert!(rendered.contains("tap_committed path=verify_timeout"));
         assert!(rendered.contains("verified=false"));
         assert!(rendered.contains("dt_since_key="));
+
+        // TelemetryCleared and ContactPromoted decode and format cleanly.
+        eng.set_log_filter(LogLevel::Debug, LogSubsystems::CONTACTS);
+        let edge = Contact::new(6, ContactState::MakeTouch, 5.0, 35.0).with_size(0.4);
+        let _ = eng.push_contacts(800_000_000, 800_000_000, &[edge]);
+        let _ = eng.tick_vsync(810_000_000, 810_000_000);
+        let escaped = Contact::new(6, ContactState::Touching, 16.0, 35.0).with_size(0.4);
+        let _ = eng.push_contacts(820_000_000, 820_000_000, &[escaped]);
+        let _ = eng.tick_vsync(830_000_000, 830_000_000);
+        let tel = ContactTelemetry::new(6, 835_000_000)
+            .with_ellipse(7.0, 5.0)
+            .with_pressure(0.60);
+        let _ = eng.push_contact_telemetry(&[tel]);
+
+        let contact_logs = eng.drain_logs();
+        let promoted = contact_logs
+            .iter()
+            .find(|r| matches!(r.payload, LogPayload::ContactPromoted { .. }))
+            .expect("expected ContactPromoted record");
+        assert!(matches!(
+            promoted.payload,
+            LogPayload::ContactPromoted {
+                reason: Some(ContactPromoteReason::EdgeEscaped),
+                ..
+            }
+        ));
+        assert!(promoted.to_string().contains("contact_promoted reason=edge_escaped"));
+
+        let cleared = contact_logs
+            .iter()
+            .find(|r| matches!(r.payload, LogPayload::TelemetryCleared { .. }))
+            .expect("expected TelemetryCleared record");
+        assert!(matches!(
+            cleared.payload,
+            LogPayload::TelemetryCleared {
+                has_tap_anchor: true,
+                ..
+            }
+        ));
+        assert!(cleared.to_string().contains("telemetry_cleared major=7.00"));
     }
 }

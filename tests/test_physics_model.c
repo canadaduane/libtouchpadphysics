@@ -3250,6 +3250,59 @@ static void test_physics_model_standalone_log_records(void) {
     TPP_CHECK_EQ_I64(palm_count, 1);
     TPP_CHECK_EQ_I64(pair_drop_count, 1);
     TPP_CHECK(mode_change_count >= 1);
+
+    /* 3. Edge contact escaping inward logs CONTACT_PROMOTED with EDGE_ESCAPED. */
+    tpp_model_feed_frame_hw(&model, 1030000000ULL, 40000000ULL, NULL, 0, &out);
+    tpp_contact_t edge = tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 5.0, 40.0, 0.5);
+    tpp_model_feed_frame_hw(&model, 1040000000ULL, 50000000ULL, &edge, 1, &out);
+    edge.state = TPP_CONTACT_TOUCHING;
+    edge.x_mm = 16.0;
+    tpp_model_feed_frame_hw(&model, 1050000000ULL, 60000000ULL, &edge, 1, &out);
+    tpp_model_feed_frame_hw(&model, 1060000000ULL, 70000000ULL, NULL, 0, &out);
+
+    /* 4. Edge contact pairing with nearby finger logs CONTACT_PROMOTED with EDGE_PAIRED. */
+    tpp_contact_t edge_p = tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 5.0, 40.0, 0.5);
+    tpp_model_feed_frame_hw(&model, 1070000000ULL, 80000000ULL, &edge_p, 1, &out);
+    tpp_contact_t paired_cs[2] = {
+        tpp_make_contact(31, TPP_CONTACT_TOUCHING, 5.0, 40.0, 0.5),
+        tpp_make_contact(32, TPP_CONTACT_MAKE_TOUCH, 22.0, 40.0, 0.5),
+    };
+    tpp_model_feed_frame_hw(&model, 1080000000ULL, 90000000ULL, paired_cs, 2, &out);
+    tpp_model_feed_frame_hw(&model, 1090000000ULL, 100000000ULL, NULL, 0, &out);
+
+    /* 5. Resting thumb in bottom strip clearing to ACTIVE logs CONTACT_PROMOTED with THUMB_CLEARED. */
+    tpp_contact_t thumb_pair[2] = {
+        tpp_make_contact(33, TPP_CONTACT_MAKE_TOUCH, 60.0, 50.0, 0.5),
+        tpp_make_contact(34, TPP_CONTACT_MAKE_TOUCH, 62.0, 5.0, 0.5),
+    };
+    tpp_model_feed_frame_hw(&model, 1100000000ULL, 110000000ULL, thumb_pair, 2, &out);
+    tpp_contact_t thumb_moved = tpp_make_contact(34, TPP_CONTACT_TOUCHING, 62.0, 35.0, 0.5);
+    tpp_model_feed_frame_hw(&model, 1110000000ULL, 120000000ULL, &thumb_moved, 1, &out);
+
+    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    int edge_escaped = 0;
+    int edge_paired = 0;
+    int thumb_cleared = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind != TPP_LOG_CONTACT_PROMOTED) continue;
+        if (recs[i].contact_id == 30 &&
+            recs[i].data.contact_promoted.reason == TPP_LOG_PROMOTE_EDGE_ESCAPED) {
+            edge_escaped++;
+            TPP_CHECK_NEAR(recs[i].data.contact_promoted.x_mm, 16.0, 1e-6);
+        } else if (recs[i].contact_id == 31 &&
+                   recs[i].data.contact_promoted.reason == TPP_LOG_PROMOTE_EDGE_PAIRED) {
+            edge_paired++;
+            TPP_CHECK_NEAR(recs[i].data.contact_promoted.x_mm, 5.0, 1e-6);
+        } else if (recs[i].contact_id == 34 &&
+                   recs[i].data.contact_promoted.reason == TPP_LOG_PROMOTE_THUMB_CLEARED) {
+            thumb_cleared++;
+            TPP_CHECK_NEAR(recs[i].data.contact_promoted.y_mm, 35.0, 1e-6);
+        }
+    }
+    TPP_CHECK_EQ_I64(edge_escaped, 1);
+    TPP_CHECK_EQ_I64(edge_paired, 1);
+    TPP_CHECK_EQ_I64(thumb_cleared, 1);
 }
 
 int main(void) {
