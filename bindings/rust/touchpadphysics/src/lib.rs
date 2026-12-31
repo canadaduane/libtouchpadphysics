@@ -640,6 +640,11 @@ impl TelemetryReason {
 pub struct TelemetryTarget(sys::tpp_telemetry_target_t);
 
 impl TelemetryTarget {
+    /// Wraps a raw C `tpp_telemetry_target_t` snapshot.
+    pub const fn from_raw(raw: sys::tpp_telemetry_target_t) -> Self {
+        Self(raw)
+    }
+
     pub fn contact_id(&self) -> i32 {
         self.0.contact_id
     }

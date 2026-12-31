@@ -15,8 +15,15 @@ use std::os::fd::BorrowedFd;
 
 use touchpadphysics::{
     ContactTelemetry, DeviceInfo, LogBatch, LogLevel, LogRecord, LogSubsystems, TelemetryDemand,
+    TelemetryTarget,
 };
 use touchpadphysics_sys as sys;
+
+/// Maximum number of cells supported in a 2D capacitance heatmap.
+pub const HEATMAP_MAX_CELLS: usize = ffi::TPP_HEATMAP_MAX_CELLS;
+
+/// Capacity of the opt-in raw heatmap ring buffer inside `HardwareAssist`.
+pub const ASSIST_RAW_RING_CAPACITY: usize = ffi::TPP_ASSIST_RAW_RING_CAPACITY;
 
 #[allow(non_camel_case_types)]
 mod ffi {
@@ -24,6 +31,8 @@ mod ffi {
     use core::marker::{PhantomData, PhantomPinned};
     use touchpadphysics_sys as sys;
 
+    pub const TPP_HEATMAP_MAX_CELLS: usize = 2048;
+    pub const TPP_ASSIST_RAW_RING_CAPACITY: usize = 16;
     pub const TPP_ASSIST_PROBE_UNSUPPORTED: u32 = 1;
     pub const TPP_ASSIST_PROBE_NO_PERMISSION: u32 = 2;
     pub const TPP_ASSIST_PROBE_IO_ERROR: u32 = 3;
@@ -33,6 +42,17 @@ mod ffi {
     pub struct tpp_assist_t {
         _data: [u8; 0],
         _marker: PhantomData<(*mut u8, PhantomPinned)>,
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Copy, Clone, PartialEq)]
+    pub struct tpp_heatmap_geometry_t {
+        pub rows: u32,
+        pub cols: u32,
+        pub width_mm: f64,
+        pub height_mm: f64,
+        pub origin_top_left: bool,
+        pub reserved: [u8; 7],
     }
 
     #[repr(C)]
@@ -72,6 +92,23 @@ mod ffi {
         pub status: u32,
         pub reserved: u32,
         pub detail: sys::tpp_log_record_t,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub struct tpp_assist_heatmap_frame_t {
+        pub t_start_ns: u64,
+        pub t_end_ns: u64,
+        pub geom: tpp_heatmap_geometry_t,
+        pub rows_read: u32,
+        pub decoded_cells: u32,
+        pub n_targets: u32,
+        pub n_blobs: u32,
+        pub n_matched: u32,
+        pub is_reprobe: bool,
+        pub reserved: [u8; 3],
+        pub targets: [sys::tpp_telemetry_target_t; sys::TPP_MAX_CONTACTS],
+        pub cells: [i16; TPP_HEATMAP_MAX_CELLS],
     }
 
     extern "C" {
@@ -122,6 +159,13 @@ mod ffi {
             assist: *mut tpp_assist_t,
             out_records: *mut sys::tpp_log_record_t,
             max_records: u32,
+            dropped_out: *mut u32,
+        ) -> u32;
+        pub fn tpp_assist_set_raw_capture(assist: *mut tpp_assist_t, enabled: bool) -> bool;
+        pub fn tpp_assist_drain_raw_frames(
+            assist: *mut tpp_assist_t,
+            out_frames: *mut tpp_assist_heatmap_frame_t,
+            max_frames: u32,
             dropped_out: *mut u32,
         ) -> u32;
     }
@@ -191,6 +235,71 @@ impl fmt::Display for AssistProbeError {
 }
 
 impl std::error::Error for AssistProbeError {}
+
+/// Physical dimensions and matrix layout of a 2D capacitance sensor grid.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct HeatmapGeometry {
+    pub rows: u32,
+    pub cols: u32,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub origin_top_left: bool,
+}
+
+impl From<ffi::tpp_heatmap_geometry_t> for HeatmapGeometry {
+    fn from(g: ffi::tpp_heatmap_geometry_t) -> Self {
+        Self {
+            rows: g.rows,
+            cols: g.cols,
+            width_mm: g.width_mm,
+            height_mm: g.height_mm,
+            origin_top_left: g.origin_top_left,
+        }
+    }
+}
+
+/// One raw 2D capacitance heatmap snapshot captured by [`HardwareAssist`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeatmapFrame {
+    pub t_start_ns: u64,
+    pub t_end_ns: u64,
+    pub geom: HeatmapGeometry,
+    pub rows_read: u32,
+    pub decoded_cells: u32,
+    pub n_blobs: u32,
+    pub n_matched: u32,
+    pub is_reprobe: bool,
+    pub targets: Vec<TelemetryTarget>,
+    pub cells: Vec<i16>,
+}
+
+impl HeatmapFrame {
+    fn from_raw(raw: &ffi::tpp_assist_heatmap_frame_t) -> Option<Self> {
+        let n_cells = (raw.geom.rows as usize).checked_mul(raw.geom.cols as usize)?;
+        if n_cells == 0 || n_cells > ffi::TPP_HEATMAP_MAX_CELLS {
+            return None;
+        }
+        let n_targets = (raw.n_targets as usize).min(sys::TPP_MAX_CONTACTS);
+        let targets = raw.targets[..n_targets]
+            .iter()
+            .copied()
+            .map(TelemetryTarget::from_raw)
+            .collect();
+        let cells = raw.cells[..n_cells].to_vec();
+        Some(Self {
+            t_start_ns: raw.t_start_ns,
+            t_end_ns: raw.t_end_ns,
+            geom: raw.geom.into(),
+            rows_read: raw.rows_read,
+            decoded_cells: raw.decoded_cells,
+            n_blobs: raw.n_blobs,
+            n_matched: raw.n_matched,
+            is_reprobe: raw.is_reprobe,
+            targets,
+            cells,
+        })
+    }
+}
 
 /// Tunable 2D heatmap segmentation and matching parameters.
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -475,7 +584,7 @@ impl HardwareAssist {
     /// [`LogBatch`].
     ///
     /// Canonical `notify_fd` wakeup order: [`Self::poll_into`], then [`Self::latency`], then
-    /// `drain_logs`.
+    /// `drain_logs`, then [`Self::drain_raw_frames`].
     pub fn drain_logs(&mut self) -> LogBatch {
         let mut raw = [const { MaybeUninit::<sys::tpp_log_record_t>::uninit() };
             sys::TPP_LOG_RING_CAPACITY];
@@ -493,6 +602,50 @@ impl HardwareAssist {
             core::slice::from_raw_parts(raw.as_ptr() as *const sys::tpp_log_record_t, count)
         };
         LogBatch::from_raw_slice(initialized, dropped)
+    }
+
+    /// Enables or disables opt-in raw heatmap frame capture on the assist worker (default: `false`).
+    ///
+    /// Returns `false` if enabling failed to allocate the internal ring buffer.
+    pub fn set_raw_capture(&mut self, enabled: bool) -> bool {
+        unsafe { ffi::tpp_assist_set_raw_capture(self.ptr.as_ptr(), enabled) }
+    }
+
+    /// Drains buffered raw heatmap frames into `out` in FIFO order and returns the count of
+    /// dropped frames since the previous drain.
+    ///
+    /// Allocates zero heap memory when no frames are pending.
+    /// Canonical `notify_fd` wakeup order: [`Self::poll_into`], then [`Self::latency`], then
+    /// [`Self::drain_logs`], then `drain_raw_frames`.
+    pub fn drain_raw_frames(&mut self, out: &mut Vec<HeatmapFrame>) -> u32 {
+        const BATCH: usize = 4;
+        let mut raw = [const { MaybeUninit::<ffi::tpp_assist_heatmap_frame_t>::uninit() }; BATCH];
+        let mut total_dropped = 0u32;
+
+        loop {
+            let mut dropped = 0u32;
+            let count = unsafe {
+                ffi::tpp_assist_drain_raw_frames(
+                    self.ptr.as_ptr(),
+                    raw.as_mut_ptr() as *mut ffi::tpp_assist_heatmap_frame_t,
+                    BATCH as u32,
+                    &mut dropped,
+                )
+            } as usize;
+            total_dropped = total_dropped.saturating_add(dropped);
+            let count = count.min(BATCH);
+            for slot in &raw[..count] {
+                let frame = unsafe { slot.assume_init_ref() };
+                if let Some(decoded) = HeatmapFrame::from_raw(frame) {
+                    out.push(decoded);
+                }
+            }
+            if count < BATCH {
+                break;
+            }
+        }
+
+        total_dropped
     }
 }
 
@@ -524,6 +677,12 @@ mod tests {
     #[test]
     fn ffi_layout_and_constants_match_c11_headers() {
         let rust_fields = [
+            rust_abi_field!(tpp_heatmap_geometry_t, rows),
+            rust_abi_field!(tpp_heatmap_geometry_t, cols),
+            rust_abi_field!(tpp_heatmap_geometry_t, width_mm),
+            rust_abi_field!(tpp_heatmap_geometry_t, height_mm),
+            rust_abi_field!(tpp_heatmap_geometry_t, origin_top_left),
+            rust_abi_field!(tpp_heatmap_geometry_t, reserved),
             rust_abi_field!(tpp_heatmap_params_t, cell_threshold),
             rust_abi_field!(tpp_heatmap_params_t, saddle_ratio),
             rust_abi_field!(tpp_heatmap_params_t, reference_peak),
@@ -543,6 +702,18 @@ mod tests {
             rust_abi_field!(tpp_assist_probe_result_t, status),
             rust_abi_field!(tpp_assist_probe_result_t, reserved),
             rust_abi_field!(tpp_assist_probe_result_t, detail),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, t_start_ns),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, t_end_ns),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, geom),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, rows_read),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, decoded_cells),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, n_targets),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, n_blobs),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, n_matched),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, is_reprobe),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, reserved),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, targets),
+            rust_abi_field!(tpp_assist_heatmap_frame_t, cells),
         ];
 
         let mut c_len = 0usize;
@@ -550,6 +721,8 @@ mod tests {
         abi_check_common::assert_fields_match(&rust_fields, c_ptr, c_len);
 
         let rust_u64s = [
+            rust_abi_u64!(TPP_HEATMAP_MAX_CELLS),
+            rust_abi_u64!(TPP_ASSIST_RAW_RING_CAPACITY),
             rust_abi_u64!(TPP_ASSIST_PROBE_UNSUPPORTED),
             rust_abi_u64!(TPP_ASSIST_PROBE_NO_PERMISSION),
             rust_abi_u64!(TPP_ASSIST_PROBE_IO_ERROR),
@@ -689,5 +862,84 @@ mod tests {
                 .kind,
             AssistProbeErrorKind::InvalidArgs
         );
+    }
+
+    #[test]
+    fn heatmap_frame_from_raw_truncates_clamps_and_rejects_invalid_geometry() {
+        let mut raw: ffi::tpp_assist_heatmap_frame_t = unsafe { core::mem::zeroed() };
+        raw.t_start_ns = 1_000;
+        raw.t_end_ns = 51_000;
+        raw.geom = ffi::tpp_heatmap_geometry_t {
+            rows: 19,
+            cols: 29,
+            width_mm: 111.4,
+            height_mm: 73.0,
+            origin_top_left: true,
+            reserved: [0; 7],
+        };
+        raw.rows_read = 12;
+        raw.decoded_cells = 12 * 29;
+        raw.n_targets = 2;
+        raw.n_blobs = 1;
+        raw.n_matched = 1;
+        raw.is_reprobe = true;
+        raw.targets[0] = sys::tpp_telemetry_target_t {
+            contact_id: 7,
+            reason: sys::TPP_TELEMETRY_REASON_TAP_VERIFY,
+            wanted_flags: sys::TPP_CONTACT_HAS_ELLIPSE | sys::TPP_CONTACT_HAS_PRESSURE,
+            reserved: 0,
+            x_mm: 50.0,
+            y_mm: 30.0,
+            touchdown_ns: 900,
+            deadline_ns: 80_000,
+        };
+        raw.targets[1] = sys::tpp_telemetry_target_t {
+            contact_id: 9,
+            reason: sys::TPP_TELEMETRY_REASON_PALM_VERIFY,
+            wanted_flags: sys::TPP_CONTACT_HAS_PRESSURE,
+            reserved: 0,
+            x_mm: 10.0,
+            y_mm: 20.0,
+            touchdown_ns: 950,
+            deadline_ns: 90_000,
+        };
+        raw.cells[0] = 321;
+        raw.cells[19 * 29 - 1] = -12;
+        raw.cells[19 * 29] = 999;
+
+        let frame = HeatmapFrame::from_raw(&raw).expect("valid 19x29 geometry");
+        assert_eq!(frame.t_start_ns, 1_000);
+        assert_eq!(frame.t_end_ns, 51_000);
+        assert_eq!(frame.geom.rows, 19);
+        assert_eq!(frame.geom.cols, 29);
+        assert!(frame.geom.origin_top_left);
+        assert_eq!(frame.rows_read, 12);
+        assert_eq!(frame.decoded_cells, 12 * 29);
+        assert_eq!(frame.n_blobs, 1);
+        assert_eq!(frame.n_matched, 1);
+        assert!(frame.is_reprobe);
+        assert_eq!(frame.cells.len(), 19 * 29);
+        assert_eq!(frame.cells[0], 321);
+        assert_eq!(frame.cells[19 * 29 - 1], -12);
+        assert_eq!(frame.targets.len(), 2);
+        assert_eq!(frame.targets[0].contact_id(), 7);
+        assert_eq!(frame.targets[1].contact_id(), 9);
+
+        // Out-of-range n_targets clamps to TPP_MAX_CONTACTS without panicking.
+        raw.n_targets = 99;
+        let clamped = HeatmapFrame::from_raw(&raw).expect("clamped targets");
+        assert_eq!(clamped.targets.len(), sys::TPP_MAX_CONTACTS);
+
+        // Zero or overflowing geometry is rejected cleanly.
+        raw.geom.rows = 0;
+        assert!(HeatmapFrame::from_raw(&raw).is_none());
+
+        raw.geom.rows = 64;
+        raw.geom.cols = 64;
+        assert!(HeatmapFrame::from_raw(&raw).is_none());
+
+        raw.geom.rows = u32::MAX;
+        raw.geom.cols = u32::MAX;
+        assert!(HeatmapFrame::from_raw(&raw).is_none());
     }
 }
