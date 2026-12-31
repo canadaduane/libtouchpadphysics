@@ -20,6 +20,8 @@
 typedef struct {
     uint64_t touchdown_t_ns;
     uint64_t last_seen_seq;
+    double last_x_mm;
+    double last_y_mm;
     double major_mm;
     double minor_mm;
     double orientation_rad;
@@ -1087,13 +1089,17 @@ bool tpp_push_contacts(tpp_engine_t *engine,
     if (!contacts || n_contacts < 0) n_contacts = 0;
     if (n_contacts > TPP_MAX_CONTACTS) n_contacts = TPP_MAX_CONTACTS;
 
-    /* Record host monotonic touchdown timestamps immediately so demand queries before the
-     * next VSync tick already have accurate host deadlines.
+    /* Record host monotonic touchdown timestamps and latest positions immediately so demand
+     * queries before the next VSync tick and post-lift telemetry logs stay accurate.
      */
     for (int i = 0; i < n_contacts; i++) {
         if (!tpp_contact_is_valid_touch(&contacts[i])) continue;
         tpp_telemetry_cache_entry_t *entry =
             telemetry_cache_get_or_alloc(engine, contacts[i].id, t_ns);
+        if (isfinite(contacts[i].x_mm) && isfinite(contacts[i].y_mm)) {
+            entry->last_x_mm = contacts[i].x_mm;
+            entry->last_y_mm = contacts[i].y_mm;
+        }
         if (contact_has_native_verify(&contacts[i])) {
             entry->verified = true;
         }
@@ -1445,23 +1451,15 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
         if (is_palm) {
             if (!was_palm_rejected &&
                 tpp_log_ring_enabled(&engine->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS)) {
-                double x_mm = 0.0;
-                double y_mm = 0.0;
-                const tpp_contact_t *live = find_live_contact_in_latest(engine, it->contact_id);
-                if (live) {
-                    x_mm = live->x_mm;
-                    y_mm = live->y_mm;
-                } else {
-                    (void)tpp_model_contact_touchdown_pos(&engine->model, it->contact_id,
-                                                          &x_mm, &y_mm);
-                }
                 tpp_log_record_t rec = tpp_log_make_record(
                     it->sample_time_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS,
                     TPP_LOG_PALM_LOCKED, it->contact_id);
-                rec.data.palm.x_mm = x_mm;
-                rec.data.palm.y_mm = y_mm;
-                rec.data.palm.major_mm = it->major_mm;
-                rec.data.palm.pressure = it->pressure;
+                rec.data.palm.x_mm = entry->last_x_mm;
+                rec.data.palm.y_mm = entry->last_y_mm;
+                rec.data.palm.major_mm =
+                    ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) ? it->major_mm : 0.0;
+                rec.data.palm.pressure =
+                    ((flags & TPP_CONTACT_HAS_PRESSURE) != 0U) ? it->pressure : 0.0;
                 rec.data.palm.flags = flags;
                 rec.data.palm.reason = (uint16_t)palm_reason;
                 rec.data.palm.from_async_telemetry = true;

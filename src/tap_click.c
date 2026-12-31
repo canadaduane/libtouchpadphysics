@@ -130,6 +130,13 @@ static void enter_dead_state(tpp_tap_click_t *tap) {
     tap->state = TPP_TAP_DEAD;
 }
 
+static void enter_tapped_state(tpp_tap_click_t *tap, uint64_t t_ns) {
+    tap->state = TPP_TAP_TAPPED;
+    tap->lift_ns = t_ns;
+    tap->verify_deadline_ns = 0ULL;
+    tap->verify_button_code = 0U;
+}
+
 static uint32_t pending_click_button(const tpp_tap_click_t *tap) {
     if (tap->state == TPP_TAP_TAPPED) return TPP_BTN_LEFT;
     if (tap->state == TPP_TAP_VERIFY_WAIT) return tap->verify_button_code;
@@ -159,13 +166,41 @@ static bool tap_verify_wait_expired(const tpp_tap_click_t *tap, uint64_t t_ns) {
     return t_ns >= tap->verify_deadline_ns;
 }
 
+static void merge_anchor_metrics(tpp_tap_anchor_t *anchor,
+                                 uint32_t flags,
+                                 double major_mm,
+                                 double size,
+                                 double pressure) {
+    anchor->seen_flags |= flags;
+    if ((flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
+        anchor->verified = true;
+        if (isfinite(major_mm) && major_mm > anchor->peak_major_mm) {
+            anchor->peak_major_mm = major_mm;
+        }
+    }
+    if ((flags & TPP_CONTACT_HAS_SIZE) != 0U &&
+        isfinite(size) && size > anchor->peak_size) {
+        anchor->peak_size = size;
+    }
+    if ((flags & TPP_CONTACT_HAS_PRESSURE) != 0U &&
+        isfinite(pressure) && pressure > anchor->peak_pressure) {
+        anchor->peak_pressure = pressure;
+    }
+}
+
+static void update_anchor_metrics(tpp_tap_anchor_t *anchor, const tpp_contact_t *contact) {
+    merge_anchor_metrics(anchor, contact->flags, contact->major_mm, contact->size,
+                         contact->pressure);
+}
+
 static void append_anchor(tpp_tap_click_t *tap, const tpp_contact_t *contact) {
     if (tap->n_anchors >= TPP_MAX_CONTACTS) return;
     tpp_tap_anchor_t *anchor = &tap->anchors[tap->n_anchors++];
+    memset(anchor, 0, sizeof(*anchor));
     anchor->id = contact->id;
     anchor->start_x_mm = contact->x_mm;
     anchor->start_y_mm = contact->y_mm;
-    anchor->verified = ((contact->flags & TPP_CONTACT_HAS_ELLIPSE) != 0U);
+    update_anchor_metrics(anchor, contact);
 }
 
 static void record_anchors(tpp_tap_click_t *tap, const tpp_contact_t *contacts, int n_contacts) {
@@ -190,10 +225,11 @@ static void begin_touch_tracking(tpp_tap_click_t *tap,
     record_anchors(tap, contacts, n_contacts);
 }
 
-static bool contacts_exceeded_tap_move(tpp_tap_click_t *tap,
-                                       const tpp_contact_t *contacts,
-                                       int n_contacts,
-                                       bool record_new_anchors) {
+static bool update_tap_anchors(tpp_tap_click_t *tap,
+                               const tpp_contact_t *contacts,
+                               int n_contacts,
+                               bool record_new_anchors) {
+    bool exceeded = false;
     for (int i = 0; i < n_contacts; i++) {
         int anchor_idx = find_anchor(tap, contacts[i].id);
         if (anchor_idx < 0) {
@@ -201,17 +237,33 @@ static bool contacts_exceeded_tap_move(tpp_tap_click_t *tap,
                 append_anchor(tap, &contacts[i]);
             }
         } else {
-            if ((contacts[i].flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
-                tap->anchors[anchor_idx].verified = true;
-            }
-            double dist_mm = hypot(contacts[i].x_mm - tap->anchors[anchor_idx].start_x_mm,
-                                   contacts[i].y_mm - tap->anchors[anchor_idx].start_y_mm);
-            if (!isfinite(dist_mm) || dist_mm > TPP_TAP_MAX_MOVE_MM) {
-                return true;
+            tpp_tap_anchor_t *anchor = &tap->anchors[anchor_idx];
+            update_anchor_metrics(anchor, &contacts[i]);
+            double dist_mm = hypot(contacts[i].x_mm - anchor->start_x_mm,
+                                   contacts[i].y_mm - anchor->start_y_mm);
+            if (!isfinite(dist_mm)) {
+                exceeded = true;
+            } else {
+                if (dist_mm > anchor->max_travel_mm) {
+                    anchor->max_travel_mm = dist_mm;
+                }
+                if (dist_mm > TPP_TAP_MAX_MOVE_MM) {
+                    exceeded = true;
+                }
             }
         }
     }
-    return false;
+    return exceeded;
+}
+
+static double tap_anchors_max_travel_mm(const tpp_tap_click_t *tap) {
+    double max_mm = 0.0;
+    for (int i = 0; i < tap->n_anchors; i++) {
+        if (tap->anchors[i].max_travel_mm > max_mm) {
+            max_mm = tap->anchors[i].max_travel_mm;
+        }
+    }
+    return max_mm;
 }
 
 static void reset_middle_emu(tpp_tap_click_t *tap) {
@@ -224,8 +276,8 @@ static bool should_promote_to_dragging(tpp_tap_click_t *tap,
                                        uint64_t t_ns,
                                        const tpp_contact_t *contacts,
                                        int n_contacts) {
-    return tap_exceeded_duration(tap, t_ns) ||
-           contacts_exceeded_tap_move(tap, contacts, n_contacts, false);
+    bool moved = update_tap_anchors(tap, contacts, n_contacts, false);
+    return tap_exceeded_duration(tap, t_ns) || moved;
 }
 
 static int finish_drag_lift(tpp_tap_click_t *tap,
@@ -527,20 +579,6 @@ static tpp_log_tap_cancel_reason_t disqualify_reason(const tpp_tap_click_t *tap,
     return TPP_LOG_TAP_CANCEL_BUTTON;
 }
 
-static double max_anchor_travel_mm(const tpp_tap_click_t *tap,
-                                   const tpp_contact_t *contacts,
-                                   int n_contacts) {
-    double max_mm = 0.0;
-    for (int i = 0; i < n_contacts; i++) {
-        int idx = find_anchor(tap, contacts[i].id);
-        if (idx < 0) continue;
-        double d = hypot(contacts[i].x_mm - tap->anchors[idx].start_x_mm,
-                         contacts[i].y_mm - tap->anchors[idx].start_y_mm);
-        if (isfinite(d) && d > max_mm) max_mm = d;
-    }
-    return max_mm;
-}
-
 int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                                 const tpp_config_t *cfg,
                                 uint64_t t_ns,
@@ -597,9 +635,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
             if (!tap_exceeded_duration(tap, t_ns)) {
                 if (tap->max_fingers == 1 && tap_drag_enabled(cfg)) {
                     /* Preserve anchors and touchdown_ns so async telemetry can still cancel. */
-                    tap->state = TPP_TAP_TAPPED;
-                    tap->lift_ns = t_ns;
-                    tap->verify_deadline_ns = 0;
+                    enter_tapped_state(tap, t_ns);
                     return 0;
                 }
                 uint32_t btn = resolve_tap_button(tap->max_fingers, cfg->tap_button_map);
@@ -648,11 +684,11 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
             tap->max_fingers = effective_fingers;
         }
 
-        if (contacts_exceeded_tap_move(tap, non_palm_contacts, n_non_palm, true)) {
+        if (update_tap_anchors(tap, non_palm_contacts, n_non_palm, true)) {
             int32_t primary_id = (tap->n_anchors > 0)
                 ? tap->anchors[0].id : TPP_LOG_CONTACT_ID_NONE;
             tap_log_cancel(tap, t_ns, primary_id, TPP_LOG_TAP_CANCEL_MOVE,
-                           max_anchor_travel_mm(tap, non_palm_contacts, n_non_palm),
+                           tap_anchors_max_travel_mm(tap),
                            tpp_ns_diff_s(t_ns, tap->touchdown_ns),
                            (uint32_t)tap->max_fingers);
             enter_dead_state(tap);
@@ -715,10 +751,10 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                 return finish_drag_lift(tap, cfg, t_ns, out_btns, max_btns);
             }
             n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
-            reset_tap_tracking(tap);
             if (tap_drag_enabled(cfg)) {
-                tap->state = TPP_TAP_TAPPED;
-                tap->lift_ns = t_ns;
+                enter_tapped_state(tap, t_ns);
+            } else {
+                reset_tap_tracking(tap);
             }
             return n_out;
         }

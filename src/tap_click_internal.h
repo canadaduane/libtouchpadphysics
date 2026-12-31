@@ -77,6 +77,11 @@ typedef struct {
     int32_t id;
     double start_x_mm;
     double start_y_mm;
+    double peak_major_mm;
+    double peak_size;
+    double peak_pressure;
+    double max_travel_mm;
+    uint32_t seen_flags;
     bool verified;
 } tpp_tap_anchor_t;
 
