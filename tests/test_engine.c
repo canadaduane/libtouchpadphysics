@@ -20,6 +20,22 @@ static tpp_engine_t *create_default_engine(bool is_clickpad, const tpp_config_t 
     return tpp_engine_create(&dev, cfg);
 }
 
+static uint32_t drain_engine_logs_no_drop_at(tpp_engine_t *eng,
+                                             tpp_log_record_t recs[TPP_LOG_RING_CAPACITY],
+                                             const char *file,
+                                             int line) {
+    uint32_t dropped = 99U;
+    uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    if (dropped != 0U) {
+        fprintf(stderr, "%s:%d: FAIL: dropped == %" PRIu32 ", expected 0\n",
+                file, line, dropped);
+        tpp_test_current_fails++;
+    }
+    return n;
+}
+#define drain_engine_logs_no_drop(eng, recs) \
+    drain_engine_logs_no_drop_at((eng), (recs), __FILE__, __LINE__)
+
 static void batch_check_scroll_phases(const tpp_event_batch_t *b) {
     for (uint32_t i = 0; i < b->count; i++) {
         if (b->events[i].type == TPP_EVENT_SCROLL) {
@@ -3250,8 +3266,7 @@ static void test_async_palm_telemetry_cancels_short_tap_and_manages_demand(void)
     tpp_engine_reset(eng, NULL);
     tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
     tpp_log_record_t log_recs[TPP_LOG_RING_CAPACITY];
-    uint32_t log_dropped = 0U;
-    (void)tpp_engine_drain_logs(eng, log_recs, TPP_LOG_RING_CAPACITY, &log_dropped);
+    (void)tpp_engine_drain_logs(eng, log_recs, TPP_LOG_RING_CAPACITY, NULL);
 
     /* 5a. Pre-VSync movement >= 4 mm omits demand and ignores stale pre-VSync pressure=0.0. */
     uint64_t t6 = 8000000000ULL;
@@ -3293,15 +3308,13 @@ static void test_async_palm_telemetry_cancels_short_tap_and_manages_demand(void)
     double total_dx = 0.0;
     const tpp_event_batch_t *batches[3] = { &b, &b2, &b3 };
     for (int bi = 0; bi < 3; bi++) {
-        for (uint32_t ei = 0U; ei < batches[bi]->count; ei++) {
-            if (batches[bi]->events[ei].type == TPP_EVENT_POINTER_MOTION) {
-                total_dx += fabs(batches[bi]->events[ei].data.pointer_motion.dx);
-            }
-        }
+        double dx = 0.0;
+        batch_sum_pointer(batches[bi], &dx, NULL);
+        total_dx += fabs(dx);
     }
     TPP_CHECK(total_dx > 5.0);
 
-    uint32_t n_logs = tpp_engine_drain_logs(eng, log_recs, TPP_LOG_RING_CAPACITY, &log_dropped);
+    uint32_t n_logs = drain_engine_logs_no_drop(eng, log_recs);
     for (uint32_t i = 0U; i < n_logs; i++) {
         TPP_CHECK(log_recs[i].kind != TPP_LOG_PALM_LOCKED);
     }
@@ -3328,22 +3341,57 @@ static void test_async_palm_telemetry_cancels_short_tap_and_manages_demand(void)
     reused_palm.x_mm = 50.0;
     tpp_push_contacts(eng, t7 + 28000000ULL, t7 + 28000000ULL, &reused_palm, 1);
     tpp_event_batch_t b_palm = tick_vsync_at(eng, t7 + 40000000ULL);
-    double palm_dx = 0.0;
-    for (uint32_t ei = 0U; ei < b_palm.count; ei++) {
-        if (b_palm.events[ei].type == TPP_EVENT_POINTER_MOTION) {
-            palm_dx += fabs(b_palm.events[ei].data.pointer_motion.dx);
-        }
-    }
-    TPP_CHECK_NEAR(palm_dx, 0.0, 1e-9);
+    TPP_CHECK_EQ_I64(batch_count_type(&b_palm, TPP_EVENT_POINTER_MOTION), 0);
 
     int reused_palm_logs = 0;
-    n_logs = tpp_engine_drain_logs(eng, log_recs, TPP_LOG_RING_CAPACITY, &log_dropped);
+    n_logs = drain_engine_logs_no_drop(eng, log_recs);
     for (uint32_t i = 0U; i < n_logs; i++) {
         if (log_recs[i].kind == TPP_LOG_PALM_LOCKED && log_recs[i].contact_id == 9501) {
             reused_palm_logs++;
         }
     }
     TPP_CHECK_EQ_I64(reused_palm_logs, 1);
+
+    /* 5c. palm_verify_max_travel_mm == 0.0 disables the travel bypass (0.0 = disabled). */
+    tpp_params_t zero_travel_params;
+    TPP_REQUIRE(tpp_engine_get_params(eng, &zero_travel_params, sizeof(zero_travel_params)));
+    zero_travel_params.telemetry.palm_verify_max_travel_mm = 0.0;
+    TPP_REQUIRE(tpp_engine_set_params(eng, &zero_travel_params, sizeof(zero_travel_params)));
+    tpp_engine_reset(eng, NULL);
+    (void)tpp_engine_drain_logs(eng, log_recs, TPP_LOG_RING_CAPACITY, NULL);
+
+    uint64_t t8 = t7 + 200000000ULL;
+    tpp_contact_t far_palm = tpp_make_contact(9502, TPP_CONTACT_MAKE_TOUCH, 40.0, 40.0, 0.0);
+    tpp_push_contacts(eng, t8, t8, &far_palm, 1);
+    far_palm.state = TPP_CONTACT_TOUCHING;
+    far_palm.x_mm = 46.0; /* 6 mm travel before VSync, still in demand when limit == 0.0 */
+    tpp_push_contacts(eng, t8 + 7000000ULL, t8 + 7000000ULL, &far_palm, 1);
+    tpp_engine_telemetry_demand(eng, &demand);
+    TPP_CHECK_EQ_U64(demand.count, 1);
+    TPP_CHECK_EQ_I64(demand.targets[0].contact_id, 9502);
+
+    tpp_contact_telemetry_t far_palm_tel = {
+        .contact_id = 9502,
+        .flags = TPP_CONTACT_HAS_PRESSURE,
+        .sample_time_ns = t8 + 10000000ULL,
+        .pressure = 0.0,
+    };
+    tpp_push_contact_telemetry(eng, &far_palm_tel, 1, &tel_batch);
+    tick_vsync_at(eng, t8 + 20000000ULL);
+    far_palm.x_mm = 54.0;
+    tpp_push_contacts(eng, t8 + 28000000ULL, t8 + 28000000ULL, &far_palm, 1);
+    tpp_event_batch_t b_far_palm = tick_vsync_at(eng, t8 + 40000000ULL);
+    TPP_CHECK_EQ_I64(batch_count_type(&b_far_palm, TPP_EVENT_POINTER_MOTION), 0);
+
+    int far_palm_logs = 0;
+    n_logs = drain_engine_logs_no_drop(eng, log_recs);
+    for (uint32_t i = 0U; i < n_logs; i++) {
+        if (log_recs[i].kind == TPP_LOG_PALM_LOCKED && log_recs[i].contact_id == 9502) {
+            TPP_CHECK(log_recs[i].data.palm.from_async_telemetry);
+            far_palm_logs++;
+        }
+    }
+    TPP_CHECK_EQ_I64(far_palm_logs, 1);
 
     tpp_engine_destroy(eng);
 }
@@ -3921,8 +3969,11 @@ static void test_log_ring_filter_overflow_reset_and_formatter(void) {
         TPP_CHECK(full_len > 0 && (size_t)full_len < sizeof(full_buf));
         TPP_CHECK(strstr(full_buf, "flags=0x2") != NULL);
         char tiny_buf[16];
+        memset(tiny_buf, 'X', sizeof(tiny_buf));
         int tiny_len = tpp_log_record_format(&big_dt, tiny_buf, sizeof(tiny_buf));
         TPP_CHECK_EQ_I64(tiny_len, full_len);
+        TPP_CHECK_EQ_I64(tiny_buf[sizeof(tiny_buf) - 1U], '\0');
+        TPP_CHECK_EQ_I64(memcmp(tiny_buf, full_buf, sizeof(tiny_buf) - 1U), 0);
     }
 
     /* Ring overflow overwrites oldest entries and reports exact dropped count on drain. */
@@ -3962,7 +4013,7 @@ static void test_log_ring_filter_overflow_reset_and_formatter(void) {
     tpp_event_batch_t ov;
     tpp_tick_vsync(eng, t + 30000000ULL, t + 30000000ULL, &ov);
     TPP_CHECK(ov.overflow);
-    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    n = drain_engine_logs_no_drop(eng, recs);
     TPP_REQUIRE(n == 1U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_EVENT_BATCH_OVERFLOW);
     TPP_CHECK(recs[0].data.overflow.dropped_event_type == TPP_EVENT_GESTURE_SWIPE_BEGIN ||
@@ -3991,8 +4042,7 @@ static void test_core_fsm_structured_log_events(void) {
     tick_vsync_at(eng, t + 100000000ULL);
 
     tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
-    uint32_t dropped = 0U;
-    uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    uint32_t n = drain_engine_logs_no_drop(eng, recs);
     int dwt_logs = 0;
     for (uint32_t i = 0U; i < n; i++) {
         if (recs[i].kind == TPP_LOG_DWT_SUPPRESSED) {
@@ -4021,7 +4071,7 @@ static void test_core_fsm_structured_log_events(void) {
     tpp_push_contacts(eng, t + 25000000ULL, t + 25000000ULL, NULL, 0);
     tick_vsync_at(eng, t + 40000000ULL);
 
-    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    n = drain_engine_logs_no_drop(eng, recs);
     int palm_logs = 0;
     for (uint32_t i = 0U; i < n; i++) {
         if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 2) {
@@ -4052,7 +4102,7 @@ static void test_core_fsm_structured_log_events(void) {
     tick_vsync_at(eng, t_lift + 15000000ULL);
     tpp_set_modifiers(eng, TPP_MOD_CTRL, NULL);
 
-    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    n = drain_engine_logs_no_drop(eng, recs);
     int pinch_classified = 0;
     int mom_launch = 0;
     int mom_cancel = 0;
@@ -4087,7 +4137,7 @@ static void test_core_fsm_structured_log_events(void) {
         tpp_push_contacts(eng, ts, ts, cs, 3);
         tick_vsync_at(eng, ts + 12000000ULL);
     }
-    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    n = drain_engine_logs_no_drop(eng, recs);
     int mf_armed = 0;
     int mf_active = 0;
     for (uint32_t i = 0U; i < n; i++) {
@@ -4101,7 +4151,7 @@ static void test_core_fsm_structured_log_events(void) {
 
     /* 5. Clean pre-VSync telemetry logs TELEMETRY_CLEARED with accurate age_ns from latest->t_ns. */
     tpp_engine_reset(eng, NULL);
-    tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, NULL);
     t = 5000000000ULL;
     tpp_contact_t pre_c = tpp_make_contact(50, TPP_CONTACT_MAKE_TOUCH, 55.0, 38.0, 0.0);
     tpp_push_contacts(eng, t, t, &pre_c, 1);
@@ -4114,7 +4164,7 @@ static void test_core_fsm_structured_log_events(void) {
     pre_tel.minor_mm = 5.4;
     pre_tel.pressure = 0.65;
     tpp_push_contact_telemetry(eng, &pre_tel, 1, NULL);
-    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    n = drain_engine_logs_no_drop(eng, recs);
     TPP_REQUIRE(n == 1U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TELEMETRY_CLEARED);
     TPP_CHECK_EQ_I64(recs[0].contact_id, 50);
@@ -4132,7 +4182,7 @@ static void test_core_fsm_structured_log_events(void) {
     tpp_engine_reset(eng, NULL);
     tpp_engine_set_telemetry_latency(eng, 40000000ULL, 10000000ULL);
     tpp_notify_typing_activity(eng, 6000000000ULL);
-    tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, NULL);
 
     t = 6500000000ULL;
     tpp_contact_t tap_ok = tpp_make_contact(51, TPP_CONTACT_MAKE_TOUCH, 60.0, 42.0, 0.0);
@@ -4150,15 +4200,18 @@ static void test_core_fsm_structured_log_events(void) {
     ok_tel.pressure = 0.55;
     tpp_push_contact_telemetry(eng, &ok_tel, 1, NULL);
 
-    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    n = drain_engine_logs_no_drop(eng, recs);
     int cleared_anchored = 0;
     int committed_early = 0;
+    int cleared_early_idx = -1;
+    int committed_early_idx = -1;
     char fmt_buf[256];
     for (uint32_t i = 0U; i < n; i++) {
         int flen = tpp_log_record_format(&recs[i], fmt_buf, sizeof(fmt_buf));
         TPP_CHECK(flen > 0);
         if (recs[i].kind == TPP_LOG_TELEMETRY_CLEARED && recs[i].contact_id == 51) {
             cleared_anchored++;
+            cleared_early_idx = (int)i;
             TPP_CHECK(recs[i].data.telemetry_cleared.has_tap_anchor);
             TPP_CHECK_NEAR(recs[i].data.telemetry_cleared.x_mm, 60.0, 1e-4);
             TPP_CHECK_NEAR(recs[i].data.telemetry_cleared.y_mm, 42.0, 1e-4);
@@ -4166,6 +4219,7 @@ static void test_core_fsm_structured_log_events(void) {
             TPP_CHECK(strstr(fmt_buf, "anchor=1") != NULL);
         } else if (recs[i].kind == TPP_LOG_TAP_COMMITTED && recs[i].contact_id == 51) {
             committed_early++;
+            committed_early_idx = (int)i;
             TPP_CHECK_EQ_U64(recs[i].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_EARLY_RELEASE);
             TPP_CHECK(recs[i].data.tap_commit.verified);
             TPP_CHECK(recs[i].data.tap_commit.has_last_key);
@@ -4176,6 +4230,7 @@ static void test_core_fsm_structured_log_events(void) {
     }
     TPP_CHECK_EQ_I64(cleared_anchored, 1);
     TPP_CHECK_EQ_I64(committed_early, 1);
+    TPP_CHECK(cleared_early_idx >= 0 && committed_early_idx > cleared_early_idx);
 
     /* Late arrival after verify timeout: TAP_COMMITTED (verify_timeout, verified=0) then TELEMETRY_CLEARED (anchor=0). */
     t = 7500000000ULL;
@@ -4190,16 +4245,20 @@ static void test_core_fsm_structured_log_events(void) {
     late_tel.sample_time_ns = t + 90000000ULL;
     tpp_push_contact_telemetry(eng, &late_tel, 1, NULL);
 
-    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    n = drain_engine_logs_no_drop(eng, recs);
     int committed_timeout = 0;
     int cleared_late = 0;
+    int committed_timeout_idx = -1;
+    int cleared_late_idx = -1;
     for (uint32_t i = 0U; i < n; i++) {
         if (recs[i].kind == TPP_LOG_TAP_COMMITTED && recs[i].contact_id == 52) {
             committed_timeout++;
+            committed_timeout_idx = (int)i;
             TPP_CHECK_EQ_U64(recs[i].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_VERIFY_TIMEOUT);
             TPP_CHECK(!recs[i].data.tap_commit.verified);
         } else if (recs[i].kind == TPP_LOG_TELEMETRY_CLEARED && recs[i].contact_id == 52) {
             cleared_late++;
+            cleared_late_idx = (int)i;
             TPP_CHECK(!recs[i].data.telemetry_cleared.has_tap_anchor);
             TPP_CHECK_NEAR(recs[i].data.telemetry_cleared.x_mm, 64.0, 1e-4);
             TPP_CHECK_NEAR(recs[i].data.telemetry_cleared.y_mm, 44.0, 1e-4);
@@ -4208,6 +4267,7 @@ static void test_core_fsm_structured_log_events(void) {
     }
     TPP_CHECK_EQ_I64(committed_timeout, 1);
     TPP_CHECK_EQ_I64(cleared_late, 1);
+    TPP_CHECK(committed_timeout_idx >= 0 && cleared_late_idx > committed_timeout_idx);
 
     /* Verify C formatter for CONTACT_PROMOTED, TAP_COMMITTED without key, and ASSIST_READ_OK/ERR targets. */
     tpp_log_record_t synth;
@@ -4244,6 +4304,24 @@ static void test_core_fsm_structured_log_events(void) {
     TPP_CHECK(tpp_log_record_format(&synth, fmt_buf, sizeof(fmt_buf)) > 0);
     TPP_CHECK(strstr(fmt_buf, "targets=2") != NULL);
 
+    memset(&synth, 0, sizeof(synth));
+    synth.level = TPP_LOG_WARN;
+    synth.subsystem = TPP_LOG_SUBSYS_ASSIST;
+    synth.kind = TPP_LOG_ASSIST_READ_ERR;
+    synth.contact_id = TPP_LOG_CONTACT_ID_NONE;
+    synth.data.assist_read.reason = TPP_LOG_ASSIST_ERR_IOCTL_FAIL;
+    synth.data.assist_read.os_errno = 5;
+    synth.data.assist_read.duration_ns = 123456ULL;
+    synth.data.assist_read.n_targets = 2U;
+    synth.data.assist_read.consecutive_errors = 3U;
+    TPP_CHECK(tpp_log_record_format(&synth, fmt_buf, sizeof(fmt_buf)) > 0);
+    TPP_CHECK(strstr(fmt_buf, "assist_read_err") != NULL);
+    TPP_CHECK(strstr(fmt_buf, "reason=ioctl_fail") != NULL);
+    TPP_CHECK(strstr(fmt_buf, "errno=5") != NULL);
+    TPP_CHECK(strstr(fmt_buf, "dur_ns=123456") != NULL);
+    TPP_CHECK(strstr(fmt_buf, "targets=2") != NULL);
+    TPP_CHECK(strstr(fmt_buf, "errors=3") != NULL);
+
     tpp_engine_destroy(eng);
 }
 
@@ -4260,7 +4338,6 @@ static void test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id(v
     uint64_t t = 1000000000ULL;
     tpp_event_batch_t batch;
     tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
-    uint32_t dropped = 0U;
     for (int32_t cid = 1; cid <= 15; cid++) {
         tpp_contact_t c = tpp_make_contact(cid, TPP_CONTACT_MAKE_TOUCH, 50.0, 35.0, 0.5);
         c.flags = 0U;
@@ -4277,7 +4354,7 @@ static void test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id(v
         tel.minor_mm = 18.0;
         tel.pressure = 0.4;
         tpp_push_contact_telemetry(eng, &tel, 1, &batch);
-        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, NULL);
         t += 100000000ULL;
     }
 
@@ -4297,7 +4374,7 @@ static void test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id(v
     tpp_push_contact_telemetry(eng, &tel16, 1, &batch);
     tick_vsync_at(eng, t + 16000000ULL);
 
-    uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    uint32_t n = drain_engine_logs_no_drop(eng, recs);
     int palm_logs = 0;
     for (uint32_t i = 0U; i < n; i++) {
         if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 16) {
@@ -4311,7 +4388,7 @@ static void test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id(v
     t += 50000000ULL;
     tpp_push_contacts(eng, t, t, NULL, 0);
     tick_vsync_at(eng, t + 16000000ULL);
-    (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, NULL);
 
     t += 50000000ULL;
     tpp_contact_t reused = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 35.0, 0.5);
@@ -4319,7 +4396,7 @@ static void test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id(v
     tpp_push_contacts(eng, t, t, &reused, 1);
     tick_vsync_at(eng, t + 16000000ULL);
 
-    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    n = drain_engine_logs_no_drop(eng, recs);
     int reused_logs = 0;
     for (uint32_t i = 0U; i < n; i++) {
         if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 1) {
@@ -4352,10 +4429,8 @@ static void test_resampler_lookback_future_key_does_not_log_zero_dt(void) {
     tpp_event_batch_t b = tick_vsync_at(eng, t0 + 25000000ULL);
     TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 2);
 
-    tpp_log_record_t recs[32];
-    uint32_t dropped = 0U;
-    uint32_t n = tpp_engine_drain_logs(eng, recs, 32U, &dropped);
-    TPP_CHECK_EQ_U64(dropped, 0U);
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+    uint32_t n = drain_engine_logs_no_drop(eng, recs);
     int commit_logs = 0;
     for (uint32_t i = 0U; i < n; i++) {
         if (recs[i].kind == TPP_LOG_TAP_COMMITTED && recs[i].contact_id == 50) {
@@ -4371,7 +4446,6 @@ static void test_resampler_lookback_future_key_does_not_log_zero_dt(void) {
 
 static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
     tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
-    uint32_t dropped = 0U;
 
     /* 1. momentum_enabled = false flick emits NATURAL scroll_stop and zero LAUNCH/CANCEL logs. */
     {
@@ -4400,7 +4474,7 @@ static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
         TPP_REQUIRE(stop != NULL);
         TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_NATURAL);
 
-        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        uint32_t n = drain_engine_logs_no_drop(eng, recs);
         for (uint32_t i = 0U; i < n; i++) {
             TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_LAUNCH);
             TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_CANCEL);
@@ -4434,7 +4508,7 @@ static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
         TPP_REQUIRE(stop != NULL);
         TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_CANCELLED);
 
-        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        uint32_t n = drain_engine_logs_no_drop(eng, recs);
         for (uint32_t i = 0U; i < n; i++) {
             TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_LAUNCH);
             TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_CANCEL);
@@ -4442,7 +4516,7 @@ static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
 
         /* Resetting while CTRL is held must restore model.momentum_enabled to cfg.momentum_enabled. */
         tpp_engine_reset(eng, NULL);
-        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, NULL);
         t = 2500000000ULL;
         for (int k = 0; k < 10; k++) {
             tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
@@ -4482,13 +4556,13 @@ static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
             tick_vsync_at(eng, t + 16000000ULL);
             t += dt;
         }
-        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, NULL);
 
         uint64_t t_btn_pinch = t + 20000000ULL;
         (void)push_btn_at(eng, t_btn_pinch, TPP_BTN_LEFT, true);
         (void)push_btn_at(eng, t_btn_pinch + 10000000ULL, TPP_BTN_LEFT, false);
 
-        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        uint32_t n = drain_engine_logs_no_drop(eng, recs);
         int pinch_mode_ok = 0;
         for (uint32_t i = 0U; i < n; i++) {
             if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
@@ -4516,13 +4590,13 @@ static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
             tick_vsync_at(eng, t + 16000000ULL);
             t += dt;
         }
-        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, NULL);
 
         uint64_t t_btn_drag = t + 20000000ULL;
         (void)push_btn_at(eng, t_btn_drag, TPP_BTN_LEFT, true);
         (void)push_btn_at(eng, t_btn_drag + 10000000ULL, TPP_BTN_LEFT, false);
 
-        n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        n = drain_engine_logs_no_drop(eng, recs);
         int mf_cancel_ok = 0;
         int mf_mode_ok = 0;
         for (uint32_t i = 0U; i < n; i++) {
@@ -4569,7 +4643,7 @@ static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
         tpp_tick_vsync(eng, t_ovf + 30000000ULL, t_ovf + 30000000ULL, &b_ovf);
         TPP_CHECK(b_ovf.overflow);
 
-        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        uint32_t n = drain_engine_logs_no_drop(eng, recs);
         TPP_REQUIRE(n == 1U);
         TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_EVENT_BATCH_OVERFLOW);
         TPP_CHECK(recs[0].t_ns >= t_ovf && recs[0].t_ns <= t_ovf + 9000000ULL);
@@ -4598,7 +4672,7 @@ static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
         tpp_push_contacts(eng, t + 65000000ULL, t + 65000000ULL, NULL, 0);
         tick_vsync_at(eng, t + 80000000ULL);
 
-        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        uint32_t n = drain_engine_logs_no_drop(eng, recs);
         int tap_commits = 0;
         for (uint32_t i = 0U; i < n; i++) {
             TPP_CHECK_EQ_U64(recs[i].subsystem, TPP_LOG_SUBSYS_TAP);

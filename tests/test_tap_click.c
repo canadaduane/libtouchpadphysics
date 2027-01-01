@@ -14,6 +14,21 @@
 #include "tap_click_internal.h"
 #include "tpp_test.h"
 
+static uint32_t drain_ring_no_drop_at(tpp_log_ring_t *ring,
+                                      tpp_log_record_t recs[TPP_LOG_RING_CAPACITY],
+                                      const char *file,
+                                      int line) {
+    uint32_t dropped = 99U;
+    uint32_t n = tpp_log_ring_drain(ring, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    if (dropped != 0U) {
+        fprintf(stderr, "%s:%d: FAIL: dropped == %" PRIu32 ", expected 0\n",
+                file, line, dropped);
+        tpp_test_current_fails++;
+    }
+    return n;
+}
+#define drain_ring_no_drop(ring, recs) \
+    drain_ring_no_drop_at((ring), (recs), __FILE__, __LINE__)
 
 static tpp_config_t make_cfg(bool tap_drag) {
     tpp_config_t cfg;
@@ -1271,9 +1286,8 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_REQUIRE(n == 3);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed && btns[2].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_MULTIFINGER_DRAG);
-    tpp_log_record_t mf_recs[8];
-    uint32_t mf_dropped = 0U;
-    uint32_t mf_n = tpp_log_ring_drain(&mf_ring, mf_recs, 8U, &mf_dropped);
+    tpp_log_record_t mf_recs[TPP_LOG_RING_CAPACITY];
+    uint32_t mf_n = drain_ring_no_drop(&mf_ring, mf_recs);
     TPP_REQUIRE(mf_n == 2U);
     TPP_CHECK_EQ_U64(mf_recs[1].kind, TPP_LOG_TAP_COMMITTED);
     TPP_CHECK_EQ_U64(mf_recs[1].t_ns, TPP_MS(840));
@@ -1481,15 +1495,15 @@ static void test_tap_click_standalone_log_records(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(320), NULL, 0, &ctx0, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg, TPP_MS(365), btns, 4, NULL), 2);
 
-    tpp_log_record_t recs[16];
-    uint32_t dropped = 0U;
-    uint32_t n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+    uint32_t n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 6U);
-    TPP_CHECK_EQ_U64(dropped, 0U);
 
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_VERIFY_WAIT);
     TPP_CHECK_EQ_I64(recs[0].contact_id, 7);
     TPP_CHECK_EQ_U64(recs[0].t_ns, TPP_MS(120));
+    TPP_CHECK_EQ_U64(recs[0].data.tap_verify.button_code, TPP_BTN_LEFT);
+    TPP_CHECK_EQ_U64(recs[0].data.tap_verify.deadline_ns, TPP_MS(165));
 
     TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TAP_COMMITTED);
     TPP_CHECK_EQ_I64(recs[1].contact_id, 7);
@@ -1533,7 +1547,7 @@ static void test_tap_click_standalone_log_records(void) {
     tpp_contact_t c4 = tpp_make_contact(10, TPP_CONTACT_MAKE_TOUCH, 60.0, 25.0, 0.4);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(500), &c4, 1, &ctx1, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(515), NULL, 0, &ctx0, btns, 4), 2);
-    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 1U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_COMMITTED);
     TPP_CHECK_EQ_I64(recs[0].contact_id, 10);
@@ -1550,7 +1564,7 @@ static void test_tap_click_standalone_log_records(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, TPP_MS(660), &d2, 1, &ctx1, btns, 4), 1);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, TPP_MS(685), NULL, 0, &ctx0, btns, 4), 1);
     TPP_CHECK_EQ_I64(tpp_tap_click_tick(&tap, &cfg_drag, TPP_MS(865), btns, 4, NULL), 2);
-    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 1U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_COMMITTED);
     TPP_CHECK_EQ_I64(recs[0].contact_id, 12);
@@ -1566,7 +1580,7 @@ static void test_tap_click_standalone_log_records(void) {
     TPP_CHECK_EQ_I64(
         tpp_tap_click_step_button(&tap, &cfg_drag, TPP_MS(930), &nonpad, TPP_BTN_RIGHT, true, btns, 4, NULL),
         3);
-    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 1U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_COMMITTED);
     TPP_CHECK_EQ_I64(recs[0].contact_id, 13);
@@ -1586,8 +1600,7 @@ static void test_tap_cancel_logging_button_travel_and_config(void) {
     tpp_tap_frame_ctx_t ctx1 = make_ctx(1);
     tpp_tap_frame_ctx_t ctx0 = make_ctx(0);
     tpp_event_button_t btns[4];
-    tpp_log_record_t recs[16];
-    uint32_t dropped = 0U;
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
 
     /* 1. Physical click during TOUCHING logs CANCEL_BUTTON with real travel_mm and duration_s. */
     tpp_contact_t c1 = tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
@@ -1601,7 +1614,7 @@ static void test_tap_cancel_logging_button_travel_and_config(void) {
         tpp_tap_click_step_button(&tap, &cfg, TPP_MS(160), &pad_1f, TPP_BTN_LEFT, false, btns, 4, NULL), 1);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(170), NULL, 0, &ctx0, btns, 4), 0);
 
-    uint32_t n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    uint32_t n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 1U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_CANCELLED);
     TPP_CHECK_EQ_I64(recs[0].contact_id, 20);
@@ -1622,7 +1635,7 @@ static void test_tap_cancel_logging_button_travel_and_config(void) {
         tpp_tap_click_step_button(&tap, &cfg_drag, TPP_MS(260), &nonpad, TPP_BTN_LEFT, false, btns, 4, NULL), 1);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, TPP_MS(270), NULL, 0, &ctx0, btns, 4), 0);
 
-    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 1U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_CANCELLED);
     TPP_CHECK_EQ_I64(recs[0].contact_id, 21);
@@ -1640,7 +1653,7 @@ static void test_tap_cancel_logging_button_travel_and_config(void) {
         tpp_tap_click_step_button(&tap, &cfg, TPP_MS(345), &nonpad, TPP_BTN_LEFT, false, btns, 4, NULL), 1);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(355), NULL, 0, &ctx0, btns, 4), 0);
 
-    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 2U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_VERIFY_WAIT);
     TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TAP_CANCELLED);
@@ -1662,7 +1675,7 @@ static void test_tap_cancel_logging_button_travel_and_config(void) {
         tpp_tap_click_step_button(&tap, &cfg_mid, TPP_MS(425), &nonpad_1f, TPP_BTN_LEFT, false, btns, 4, NULL), 2);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_mid, TPP_MS(435), NULL, 0, &ctx0, btns, 4), 0);
 
-    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 1U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_CANCELLED);
     TPP_CHECK_EQ_I64(recs[0].contact_id, 23);
@@ -1682,7 +1695,7 @@ static void test_tap_cancel_logging_button_travel_and_config(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(820), &c6_move, 1, &ctx1, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, TPP_MS(830), 25, true, false, NULL, btns, 4), 0);
 
-    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 2U);
     TPP_CHECK_EQ_U64(recs[0].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_DURATION);
     TPP_CHECK_NEAR(recs[0].data.tap_cancel.travel_mm, 0.6, 1e-6);
@@ -1729,12 +1742,97 @@ static void test_tap_cancel_logging_button_travel_and_config(void) {
     cfg_off.tap_to_click = false;
     TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_off, false, btns, 4), 0);
 
-    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     TPP_REQUIRE(n == 2U);
     TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_CANCELLED);
     TPP_CHECK_EQ_U64(recs[0].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_CONFIG);
     TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TAP_CANCELLED);
     TPP_CHECK_EQ_U64(recs[1].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_CONFIG);
+}
+
+static void test_tap_cancel_logging_palm_move_and_gesture_reasons(void) {
+    tpp_tap_click_t tap;
+    tpp_log_ring_t ring;
+    tpp_log_ring_init(&ring);
+    tpp_log_ring_set_filter(&ring, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP);
+    tpp_tap_click_init(&tap);
+    tpp_tap_click_set_log(&tap, &ring);
+
+    tpp_config_t cfg = make_cfg(false);
+    tpp_tap_frame_ctx_t ctx1 = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx0 = make_ctx(0);
+    tpp_event_button_t btns[4];
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+
+    /* 1. Synchronous palm lock during TOUCHING logs TPP_LOG_TAP_CANCEL_PALM. */
+    tpp_contact_t c_palm = tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    int32_t palm_id = 30;
+    tpp_tap_frame_ctx_t ctx_palm = make_ctx(1);
+    ctx_palm.palm_locked_ids = &palm_id;
+    ctx_palm.n_palm_locked = 1;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(100), &c_palm, 1, &ctx1, btns, 4), 0);
+    c_palm.state = TPP_CONTACT_TOUCHING;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(115), &c_palm, 1, &ctx_palm, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(125), NULL, 0, &ctx0, btns, 4), 0);
+
+    /* 2. Travel > TPP_TAP_MAX_MOVE_MM logs TPP_LOG_TAP_CANCEL_MOVE with travel_mm. */
+    tpp_contact_t c_move = tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(200), &c_move, 1, &ctx1, btns, 4), 0);
+    c_move.state = TPP_CONTACT_TOUCHING;
+    c_move.x_mm = 53.0;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(215), &c_move, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(225), NULL, 0, &ctx0, btns, 4), 0);
+
+    /* 3. Momentum cancellation during TOUCHING logs TPP_LOG_TAP_CANCEL_MOMENTUM. */
+    tpp_contact_t c_mom = tpp_make_contact(32, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_tap_frame_ctx_t ctx_mom = make_ctx(1);
+    ctx_mom.momentum_cancelled = true;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(300), &c_mom, 1, &ctx1, btns, 4), 0);
+    c_mom.state = TPP_CONTACT_TOUCHING;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(315), &c_mom, 1, &ctx_mom, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(325), NULL, 0, &ctx0, btns, 4), 0);
+
+    /* 4. Active scroll during TOUCHING logs TPP_LOG_TAP_CANCEL_SCROLL. */
+    tpp_contact_t c_scroll = tpp_make_contact(33, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_tap_frame_ctx_t ctx_scroll = make_ctx(1);
+    ctx_scroll.scroll_active = true;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(400), &c_scroll, 1, &ctx1, btns, 4), 0);
+    c_scroll.state = TPP_CONTACT_TOUCHING;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(415), &c_scroll, 1, &ctx_scroll, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(425), NULL, 0, &ctx0, btns, 4), 0);
+
+    /* 5. Active pinch during TOUCHING logs TPP_LOG_TAP_CANCEL_PINCH. */
+    tpp_contact_t c_pinch = tpp_make_contact(34, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_tap_frame_ctx_t ctx_pinch = make_ctx(1);
+    ctx_pinch.pinch_active = true;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(500), &c_pinch, 1, &ctx1, btns, 4), 0);
+    c_pinch.state = TPP_CONTACT_TOUCHING;
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(515), &c_pinch, 1, &ctx_pinch, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, TPP_MS(525), NULL, 0, &ctx0, btns, 4), 0);
+
+    uint32_t n = drain_ring_no_drop(&ring, recs);
+    TPP_REQUIRE(n == 5U);
+
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, 30);
+    TPP_CHECK_EQ_U64(recs[0].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_PALM);
+
+    TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[1].contact_id, 31);
+    TPP_CHECK_EQ_U64(recs[1].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_MOVE);
+    TPP_CHECK_NEAR(recs[1].data.tap_cancel.travel_mm, 3.0, 1e-6);
+
+    TPP_CHECK_EQ_U64(recs[2].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[2].contact_id, 32);
+    TPP_CHECK_EQ_U64(recs[2].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_MOMENTUM);
+
+    TPP_CHECK_EQ_U64(recs[3].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[3].contact_id, 33);
+    TPP_CHECK_EQ_U64(recs[3].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_SCROLL);
+
+    TPP_CHECK_EQ_U64(recs[4].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[4].contact_id, 34);
+    TPP_CHECK_EQ_U64(recs[4].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_PINCH);
 }
 
 int main(void) {
@@ -1752,6 +1850,7 @@ int main(void) {
     TPP_RUN_TEST(test_pending_verify_info_and_query_helpers);
     TPP_RUN_TEST(test_tap_click_standalone_log_records);
     TPP_RUN_TEST(test_tap_cancel_logging_button_travel_and_config);
+    TPP_RUN_TEST(test_tap_cancel_logging_palm_move_and_gesture_reasons);
 
     int rc = tpp_test_finish();
     if (rc == 0) {

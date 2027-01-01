@@ -31,6 +31,22 @@ static tpp_model_output_t step_mom(tpp_model_t *m, uint64_t now_ns) {
     return out;
 }
 
+static uint32_t drain_ring_no_drop_at(tpp_log_ring_t *ring,
+                                      tpp_log_record_t recs[TPP_LOG_RING_CAPACITY],
+                                      const char *file,
+                                      int line) {
+    uint32_t dropped = 99U;
+    uint32_t n = tpp_log_ring_drain(ring, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    if (dropped != 0U) {
+        fprintf(stderr, "%s:%d: FAIL: dropped == %" PRIu32 ", expected 0\n",
+                file, line, dropped);
+        tpp_test_current_fails++;
+    }
+    return n;
+}
+#define drain_ring_no_drop(ring, recs) \
+    drain_ring_no_drop_at((ring), (recs), __FILE__, __LINE__)
+
 static double rng_uniform(uint64_t *state, double lo, double hi) {
     uint64_t z = (*state += 0x9e3779b97f4a7c15ULL);
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -3213,22 +3229,19 @@ static void test_physics_model_standalone_log_records(void) {
     palm.flags = TPP_CONTACT_HAS_ELLIPSE;
     palm.major_mm = 26.0;
     palm.minor_mm = 18.0;
-    tpp_model_output_t out;
-    tpp_model_feed_frame_hw(&model, 1000000000ULL, 10000000ULL, &palm, 1, &out);
+    (void)feed(&model, 1000000000ULL, 10000000ULL, &palm, 1);
     palm.state = TPP_CONTACT_TOUCHING;
-    tpp_model_feed_frame_hw(&model, 1010000000ULL, 20000000ULL, &palm, 1, &out);
+    (void)feed(&model, 1010000000ULL, 20000000ULL, &palm, 1);
 
-    /* 2. Wide pair span (> 80 mm interior) drops edge-closer contact and logs PAIR_SPAN_DROPPED. */
+    /* 2. Wide pair span (> 80 mm interior) drops edge-closer contact (id=20 at 12 mm vs id=21 at 20 mm). */
     tpp_contact_t wide[2] = {
-        tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 15.0, 40.0, 0.6),
-        tpp_make_contact(21, TPP_CONTACT_MAKE_TOUCH, 105.0, 40.0, 0.6),
+        tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 12.0, 40.0, 0.6),
+        tpp_make_contact(21, TPP_CONTACT_MAKE_TOUCH, 100.0, 40.0, 0.6),
     };
-    tpp_model_feed_frame_hw(&model, 1020000000ULL, 30000000ULL, wide, 2, &out);
+    (void)feed(&model, 1020000000ULL, 30000000ULL, wide, 2);
 
-    tpp_log_record_t recs[32];
-    uint32_t dropped = 0U;
-    uint32_t n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
-    TPP_CHECK_EQ_U64(dropped, 0U);
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+    uint32_t n = drain_ring_no_drop(&ring, recs);
 
     int palm_count = 0;
     int pair_drop_count = 0;
@@ -3242,6 +3255,9 @@ static void test_physics_model_standalone_log_records(void) {
         } else if (recs[i].kind == TPP_LOG_PAIR_SPAN_DROPPED) {
             pair_drop_count++;
             TPP_CHECK_EQ_U64(recs[i].t_ns, 1020000000ULL);
+            TPP_CHECK_EQ_I64(recs[i].contact_id, 20);
+            TPP_CHECK_EQ_I64(recs[i].data.pair_span.dropped_contact_id, 20);
+            TPP_CHECK_EQ_I64(recs[i].data.pair_span.kept_contact_id, 21);
             TPP_CHECK(recs[i].data.pair_span.span_mm > recs[i].data.pair_span.max_span_mm);
         } else if (recs[i].kind == TPP_LOG_MODE_CHANGED) {
             mode_change_count++;
@@ -3252,35 +3268,34 @@ static void test_physics_model_standalone_log_records(void) {
     TPP_CHECK(mode_change_count >= 1);
 
     /* 3. Edge contact escaping inward logs CONTACT_PROMOTED with EDGE_ESCAPED. */
-    tpp_model_feed_frame_hw(&model, 1030000000ULL, 40000000ULL, NULL, 0, &out);
+    (void)feed(&model, 1030000000ULL, 40000000ULL, NULL, 0);
     tpp_contact_t edge = tpp_make_contact(30, TPP_CONTACT_MAKE_TOUCH, 5.0, 40.0, 0.5);
-    tpp_model_feed_frame_hw(&model, 1040000000ULL, 50000000ULL, &edge, 1, &out);
+    (void)feed(&model, 1040000000ULL, 50000000ULL, &edge, 1);
     edge.state = TPP_CONTACT_TOUCHING;
     edge.x_mm = 16.0;
-    tpp_model_feed_frame_hw(&model, 1050000000ULL, 60000000ULL, &edge, 1, &out);
-    tpp_model_feed_frame_hw(&model, 1060000000ULL, 70000000ULL, NULL, 0, &out);
+    (void)feed(&model, 1050000000ULL, 60000000ULL, &edge, 1);
+    (void)feed(&model, 1060000000ULL, 70000000ULL, NULL, 0);
 
     /* 4. Edge contact pairing with nearby finger logs CONTACT_PROMOTED with EDGE_PAIRED. */
     tpp_contact_t edge_p = tpp_make_contact(31, TPP_CONTACT_MAKE_TOUCH, 5.0, 40.0, 0.5);
-    tpp_model_feed_frame_hw(&model, 1070000000ULL, 80000000ULL, &edge_p, 1, &out);
+    (void)feed(&model, 1070000000ULL, 80000000ULL, &edge_p, 1);
     tpp_contact_t paired_cs[2] = {
         tpp_make_contact(31, TPP_CONTACT_TOUCHING, 5.0, 40.0, 0.5),
         tpp_make_contact(32, TPP_CONTACT_MAKE_TOUCH, 22.0, 40.0, 0.5),
     };
-    tpp_model_feed_frame_hw(&model, 1080000000ULL, 90000000ULL, paired_cs, 2, &out);
-    tpp_model_feed_frame_hw(&model, 1090000000ULL, 100000000ULL, NULL, 0, &out);
+    (void)feed(&model, 1080000000ULL, 90000000ULL, paired_cs, 2);
+    (void)feed(&model, 1090000000ULL, 100000000ULL, NULL, 0);
 
     /* 5. Resting thumb in bottom strip clearing to ACTIVE logs CONTACT_PROMOTED with THUMB_CLEARED. */
     tpp_contact_t thumb_pair[2] = {
         tpp_make_contact(33, TPP_CONTACT_MAKE_TOUCH, 60.0, 50.0, 0.5),
         tpp_make_contact(34, TPP_CONTACT_MAKE_TOUCH, 62.0, 5.0, 0.5),
     };
-    tpp_model_feed_frame_hw(&model, 1100000000ULL, 110000000ULL, thumb_pair, 2, &out);
+    (void)feed(&model, 1100000000ULL, 110000000ULL, thumb_pair, 2);
     tpp_contact_t thumb_moved = tpp_make_contact(34, TPP_CONTACT_TOUCHING, 62.0, 35.0, 0.5);
-    tpp_model_feed_frame_hw(&model, 1110000000ULL, 120000000ULL, &thumb_moved, 1, &out);
+    (void)feed(&model, 1110000000ULL, 120000000ULL, &thumb_moved, 1);
 
-    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
-    TPP_CHECK_EQ_U64(dropped, 0U);
+    n = drain_ring_no_drop(&ring, recs);
     int edge_escaped = 0;
     int edge_paired = 0;
     int thumb_cleared = 0;
@@ -3314,30 +3329,29 @@ static void test_palm_edge_and_thumb_log_metrics_are_flag_gated(void) {
     tpp_model_init(&model, 120.0, 80.0, true, NULL);
     tpp_model_set_log(&model, &ring);
 
-    tpp_model_output_t out;
     /* 1. SIZE-only palm with NAN in unflagged major_mm and pressure logs size and 0.0 pressure. */
     tpp_contact_t size_palm = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 2.5);
     size_palm.flags = TPP_CONTACT_HAS_SIZE;
     size_palm.major_mm = NAN;
     size_palm.pressure = NAN;
-    tpp_model_feed_frame_hw(&model, 1000000000ULL, 10000000ULL, &size_palm, 1, &out);
-    tpp_model_feed_frame_hw(&model, 1010000000ULL, 20000000ULL, NULL, 0, &out);
+    (void)feed(&model, 1000000000ULL, 10000000ULL, &size_palm, 1);
+    (void)feed(&model, 1010000000ULL, 20000000ULL, NULL, 0);
 
     /* 2. Edge palm with no metric flags and NAN fields logs 0.0 major_mm and 0.0 pressure. */
     tpp_contact_t edge_noflags = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 4.0, 40.0, 0.5);
     edge_noflags.flags = 0U;
     edge_noflags.major_mm = NAN;
     edge_noflags.pressure = NAN;
-    tpp_model_feed_frame_hw(&model, 1020000000ULL, 30000000ULL, &edge_noflags, 1, &out);
-    tpp_model_feed_frame_hw(&model, 1030000000ULL, 40000000ULL, NULL, 0, &out);
+    (void)feed(&model, 1020000000ULL, 30000000ULL, &edge_noflags, 1);
+    (void)feed(&model, 1030000000ULL, 40000000ULL, NULL, 0);
 
     /* 3. Edge palm with HAS_SIZE only logs size into major_mm and 0.0 pressure. */
     tpp_contact_t edge_size = tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 4.0, 40.0, 0.75);
     edge_size.flags = TPP_CONTACT_HAS_SIZE;
     edge_size.major_mm = NAN;
     edge_size.pressure = NAN;
-    tpp_model_feed_frame_hw(&model, 1040000000ULL, 50000000ULL, &edge_size, 1, &out);
-    tpp_model_feed_frame_hw(&model, 1050000000ULL, 60000000ULL, NULL, 0, &out);
+    (void)feed(&model, 1040000000ULL, 50000000ULL, &edge_size, 1);
+    (void)feed(&model, 1050000000ULL, 60000000ULL, NULL, 0);
 
     /* 4. Resting thumb with ELLIPSE + PRESSURE logs both finite metrics. */
     tpp_contact_t thumb_flagged[2] = {
@@ -3348,8 +3362,8 @@ static void test_palm_edge_and_thumb_log_metrics_are_flag_gated(void) {
     thumb_flagged[1].major_mm = 14.0;
     thumb_flagged[1].minor_mm = 10.0;
     thumb_flagged[1].pressure = 0.42;
-    tpp_model_feed_frame_hw(&model, 1060000000ULL, 70000000ULL, thumb_flagged, 2, &out);
-    tpp_model_feed_frame_hw(&model, 1070000000ULL, 80000000ULL, NULL, 0, &out);
+    (void)feed(&model, 1060000000ULL, 70000000ULL, thumb_flagged, 2);
+    (void)feed(&model, 1070000000ULL, 80000000ULL, NULL, 0);
 
     /* 5. Resting thumb with no flags and NAN fields logs 0.0 for both metrics. */
     tpp_contact_t thumb_unflagged[2] = {
@@ -3359,12 +3373,10 @@ static void test_palm_edge_and_thumb_log_metrics_are_flag_gated(void) {
     thumb_unflagged[1].flags = 0U;
     thumb_unflagged[1].major_mm = NAN;
     thumb_unflagged[1].pressure = NAN;
-    tpp_model_feed_frame_hw(&model, 1080000000ULL, 90000000ULL, thumb_unflagged, 2, &out);
+    (void)feed(&model, 1080000000ULL, 90000000ULL, thumb_unflagged, 2);
 
-    tpp_log_record_t recs[32];
-    uint32_t dropped = 0U;
-    uint32_t n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
-    TPP_CHECK_EQ_U64(dropped, 0U);
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+    uint32_t n = drain_ring_no_drop(&ring, recs);
 
     int saw_size_palm = 0;
     int saw_edge_noflags = 0;
@@ -3419,9 +3431,7 @@ static void test_mode_resets_emit_mode_changed(void) {
     tpp_model_init(&model, 120.0, 80.0, true, NULL);
     tpp_model_set_log(&model, &ring);
 
-    tpp_model_output_t out;
-    tpp_log_record_t recs[32];
-    uint32_t dropped = 0U;
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
 
     /* 1. Cancel scroll emits MODE_CHANGED TWO_FINGER -> IDLE. */
     uint64_t t = 1000000000ULL;
@@ -3431,16 +3441,15 @@ static void test_mode_resets_emit_mode_changed(void) {
             tpp_make_contact(1, st, 45.0, 30.0 + (double)k * 1.5, 0.6),
             tpp_make_contact(2, st, 63.0, 30.0 + (double)k * 1.5, 0.6),
         };
-        tpp_model_feed_frame_hw(&model, t, t, cs, 2, &out);
+        (void)feed(&model, t, t, cs, 2);
         t += 8000000ULL;
     }
     TPP_CHECK(tpp_model_scroll_active(&model));
-    (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    (void)tpp_log_ring_drain(&ring, recs, TPP_LOG_RING_CAPACITY, NULL);
 
     uint64_t t_cancel_scroll = t + 5000000ULL;
     tpp_model_cancel_scroll(&model, t_cancel_scroll);
-    uint32_t n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
-    TPP_CHECK_EQ_U64(dropped, 0U);
+    uint32_t n = drain_ring_no_drop(&ring, recs);
     int scroll_mode_reset = 0;
     for (uint32_t i = 0U; i < n; i++) {
         if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
@@ -3453,7 +3462,7 @@ static void test_mode_resets_emit_mode_changed(void) {
     TPP_CHECK_EQ_I64(scroll_mode_reset, 1);
 
     /* 2. Cancel pinch emits MODE_CHANGED TWO_FINGER -> IDLE. */
-    tpp_model_feed_frame_hw(&model, t, t, NULL, 0, &out);
+    (void)feed(&model, t, t, NULL, 0);
     t += 8000000ULL;
     for (int k = 0; k < 6; k++) {
         tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
@@ -3461,16 +3470,15 @@ static void test_mode_resets_emit_mode_changed(void) {
             tpp_make_contact(3, st, 45.0 - (double)k * 1.5, 40.0, 0.6),
             tpp_make_contact(4, st, 65.0 + (double)k * 1.5, 40.0, 0.6),
         };
-        tpp_model_feed_frame_hw(&model, t, t, cs, 2, &out);
+        (void)feed(&model, t, t, cs, 2);
         t += 8000000ULL;
     }
     TPP_CHECK(tpp_model_pinch_active(&model));
-    (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    (void)tpp_log_ring_drain(&ring, recs, TPP_LOG_RING_CAPACITY, NULL);
 
     uint64_t t_cancel_pinch = t + 5000000ULL;
     tpp_model_cancel_pinch(&model, t_cancel_pinch);
-    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
-    TPP_CHECK_EQ_U64(dropped, 0U);
+    n = drain_ring_no_drop(&ring, recs);
     int pinch_mode_reset = 0;
     for (uint32_t i = 0U; i < n; i++) {
         if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
@@ -3483,7 +3491,7 @@ static void test_mode_resets_emit_mode_changed(void) {
     TPP_CHECK_EQ_I64(pinch_mode_reset, 1);
 
     /* 3. Multifinger drag lift-debounce timeout emits MF_DRAG_STATE before MODE_CHANGED -> IDLE. */
-    tpp_model_feed_frame_hw(&model, t, t, NULL, 0, &out);
+    (void)feed(&model, t, t, NULL, 0);
     t += 8000000ULL;
     tpp_model_set_multifinger_drag(&model, TPP_MULTIFINGER_DRAG_3_FINGERS, 0.0, false);
     for (int k = 0; k < 6; k++) {
@@ -3493,21 +3501,20 @@ static void test_mode_resets_emit_mode_changed(void) {
             tpp_make_contact(11, st, 55.0 + (double)k * 1.0, 40.0, 0.6),
             tpp_make_contact(12, st, 70.0 + (double)k * 1.0, 40.0, 0.6),
         };
-        tpp_model_feed_frame_hw(&model, t, t, cs, 3, &out);
+        (void)feed(&model, t, t, cs, 3);
         t += 8000000ULL;
     }
     /* Drop to 1 finger -> enters LIFT_DEBOUNCE while still in MULTIFINGER_DRAG mode. */
     tpp_contact_t one = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 45.0, 40.0, 0.6);
-    tpp_model_feed_frame_hw(&model, t, t, &one, 1, &out);
+    (void)feed(&model, t, t, &one, 1);
     TPP_CHECK(tpp_model_multifinger_drag_needs_tick(&model));
-    (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    (void)tpp_log_ring_drain(&ring, recs, TPP_LOG_RING_CAPACITY, NULL);
 
     uint64_t t_timeout = t + 50000000ULL;
     tpp_multifinger_drag_event_t ev = tpp_model_step_multifinger_drag(&model, t_timeout);
     TPP_CHECK_EQ_I64(ev, TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH);
 
-    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
-    TPP_CHECK_EQ_U64(dropped, 0U);
+    n = drain_ring_no_drop(&ring, recs);
     int mf_idx = -1;
     int mode_idx = -1;
     for (uint32_t i = 0U; i < n; i++) {
@@ -3536,8 +3543,7 @@ static void test_momentum_gating_and_cancel_logs(void) {
     tpp_model_set_log(&model, &ring);
 
     const uint64_t dt = 8000000ULL;
-    tpp_log_record_t recs[32];
-    uint32_t dropped = 0U;
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
 
     /* 1. momentum_enabled = false skips launch and emits zero LAUNCH/CANCEL logs. */
     tpp_model_set_momentum_enabled(&model, false);
@@ -3555,8 +3561,7 @@ static void test_momentum_gating_and_cancel_logs(void) {
     TPP_CHECK(!lift_disabled.in_momentum);
     TPP_CHECK(!tpp_model_in_momentum(&model));
 
-    uint32_t n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
-    TPP_CHECK_EQ_U64(dropped, 0U);
+    uint32_t n = drain_ring_no_drop(&ring, recs);
     for (uint32_t i = 0U; i < n; i++) {
         TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_LAUNCH);
         TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_CANCEL);
@@ -3581,7 +3586,7 @@ static void test_momentum_gating_and_cancel_logs(void) {
     (void)feed(&model, t_catch, t_catch, &catch_c, 1);
     TPP_CHECK(!tpp_model_in_momentum(&model));
 
-    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     int launch_cnt = 0;
     int catch_cnt = 0;
     for (uint32_t i = 0U; i < n; i++) {
@@ -3611,12 +3616,12 @@ static void test_momentum_gating_and_cancel_logs(void) {
     }
     (void)feed(&model, t, t, NULL, 0);
     TPP_CHECK(tpp_model_in_momentum(&model));
-    (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    (void)tpp_log_ring_drain(&ring, recs, TPP_LOG_RING_CAPACITY, NULL);
 
     uint64_t t_ext = t + 30000000ULL;
     tpp_model_output_t out_ext;
     tpp_model_cancel_momentum(&model, t_ext, TPP_SCROLL_STOP_CANCELLED, &out_ext);
-    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    n = drain_ring_no_drop(&ring, recs);
     int ext_cnt = 0;
     for (uint32_t i = 0U; i < n; i++) {
         if (recs[i].kind == TPP_LOG_SCROLL_MOMENTUM_CANCEL) {
