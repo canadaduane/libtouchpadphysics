@@ -530,28 +530,9 @@ static void emit_scroll_stop_if_ended(tpp_engine_t *engine,
     }
 }
 
-static void log_momentum_cancel(tpp_engine_t *engine,
-                                uint64_t t_ns,
-                                tpp_scroll_stop_reason_t reason,
-                                double vx_pt_s,
-                                double vy_pt_s) {
-    if (!tpp_log_ring_enabled(&engine->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL)) return;
-    tpp_log_record_t rec = tpp_log_make_record(
-        t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL,
-        TPP_LOG_SCROLL_MOMENTUM_CANCEL, TPP_LOG_CONTACT_ID_NONE);
-    rec.data.momentum.vx_pt_s = vx_pt_s;
-    rec.data.momentum.vy_pt_s = vy_pt_s;
-    rec.data.momentum.speed_pt_s = hypot(vx_pt_s, vy_pt_s);
-    rec.data.momentum.reason = (uint32_t)reason;
-    tpp_log_ring_push(&engine->log, &rec);
-}
-
 static void cancel_momentum_external(tpp_engine_t *engine, tpp_event_batch_t *out) {
     if (tpp_model_in_momentum(&engine->model)) {
-        double vx = engine->model.scroll.payload.momentum.vel_pt_s.x;
-        double vy = engine->model.scroll.payload.momentum.vel_pt_s.y;
-        tpp_model_cancel_momentum(&engine->model, NULL);
-        log_momentum_cancel(engine, 0ULL, TPP_SCROLL_STOP_CANCELLED, vx, vy);
+        tpp_model_cancel_momentum(&engine->model, 0ULL, TPP_SCROLL_STOP_CANCELLED, NULL);
         emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_CANCELLED);
     }
 }
@@ -792,25 +773,19 @@ static void feed_contact_frame(tpp_engine_t *engine,
     const tpp_contact_t *use_contacts = (use_n > 0) ? enriched : NULL;
 
     bool had_momentum_before = tpp_model_in_momentum(&engine->model);
-    double prev_mom_vx = had_momentum_before ? engine->model.scroll.payload.momentum.vel_pt_s.x : 0.0;
-    double prev_mom_vy = had_momentum_before ? engine->model.scroll.payload.momentum.vel_pt_s.y : 0.0;
     tpp_model_output_t model_out;
     tpp_model_feed_frame_hw(&engine->model, t_ns, hw_t_ns, use_contacts, use_n, &model_out);
 
     bool touch_caught = had_momentum_before && !tpp_model_in_momentum(&engine->model);
     bool cancelled_by_gate = false;
     if (!momentum_allowed(engine) && tpp_model_in_momentum(&engine->model)) {
-        double vx = engine->model.scroll.payload.momentum.vel_pt_s.x;
-        double vy = engine->model.scroll.payload.momentum.vel_pt_s.y;
-        tpp_model_cancel_momentum(&engine->model, NULL);
-        log_momentum_cancel(engine, t_ns, TPP_SCROLL_STOP_CANCELLED, vx, vy);
+        tpp_model_cancel_momentum(&engine->model, t_ns, TPP_SCROLL_STOP_CANCELLED, NULL);
         model_out.in_momentum = false;
         cancelled_by_gate = true;
     }
 
     bool momentum_caught = touch_caught || (model_out.momentum_phase == TPP_MODEL_PHASE_CANCELLED);
     if (touch_caught) {
-        log_momentum_cancel(engine, t_ns, TPP_SCROLL_STOP_TOUCH_CAUGHT, prev_mom_vx, prev_mom_vy);
         emit_and_clear_scroll_stop(engine, out, TPP_SCROLL_STOP_TOUCH_CAUGHT);
     }
 
@@ -871,9 +846,13 @@ static tpp_multifinger_drag_event_t sync_model_config(tpp_engine_t *engine) {
 }
 
 static void sync_log_sinks(tpp_engine_t *engine) {
-    tpp_log_ring_t *sink = (engine->log.level != TPP_LOG_OFF) ? &engine->log : NULL;
-    tpp_model_set_log(&engine->model, sink);
-    tpp_tap_click_set_log(&engine->tap_click, sink);
+    bool enabled = (engine->log.level != TPP_LOG_OFF);
+    uint32_t mask = engine->log.subsystem_mask;
+    const uint32_t model_mask =
+        TPP_LOG_SUBSYS_CONTACTS | TPP_LOG_SUBSYS_SCROLL | TPP_LOG_SUBSYS_GESTURE;
+    tpp_model_set_log(&engine->model, (enabled && (mask & model_mask) != 0U) ? &engine->log : NULL);
+    tpp_tap_click_set_log(&engine->tap_click,
+                          (enabled && (mask & TPP_LOG_SUBSYS_TAP) != 0U) ? &engine->log : NULL);
 }
 
 static void init_engine_subsystems(tpp_engine_t *engine, const tpp_params_t *params) {
@@ -1079,7 +1058,6 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
     engine->open_scroll_axes = 0U;
     memset(engine->telemetry_cache, 0, sizeof(engine->telemetry_cache));
     engine->telemetry_seq = 0;
-    refresh_verify_window(engine);
 
     if (tpp_log_ring_enabled(&engine->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ENGINE)) {
         tpp_log_record_t rec = tpp_log_make_record(
@@ -1114,19 +1092,17 @@ bool tpp_push_contacts(tpp_engine_t *engine,
         if (is_fresh_make) {
             telemetry_cache_init_entry(entry, contacts[i].id, t_ns, entry->last_seen_seq);
         }
-        if (isfinite(contacts[i].x_mm) && isfinite(contacts[i].y_mm)) {
-            if (!entry->has_touchdown_pos) {
-                entry->touchdown_x_mm = contacts[i].x_mm;
-                entry->touchdown_y_mm = contacts[i].y_mm;
-                entry->has_touchdown_pos = true;
-            }
-            entry->last_x_mm = contacts[i].x_mm;
-            entry->last_y_mm = contacts[i].y_mm;
-            double travel_mm = hypot(contacts[i].x_mm - entry->touchdown_x_mm,
-                                     contacts[i].y_mm - entry->touchdown_y_mm);
-            if (travel_mm > entry->max_travel_mm) {
-                entry->max_travel_mm = travel_mm;
-            }
+        if (!entry->has_touchdown_pos) {
+            entry->touchdown_x_mm = contacts[i].x_mm;
+            entry->touchdown_y_mm = contacts[i].y_mm;
+            entry->has_touchdown_pos = true;
+        }
+        entry->last_x_mm = contacts[i].x_mm;
+        entry->last_y_mm = contacts[i].y_mm;
+        double travel_mm = hypot(contacts[i].x_mm - entry->touchdown_x_mm,
+                                 contacts[i].y_mm - entry->touchdown_y_mm);
+        if (travel_mm > entry->max_travel_mm) {
+            entry->max_travel_mm = travel_mm;
         }
         if (contact_has_native_verify(&contacts[i])) {
             entry->verified = true;

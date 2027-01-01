@@ -124,14 +124,18 @@ static double tap_anchors_max_travel_mm(const tpp_tap_click_t *tap) {
     return max_mm;
 }
 
+static int32_t tap_primary_anchor_id(const tpp_tap_click_t *tap) {
+    return (tap->n_anchors > 0) ? tap->anchors[0].id : TPP_LOG_CONTACT_ID_NONE;
+}
+
 static void tap_log_committed(tpp_tap_click_t *tap,
                               uint64_t t_ns,
                               tpp_log_tap_commit_path_t commit_path,
                               uint32_t button_code) {
     if (!tpp_log_ring_enabled(tap->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP)) return;
-    int32_t primary_id = (tap->n_anchors > 0) ? tap->anchors[0].id : TPP_LOG_CONTACT_ID_NONE;
     tpp_log_record_t rec = tpp_log_make_record(
-        t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP, TPP_LOG_TAP_COMMITTED, primary_id);
+        t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP, TPP_LOG_TAP_COMMITTED,
+        tap_primary_anchor_id(tap));
     if (tap->n_anchors > 0) {
         const tpp_tap_anchor_t *a = &tap->anchors[0];
         rec.data.tap_commit.x_mm = (float)a->start_x_mm;
@@ -149,7 +153,7 @@ static void tap_log_committed(tpp_tap_click_t *tap,
         ? (float)tpp_ns_diff_s(tap->lift_ns, tap->touchdown_ns)
         : 0.0f;
     rec.data.tap_commit.dt_since_key_s =
-        tap->touchdown_has_last_key ? tap->touchdown_dt_since_key_s : 0.0f;
+        tap->touchdown_has_last_key ? (float)tap->touchdown_dt_since_key_s : 0.0f;
     rec.data.tap_commit.button_code = button_code;
     rec.data.tap_commit.commit_path = (uint8_t)commit_path;
     rec.data.tap_commit.fingers = (tap->max_fingers <= 0)
@@ -181,7 +185,7 @@ static void reset_tap_tracking(tpp_tap_click_t *tap) {
     tap->max_fingers = 0;
     tap->n_anchors = 0;
     tap->touchdown_has_last_key = false;
-    tap->touchdown_dt_since_key_s = 0.0f;
+    tap->touchdown_dt_since_key_s = 0.0;
 }
 
 static void enter_dead_state(tpp_tap_click_t *tap) {
@@ -279,10 +283,10 @@ static void begin_touch_tracking(tpp_tap_click_t *tap,
     tap->max_fingers = fingers;
     if (ctx && ctx->has_last_key && isfinite(ctx->dt_since_key_s) && ctx->dt_since_key_s >= 0.0) {
         tap->touchdown_has_last_key = true;
-        tap->touchdown_dt_since_key_s = (float)ctx->dt_since_key_s;
+        tap->touchdown_dt_since_key_s = ctx->dt_since_key_s;
     } else {
         tap->touchdown_has_last_key = false;
-        tap->touchdown_dt_since_key_s = 0.0f;
+        tap->touchdown_dt_since_key_s = 0.0;
     }
     record_anchors(tap, contacts, n_contacts);
 }
@@ -703,9 +707,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                         tap->lift_ns = t_ns;
                         tap->verify_deadline_ns = deadline;
                         tap->verify_button_code = btn;
-                        int32_t primary_id = (tap->n_anchors > 0)
-                            ? tap->anchors[0].id : TPP_LOG_CONTACT_ID_NONE;
-                        tap_log_verify_wait(tap, t_ns, primary_id, deadline, btn);
+                        tap_log_verify_wait(tap, t_ns, tap_primary_anchor_id(tap), deadline, btn);
                         return 0;
                     }
                     tap->lift_ns = t_ns;
@@ -713,9 +715,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
                                            out_btns, max_btns, n_out);
                 }
             } else {
-                int32_t primary_id = (tap->n_anchors > 0)
-                    ? tap->anchors[0].id : TPP_LOG_CONTACT_ID_NONE;
-                tap_log_cancel(tap, t_ns, primary_id, TPP_LOG_TAP_CANCEL_DURATION,
+                tap_log_cancel(tap, t_ns, tap_primary_anchor_id(tap), TPP_LOG_TAP_CANCEL_DURATION,
                                0.0, tpp_ns_diff_s(t_ns, tap->touchdown_ns),
                                (uint32_t)tap->max_fingers);
             }
@@ -724,12 +724,10 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         }
 
         if (disqualify || tap_exceeded_duration(tap, t_ns)) {
-            int32_t primary_id = (tap->n_anchors > 0)
-                ? tap->anchors[0].id : TPP_LOG_CONTACT_ID_NONE;
             tpp_log_tap_cancel_reason_t reason = disqualify
                 ? disqualify_reason(tap, ctx, phys_held)
                 : TPP_LOG_TAP_CANCEL_DURATION;
-            tap_log_cancel(tap, t_ns, primary_id, reason, 0.0,
+            tap_log_cancel(tap, t_ns, tap_primary_anchor_id(tap), reason, 0.0,
                            tpp_ns_diff_s(t_ns, tap->touchdown_ns),
                            (uint32_t)tap->max_fingers);
             enter_dead_state(tap);
@@ -741,9 +739,7 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         }
 
         if (update_tap_anchors(tap, non_palm_contacts, n_non_palm, true)) {
-            int32_t primary_id = (tap->n_anchors > 0)
-                ? tap->anchors[0].id : TPP_LOG_CONTACT_ID_NONE;
-            tap_log_cancel(tap, t_ns, primary_id, TPP_LOG_TAP_CANCEL_MOVE,
+            tap_log_cancel(tap, t_ns, tap_primary_anchor_id(tap), TPP_LOG_TAP_CANCEL_MOVE,
                            tap_anchors_max_travel_mm(tap),
                            tpp_ns_diff_s(t_ns, tap->touchdown_ns),
                            (uint32_t)tap->max_fingers);
@@ -1066,9 +1062,7 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
                 tap->state == TPP_TAP_TAPPED ||
                 tap->state == TPP_TAP_VERIFY_WAIT ||
                 tap_is_holding_tap_drag_left(tap->state)) {
-                int32_t primary_id = (tap->n_anchors > 0)
-                    ? tap->anchors[0].id : TPP_LOG_CONTACT_ID_NONE;
-                tap_log_cancel(tap, 0ULL, primary_id, TPP_LOG_TAP_CANCEL_CONFIG,
+                tap_log_cancel(tap, 0ULL, tap_primary_anchor_id(tap), TPP_LOG_TAP_CANCEL_CONFIG,
                                0.0, 0.0, (uint32_t)tap->max_fingers);
             }
             if (tap_is_holding_tap_drag_left(tap->state)) {

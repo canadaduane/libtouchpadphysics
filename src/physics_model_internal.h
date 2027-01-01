@@ -349,7 +349,10 @@ void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_outp
 tpp_multifinger_drag_event_t tpp_model_step_multifinger_drag(tpp_model_t *model, uint64_t now_ns);
 void tpp_model_cancel_scroll(tpp_model_t *model);
 void tpp_model_cancel_pinch(tpp_model_t *model);
-void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out);
+void tpp_model_cancel_momentum(tpp_model_t *model,
+                               uint64_t t_ns,
+                               uint32_t reason,
+                               tpp_model_output_t *out);
 void tpp_model_cancel_multifinger_drag(tpp_model_t *model, bool has_contacts);
 void tpp_model_cancel_multifinger_drag_if_armed(tpp_model_t *model);
 bool tpp_model_scroll_active(const tpp_model_t *model);
@@ -364,11 +367,6 @@ uint32_t tpp_model_classify_palm_metrics(const tpp_palm_params_t *palm,
                                          double size,
                                          double major_mm,
                                          double pressure);
-bool tpp_model_is_palm_by_metrics(const tpp_palm_params_t *palm,
-                                  uint32_t flags,
-                                  double size,
-                                  double major_mm,
-                                  double pressure);
 void tpp_model_mark_contact_palm_locked(tpp_model_t *model, int32_t contact_id);
 bool tpp_model_has_contact(const tpp_model_t *model, int32_t contact_id);
 bool tpp_model_contact_is_tap_eligible(const tpp_model_t *model, int32_t contact_id);

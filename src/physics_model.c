@@ -774,20 +774,12 @@ uint32_t tpp_model_classify_palm_metrics(const tpp_palm_params_t *palm,
     return 0U;
 }
 
-bool tpp_model_is_palm_by_metrics(const tpp_palm_params_t *palm,
-                                  uint32_t flags,
-                                  double size,
-                                  double major_mm,
-                                  double pressure) {
-    return tpp_model_classify_palm_metrics(palm, flags, size, major_mm, pressure) != 0U;
-}
-
 static bool is_contact_palm_locked(const tpp_contact_tracker_t *tracker,
                                    const tpp_palm_params_t *palm,
                                    const tpp_contact_t *contact) {
     if (prev_role_for(tracker, contact->id) == TPP_ROLE_PALM_LOCKED) return true;
-    return tpp_model_is_palm_by_metrics(palm, contact->flags, contact->size,
-                                        contact->major_mm, contact->pressure);
+    return tpp_model_classify_palm_metrics(palm, contact->flags, contact->size,
+                                           contact->major_mm, contact->pressure) != 0U;
 }
 
 static bool is_in_side_palm_margin(const tpp_pad_geometry_t *geom,
@@ -2211,6 +2203,25 @@ typedef enum {
     TPP_TWO_FINGER_DECISION_PINCH
 } tpp_two_finger_decision_t;
 
+static void log_pinch_classified(tpp_log_ring_t *log,
+                                 uint64_t t_ns,
+                                 double span_delta_mm,
+                                 double angle_deg,
+                                 double centroid_mm,
+                                 double rel_mm,
+                                 bool is_pinch) {
+    if (!tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_GESTURE)) return;
+    tpp_log_record_t rec = tpp_log_make_record(
+        t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_GESTURE,
+        TPP_LOG_PINCH_CLASSIFIED, TPP_LOG_CONTACT_ID_NONE);
+    rec.data.pinch.span_delta_mm = span_delta_mm;
+    rec.data.pinch.angle_deg = angle_deg;
+    rec.data.pinch.centroid_mm = centroid_mm;
+    rec.data.pinch.rel_mm = rel_mm;
+    rec.data.pinch.is_pinch = is_pinch;
+    tpp_log_ring_push(log, &rec);
+}
+
 static tpp_two_finger_decision_t classify_two_finger_hold(
     const tpp_scroll_active_t *active,
     const tpp_effective_deadbands_t *deadband,
@@ -2231,6 +2242,15 @@ static tpp_two_finger_decision_t classify_two_finger_hold(
     double dp1x = p1.x - active->anchor_p1_mm.x;
     double dp1y = p1.y - active->anchor_p1_mm.y;
     double trans_mm = 0.5 * hypot(dp0x + dp1x, dp0y + dp1y);
+
+    if (!pinch_allowed) {
+        if (!scroll_allowed) return TPP_TWO_FINGER_DECISION_HOLD;
+        bool moved_enough = (deadband->scroll_touchdown_mm > 0.0)
+            ? (trans_mm >= deadband->scroll_touchdown_mm)
+            : true;
+        return moved_enough ? TPP_TWO_FINGER_DECISION_SCROLL : TPP_TWO_FINGER_DECISION_HOLD;
+    }
+
     double rel_mm = hypot(dp1x - dp0x, dp1y - dp0y);
     double vx = p1.x - p0.x;
     double vy = p1.y - p0.y;
@@ -2239,8 +2259,7 @@ static tpp_two_finger_decision_t classify_two_finger_hold(
     double dtheta_rad = wrap_angle_pi(atan2(vy, vx) - active->anchor_angle_rad);
     double abs_dtheta_deg = fabs(dtheta_rad) * TPP_MODEL_RAD_TO_DEG;
 
-    if (pinch_allowed &&
-        (!scroll_allowed || rel_mm > pinch_params->scroll_rel_ratio * trans_mm)) {
+    if (!scroll_allowed || rel_mm > pinch_params->scroll_rel_ratio * trans_mm) {
         if (active->anchor_dist_mm >= pinch_params->min_span_mm &&
             dist_mm >= pinch_params->min_span_mm) {
             double arc_mm = 0.5 * (active->anchor_dist_mm + dist_mm) * fabs(dtheta_rad);
@@ -2250,17 +2269,8 @@ static tpp_two_finger_decision_t classify_two_finger_hold(
                                    arc_mm >= pinch_params->rotate_arc_mm &&
                                    (!scroll_allowed || dot <= 0.0));
             if (radial_trigger || rotate_trigger) {
-                if (tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_GESTURE)) {
-                    tpp_log_record_t rec = tpp_log_make_record(
-                        t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_GESTURE,
-                        TPP_LOG_PINCH_CLASSIFIED, TPP_LOG_CONTACT_ID_NONE);
-                    rec.data.pinch.span_delta_mm = delta_d_mm;
-                    rec.data.pinch.angle_deg = abs_dtheta_deg;
-                    rec.data.pinch.centroid_mm = trans_mm;
-                    rec.data.pinch.rel_mm = rel_mm;
-                    rec.data.pinch.is_pinch = true;
-                    tpp_log_ring_push(log, &rec);
-                }
+                log_pinch_classified(log, t_ns, delta_d_mm, abs_dtheta_deg,
+                                     trans_mm, rel_mm, true);
                 return TPP_TWO_FINGER_DECISION_PINCH;
             }
         }
@@ -2269,22 +2279,11 @@ static tpp_two_finger_decision_t classify_two_finger_hold(
     if (scroll_allowed) {
         bool moved_enough = (deadband->scroll_touchdown_mm > 0.0)
             ? (trans_mm >= deadband->scroll_touchdown_mm)
-            : (pinch_allowed ? (trans_mm > 0.0) : true);
-        bool coherent = !pinch_allowed ||
-                        (rel_mm <= pinch_params->scroll_rel_ratio * trans_mm);
+            : (trans_mm > 0.0);
+        bool coherent = (rel_mm <= pinch_params->scroll_rel_ratio * trans_mm);
         if (moved_enough && coherent) {
-            if (pinch_allowed &&
-                tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_GESTURE)) {
-                tpp_log_record_t rec = tpp_log_make_record(
-                    t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_GESTURE,
-                    TPP_LOG_PINCH_CLASSIFIED, TPP_LOG_CONTACT_ID_NONE);
-                rec.data.pinch.span_delta_mm = delta_d_mm;
-                rec.data.pinch.angle_deg = abs_dtheta_deg;
-                rec.data.pinch.centroid_mm = trans_mm;
-                rec.data.pinch.rel_mm = rel_mm;
-                rec.data.pinch.is_pinch = false;
-                tpp_log_ring_push(log, &rec);
-            }
+            log_pinch_classified(log, t_ns, delta_d_mm, abs_dtheta_deg,
+                                 trans_mm, rel_mm, false);
             return TPP_TWO_FINGER_DECISION_SCROLL;
         }
     }
@@ -3070,7 +3069,41 @@ static void scroll_fsm_launch_momentum(const tpp_momentum_params_t *mom_params,
     }
 }
 
+static void scroll_fsm_cancel_momentum(tpp_scroll_fsm_t *scroll,
+                                       tpp_log_ring_t *log,
+                                       uint64_t t_ns,
+                                       uint32_t reason,
+                                       bool save_cancel_memory,
+                                       int32_t *phase_out) {
+    if (!scroll_state_is_momentum(scroll->state)) return;
+    tpp_scroll_momentum_t *mom = &scroll->payload.momentum;
+    bool had_began = mom->emitted_began;
+    tpp_vec2_t prev_vel = mom->vel_pt_s;
+    double prev_speed_pt_s = hypot(prev_vel.x, prev_vel.y);
+    scroll_fsm_stop_momentum(scroll);
+    if (save_cancel_memory && prev_speed_pt_s > 1e-6) {
+        scroll->cancel_memory.has_dir = true;
+        scroll->cancel_memory.cancel_ns = t_ns;
+        scroll->cancel_memory.dir.x = prev_vel.x / prev_speed_pt_s;
+        scroll->cancel_memory.dir.y = prev_vel.y / prev_speed_pt_s;
+    }
+    if (tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL)) {
+        tpp_log_record_t rec = tpp_log_make_record(
+            t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL,
+            TPP_LOG_SCROLL_MOMENTUM_CANCEL, TPP_LOG_CONTACT_ID_NONE);
+        rec.data.momentum.vx_pt_s = prev_vel.x;
+        rec.data.momentum.vy_pt_s = prev_vel.y;
+        rec.data.momentum.speed_pt_s = prev_speed_pt_s;
+        rec.data.momentum.reason = reason;
+        tpp_log_ring_push(log, &rec);
+    }
+    if (phase_out && had_began) {
+        *phase_out = TPP_MODEL_PHASE_CANCELLED;
+    }
+}
+
 static void scroll_fsm_check_momentum_cancel(tpp_scroll_fsm_t *scroll,
+                                             tpp_log_ring_t *log,
                                              uint64_t t_ns,
                                              int n_eligible,
                                              int32_t *phase_out) {
@@ -3082,17 +3115,8 @@ static void scroll_fsm_check_momentum_cancel(tpp_scroll_fsm_t *scroll,
     bool past_debounce =
         (t_ns > mom->start_ns && (t_ns - mom->start_ns) > TPP_MODEL_CANCEL_DEBOUNCE_NS);
     if (n_eligible >= 2 || (n_eligible >= 1 && mom->saw_full_lift && past_debounce)) {
-        bool had_began = mom->emitted_began;
-        tpp_vec2_t prev_vel = mom->vel_pt_s;
-        scroll_fsm_stop_momentum(scroll);
-        double prev_speed_pt_s = hypot(prev_vel.x, prev_vel.y);
-        if (prev_speed_pt_s > 1e-6) {
-            scroll->cancel_memory.has_dir = true;
-            scroll->cancel_memory.cancel_ns = t_ns;
-            scroll->cancel_memory.dir.x = prev_vel.x / prev_speed_pt_s;
-            scroll->cancel_memory.dir.y = prev_vel.y / prev_speed_pt_s;
-        }
-        if (phase_out && had_began) *phase_out = TPP_MODEL_PHASE_CANCELLED;
+        scroll_fsm_cancel_momentum(scroll, log, t_ns, TPP_SCROLL_STOP_TOUCH_CAUGHT,
+                                   true, phase_out);
     }
 }
 
@@ -3157,7 +3181,8 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
     model->eligible_fingers = n_eligible;
 
     /* Run after route_mode so wide-span palm pairs do not cancel momentum. */
-    scroll_fsm_check_momentum_cancel(&model->scroll, t_ns, n_eligible, &out->momentum_phase);
+    scroll_fsm_check_momentum_cancel(&model->scroll, model->log, t_ns, n_eligible,
+                                     &out->momentum_phase);
 
     tpp_effective_deadbands_t eff_deadband = resolve_effective_deadbands(model);
 
@@ -3417,14 +3442,14 @@ void tpp_model_cancel_pinch(tpp_model_t *model) {
     }
 }
 
-void tpp_model_cancel_momentum(tpp_model_t *model, tpp_model_output_t *out) {
+void tpp_model_cancel_momentum(tpp_model_t *model,
+                               uint64_t t_ns,
+                               uint32_t reason,
+                               tpp_model_output_t *out) {
     if (out) memset(out, 0, sizeof(*out));
-    if (!model || !scroll_state_is_momentum(model->scroll.state)) return;
-    bool had_began = model->scroll.payload.momentum.emitted_began;
-    scroll_fsm_stop_momentum(&model->scroll);
-    if (out && had_began) {
-        out->momentum_phase = TPP_MODEL_PHASE_CANCELLED;
-    }
+    if (!model) return;
+    scroll_fsm_cancel_momentum(&model->scroll, model->log, t_ns, reason,
+                               false, out ? &out->momentum_phase : NULL);
 }
 
 tpp_multifinger_drag_event_t tpp_model_step_multifinger_drag(tpp_model_t *model, uint64_t now_ns) {

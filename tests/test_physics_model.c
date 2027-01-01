@@ -703,7 +703,7 @@ static void test_scroll_and_momentum_edge_invariants(void) {
     tpp_model_output_t out_m = step_mom(&m, t_lift + 8333333ULL);
     TPP_CHECK_EQ_I64(out_m.momentum_phase, TPP_MODEL_PHASE_BEGAN);
     tpp_model_output_t out_c;
-    tpp_model_cancel_momentum(&m, &out_c);
+    tpp_model_cancel_momentum(&m, t_lift + 8333333ULL, TPP_SCROLL_STOP_CANCELLED, &out_c);
     TPP_CHECK(!tpp_model_in_momentum(&m));
     TPP_CHECK_EQ_I64(out_c.momentum_phase, TPP_MODEL_PHASE_CANCELLED);
     tpp_model_output_t out_after = step_mom(&m, t_lift + 16666666ULL);

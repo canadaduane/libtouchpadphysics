@@ -103,7 +103,7 @@ typedef struct {
     int max_fingers;
     int n_anchors;
     bool touchdown_has_last_key;
-    float touchdown_dt_since_key_s;
+    double touchdown_dt_since_key_s;
     tpp_tap_anchor_t anchors[TPP_MAX_CONTACTS];
     uint32_t held_virtual_for_phys[TPP_PHYS_BTN_COUNT]; /* indexed by TPP_PHYS_BTN_* */
     tpp_middle_emu_state_t middle_emu_state;
