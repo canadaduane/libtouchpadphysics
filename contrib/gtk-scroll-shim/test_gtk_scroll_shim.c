@@ -188,17 +188,52 @@ static void test_env_overrides(void) {
     TPP_CHECK(p.gtk3_suppress_stop);
 }
 
+static void test_non_terminal_policy_is_always_noop(void) {
+    /* Runtime cache invariant: any non-terminal policy returned by tpp_select_policy()
+     * must equal TPP_NOOP_POLICY so CACHED readers never need mutable storage.
+     */
+    const char *profiles[] = { NULL, "", "off", "gecko", "gtk3", "webkit2gtk-4", "webkitgtk-6", "bad" };
+    const char *scales[] = { NULL, "0.5", "2.0", "-1.0" };
+    for (int mask = 0; mask < 8; mask++) {
+        tpp_loaded_toolkits_t tk = {
+            .gecko = (mask & 1) != 0,
+            .webkit2gtk_4 = (mask & 2) != 0,
+            .webkitgtk_6 = (mask & 4) != 0,
+        };
+        for (size_t pi = 0; pi < sizeof(profiles) / sizeof(profiles[0]); pi++) {
+            for (size_t si = 0; si < sizeof(scales) / sizeof(scales[0]); si++) {
+                for (int ks = 0; ks < 2; ks++) {
+                    tpp_env_config_t env = {
+                        .profile = profiles[pi],
+                        .scale_raw = scales[si],
+                        .keep_stop = ks != 0,
+                    };
+                    tpp_active_policy_t p = tpp_select_policy(&tk, &env);
+                    if (!p.terminal) {
+                        TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 1.0, 1e-12);
+                        TPP_CHECK(!p.gtk3_suppress_stop);
+                        TPP_CHECK(!p.gtk4_suppress_stop);
+                    }
+                }
+            }
+        }
+    }
+}
+
 int main(void) {
     TPP_RUN_TEST(test_classify_soname);
     TPP_RUN_TEST(test_parse_positive_scale);
     TPP_RUN_TEST(test_policy_selection_and_priority);
     TPP_RUN_TEST(test_env_overrides);
+    TPP_RUN_TEST(test_non_terminal_policy_is_always_noop);
     return tpp_test_finish();
 }
 
 #else /* Real-soname LD_PRELOAD integration runner */
 
 #include <dlfcn.h>
+#include <pthread.h>
+#include <stdatomic.h>
 
 #include "test_mocks.h"
 
@@ -346,6 +381,101 @@ static void scenario_gtk3_lazy_webkit4(void) {
     run_gtk3_checks(1.0, 1, RTLD_LAZY | RTLD_GLOBAL, "libwebkit2gtk-4.1.so.0");
 }
 
+typedef struct {
+    gdk3_deltas_fn get_deltas;
+    gdk3_stop_fn is_stop;
+    _Atomic(bool) *stop_flag;
+    int failures;
+} MtWorkerCtx;
+
+static void *mt_reprobe_worker(void *arg) {
+    MtWorkerCtx *ctx = (MtWorkerCtx *)arg;
+    MockDevice tp_dev = { .source = 6 };
+    MockEvent tp_ev = { .device = &tp_dev, .dx = 4.0, .dy = -8.0, .is_stop = 1 };
+    int fails = 0;
+
+    for (int i = 0; i < 2000 || !atomic_load_explicit(ctx->stop_flag, memory_order_acquire); i++) {
+        double dx = 999.0;
+        double dy = 999.0;
+        if (ctx->get_deltas(&tp_ev, &dx, &dy) != 1) {
+            fails++;
+            continue;
+        }
+        bool is_unscaled = (fabs(dx - 4.0) < 1e-9) && (fabs(dy - (-8.0)) < 1e-9);
+        bool is_webkit = (fabs(dx - 1.0) < 1e-9) && (fabs(dy - (-2.0)) < 1e-9);
+        if (!is_unscaled && !is_webkit) {
+            fails++;
+        }
+        if ((i & 31) == 0) {
+            int stop_val = ctx->is_stop(&tp_ev);
+            if (stop_val != 0 && stop_val != 1) {
+                fails++;
+            }
+        }
+    }
+
+    ctx->failures = fails;
+    return NULL;
+}
+
+static void scenario_env_snapshot_and_mt_reprobe(void) {
+    must_dlopen("libgdk-3.so.0", RTLD_LAZY | RTLD_GLOBAL);
+
+    /* Post-startup env mutations must not override the constructor snapshot. */
+    TPP_CHECK_EQ_I64(setenv("TPP_GTK_SCROLL_PROFILE", "off", 1), 0);
+    TPP_CHECK_EQ_I64(setenv("TPP_GTK_SCROLL_SCALE", "0.5", 1), 0);
+
+    gdk3_deltas_fn get_deltas = NULL;
+    gdk3_stop_fn is_stop = NULL;
+    void *p_deltas = must_dlsym_default("gdk_event_get_scroll_deltas");
+    void *p_stop = must_dlsym_default("gdk_event_is_scroll_stop_event");
+    memcpy(&get_deltas, &p_deltas, sizeof(get_deltas));
+    memcpy(&is_stop, &p_stop, sizeof(is_stop));
+
+    MockDevice tp_dev = { .source = 6 };
+    MockEvent tp_ev = { .device = &tp_dev, .dx = 4.0, .dy = -8.0, .is_stop = 1 };
+
+    /* Prime the CACHED non-terminal state before spawning workers. */
+    double dx = 999.0, dy = 999.0;
+    TPP_CHECK_EQ_I64(get_deltas(&tp_ev, &dx, &dy), 1);
+    TPP_CHECK_NEAR(dx, 4.0, 1e-9);
+    TPP_CHECK_NEAR(dy, -8.0, 1e-9);
+    TPP_CHECK_EQ_I64(is_stop(&tp_ev), 1);
+
+    enum { N_WORKERS = 4 };
+    _Atomic(bool) stop_flag = false;
+    pthread_t threads[N_WORKERS];
+    MtWorkerCtx ctxs[N_WORKERS];
+
+    for (int i = 0; i < N_WORKERS; i++) {
+        ctxs[i].get_deltas = get_deltas;
+        ctxs[i].is_stop = is_stop;
+        ctxs[i].stop_flag = &stop_flag;
+        ctxs[i].failures = 0;
+        TPP_REQUIRE(pthread_create(&threads[i], NULL, mt_reprobe_worker, &ctxs[i]) == 0);
+    }
+
+    /* Lazily load WebKit2GTK while workers hammer delta and stop hooks concurrently. */
+    must_dlopen("libwebkit2gtk-4.1.so.0", RTLD_LAZY | RTLD_LOCAL);
+    TPP_CHECK_EQ_I64(is_stop(&tp_ev), 0);
+    atomic_store_explicit(&stop_flag, true, memory_order_release);
+
+    int total_worker_failures = 0;
+    for (int i = 0; i < N_WORKERS; i++) {
+        TPP_CHECK_EQ_I64(pthread_join(threads[i], NULL), 0);
+        total_worker_failures += ctxs[i].failures;
+    }
+    TPP_CHECK_EQ_I64(total_worker_failures, 0);
+
+    /* Once latched, TERMINAL never downgrades and ignores post-startup setenv(). */
+    dx = 999.0;
+    dy = 999.0;
+    TPP_CHECK_EQ_I64(get_deltas(&tp_ev, &dx, &dy), 1);
+    TPP_CHECK_NEAR(dx, 1.0, 1e-9);
+    TPP_CHECK_NEAR(dy, -2.0, 1e-9);
+    TPP_CHECK_EQ_I64(is_stop(&tp_ev), 0);
+}
+
 static void scenario_webkit6(void) {
     must_dlopen("libwebkitgtk-6.0.so.4", RTLD_LAZY | RTLD_GLOBAL);
     run_gtk4_checks(0, RTLD_LAZY | RTLD_GLOBAL);
@@ -385,6 +515,8 @@ int main(int argc, char **argv) {
         TPP_RUN_TEST(scenario_gtk3_opt_in);
     } else if (strcmp(scenario, "gtk3-lazy-webkit4") == 0) {
         TPP_RUN_TEST(scenario_gtk3_lazy_webkit4);
+    } else if (strcmp(scenario, "env-snapshot-and-mt-reprobe") == 0) {
+        TPP_RUN_TEST(scenario_env_snapshot_and_mt_reprobe);
     } else if (strcmp(scenario, "webkit6") == 0) {
         TPP_RUN_TEST(scenario_webkit6);
     } else if (strcmp(scenario, "webkit6-local") == 0) {

@@ -8,7 +8,7 @@ UNIT_BIN     := test_gtk_scroll_shim_unit
 RUNNER_BIN   := test_gtk_scroll_shim_runner
 MOCK_DIR     := test-mocks
 
-SHIM_CFLAGS   := -std=c11 -O2 -fPIC -fvisibility=hidden -Wall -Wextra -Werror
+SHIM_CFLAGS   := -std=c11 -O2 -fPIC -fvisibility=hidden -pthread -Wall -Wextra -Werror
 UNIT_CFLAGS   := -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DTPP_SHIM_UNIT_TEST
 RUNNER_CFLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror
 MOCK_CFLAGS   := -std=c11 -O2 -fPIC -Wall -Wextra -Werror
@@ -94,11 +94,13 @@ test: $(SHIM_SO) $(UNIT_BIN) $(RUNNER_BIN) $(MOCK_LIBS)
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) ./$(RUNNER_BIN) webkit4-local
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) TPP_GTK_SCROLL_SCALE=0.5 TPP_GTK_SCROLL_KEEP_STOP=1 ./$(RUNNER_BIN) webkit4-keep-stop
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) TPP_GTK_SCROLL_PROFILE=off ./$(RUNNER_BIN) webkit4-off
+	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) TPP_GTK_SCROLL_PROFILE=gtk3_overlong_profile_value_that_exceeds_the_64_byte_snapshot_buffer_limit ./$(RUNNER_BIN) webkit4-off
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) ./$(RUNNER_BIN) gecko
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) TPP_GTK_SCROLL_PROFILE=webkit2gtk-4 TPP_GTK_SCROLL_SCALE=0.5 ./$(RUNNER_BIN) gecko-profile-override
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) ./$(RUNNER_BIN) gtk3-default
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) TPP_GTK_SCROLL_PROFILE=gtk3 ./$(RUNNER_BIN) gtk3-opt-in
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) ./$(RUNNER_BIN) gtk3-lazy-webkit4
+	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) ./$(RUNNER_BIN) env-snapshot-and-mt-reprobe
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) ./$(RUNNER_BIN) webkit6
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) ./$(RUNNER_BIN) webkit6-local
 	LD_LIBRARY_PATH=./$(MOCK_DIR) LD_PRELOAD=./$(SHIM_SO) ./$(RUNNER_BIN) gtk4-plain

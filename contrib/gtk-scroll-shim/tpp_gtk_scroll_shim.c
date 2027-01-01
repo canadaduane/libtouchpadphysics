@@ -20,6 +20,7 @@
 #ifndef TPP_SHIM_UNIT_TEST
 #include <dlfcn.h>
 #include <link.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #endif
@@ -43,9 +44,6 @@ __asm__(".symver dlsym,dlsym@GLIBC_2.17");
 
 #define TPP_WEBKIT4_DEFAULT_SCALE 0.25
 #define TPP_MAX_SCROLL_SCALE 100.0
-
-#define TPP_POLICY_FLAG_GTK3_SUPPRESS_STOP (1U << 0)
-#define TPP_POLICY_FLAG_GTK4_SUPPRESS_STOP (1U << 1)
 
 typedef struct GdkEvent GdkEvent;
 typedef struct GdkDevice GdkDevice;
@@ -277,10 +275,11 @@ static tpp_active_policy_t tpp_select_policy(const tpp_loaded_toolkits_t *toolki
 #ifndef TPP_SHIM_UNIT_TEST
 
 /* -------------------------------------------------------------------------
- * Imperative shell (dynamic loader probing, atomic caches, GDK hooks)
+ * Imperative shell (startup env snapshot, loader probing, atomic cache)
  * ------------------------------------------------------------------------- */
 
 #define TPP_EXPORT __attribute__((visibility("default")))
+#define TPP_ENV_BUF_SIZE 64U
 
 typedef int (*tpp_gdk_event_get_scroll_deltas_fn)(const GdkEvent *, double *, double *);
 typedef int (*tpp_gdk_event_is_scroll_stop_event_fn)(const GdkEvent *);
@@ -295,9 +294,13 @@ enum {
     TPP_POLICY_STATE_TERMINAL = 2,
 };
 
+static char g_env_profile_buf[TPP_ENV_BUF_SIZE];
+static char g_env_scale_buf[TPP_ENV_BUF_SIZE];
+static tpp_env_config_t g_env_config = {0};
+
+static pthread_mutex_t g_policy_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic(int) g_policy_state = TPP_POLICY_STATE_UNINIT;
-static _Atomic(uint64_t) g_gtk3_scale_bits = 0;
-static _Atomic(uint32_t) g_policy_flags = 0;
+static tpp_active_policy_t g_terminal_policy;
 
 static _Atomic(void *) g_real_gdk3_get_scroll_deltas = NULL;
 static _Atomic(void *) g_real_gdk3_is_scroll_stop = NULL;
@@ -308,16 +311,33 @@ static _Atomic(void *) g_real_gdk4_scroll_event_is_stop = NULL;
 static _Atomic(void *) g_real_gdk4_event_get_device = NULL;
 static _Atomic(void *) g_real_gdk4_device_get_source = NULL;
 
-static uint64_t tpp_double_to_bits(double v) {
-    uint64_t bits = 0;
-    memcpy(&bits, &v, sizeof(bits));
-    return bits;
+static bool tpp_env_flag_enabled(const char *raw) {
+    return raw != NULL && (strcmp(raw, "1") == 0 || strcmp(raw, "true") == 0);
 }
 
-static double tpp_bits_to_double(uint64_t bits) {
-    double v = 1.0;
-    memcpy(&v, &bits, sizeof(v));
-    return v;
+static const char *tpp_copy_env_buf(const char *name,
+                                    char *buf,
+                                    size_t buf_size,
+                                    const char *overlong_sentinel) {
+    const char *raw = getenv(name);
+    if (raw == NULL || raw[0] == '\0') {
+        return NULL;
+    }
+    size_t len = strlen(raw);
+    if (len >= buf_size) {
+        return overlong_sentinel;
+    }
+    memcpy(buf, raw, len + 1U);
+    return buf;
+}
+
+__attribute__((constructor))
+static void tpp_snapshot_env(void) {
+    g_env_config.profile = tpp_copy_env_buf(
+        "TPP_GTK_SCROLL_PROFILE", g_env_profile_buf, sizeof(g_env_profile_buf), "<invalid>");
+    g_env_config.scale_raw = tpp_copy_env_buf(
+        "TPP_GTK_SCROLL_SCALE", g_env_scale_buf, sizeof(g_env_scale_buf), NULL);
+    g_env_config.keep_stop = tpp_env_flag_enabled(getenv("TPP_GTK_SCROLL_KEEP_STOP"));
 }
 
 static void *tpp_resolve_symbol(const char *sym,
@@ -352,55 +372,39 @@ static int tpp_phdr_callback(struct dl_phdr_info *info, size_t size, void *data)
     return 0;
 }
 
-static bool tpp_env_flag_enabled(const char *raw) {
-    return raw != NULL && (strcmp(raw, "1") == 0 || strcmp(raw, "true") == 0);
-}
-
 static tpp_active_policy_t tpp_get_active_policy(bool allow_reprobe) {
     int state = atomic_load_explicit(&g_policy_state, memory_order_acquire);
-    if (state == TPP_POLICY_STATE_TERMINAL ||
-        (state == TPP_POLICY_STATE_CACHED && !allow_reprobe)) {
-        uint64_t scale_bits = atomic_load_explicit(&g_gtk3_scale_bits, memory_order_relaxed);
-        uint32_t flags = atomic_load_explicit(&g_policy_flags, memory_order_relaxed);
-        tpp_active_policy_t cached = {
-            .gtk3_touchpad_scale = tpp_bits_to_double(scale_bits),
-            .gtk3_suppress_stop = (flags & TPP_POLICY_FLAG_GTK3_SUPPRESS_STOP) != 0U,
-            .gtk4_suppress_stop = (flags & TPP_POLICY_FLAG_GTK4_SUPPRESS_STOP) != 0U,
-            .terminal = (state == TPP_POLICY_STATE_TERMINAL),
-        };
-        return cached;
+    if (state == TPP_POLICY_STATE_TERMINAL) {
+        return g_terminal_policy;
+    }
+    if (state == TPP_POLICY_STATE_CACHED && !allow_reprobe) {
+        return TPP_NOOP_POLICY;
     }
 
+    /* Probe dynamic loader state unlocked so g_policy_mu never nests around
+     * glibc's internal dl_load_lock.
+     */
     tpp_loaded_toolkits_t toolkits = {0};
     dl_iterate_phdr(tpp_phdr_callback, &toolkits);
     if (!toolkits.gecko && dlsym(RTLD_DEFAULT, "XRE_main") != NULL) {
         toolkits.gecko = true;
     }
+    tpp_active_policy_t resolved = tpp_select_policy(&toolkits, &g_env_config);
 
-    tpp_env_config_t env = {
-        .profile = getenv("TPP_GTK_SCROLL_PROFILE"),
-        .scale_raw = getenv("TPP_GTK_SCROLL_SCALE"),
-        .keep_stop = tpp_env_flag_enabled(getenv("TPP_GTK_SCROLL_KEEP_STOP")),
-    };
-
-    tpp_active_policy_t resolved = tpp_select_policy(&toolkits, &env);
-    uint32_t flags = 0U;
-    if (resolved.gtk3_suppress_stop) {
-        flags |= TPP_POLICY_FLAG_GTK3_SUPPRESS_STOP;
+    pthread_mutex_lock(&g_policy_mu);
+    int cur = atomic_load_explicit(&g_policy_state, memory_order_relaxed);
+    if (cur == TPP_POLICY_STATE_TERMINAL) {
+        tpp_active_policy_t done = g_terminal_policy;
+        pthread_mutex_unlock(&g_policy_mu);
+        return done;
     }
-    if (resolved.gtk4_suppress_stop) {
-        flags |= TPP_POLICY_FLAG_GTK4_SUPPRESS_STOP;
+    if (resolved.terminal) {
+        g_terminal_policy = resolved;
+        atomic_store_explicit(&g_policy_state, TPP_POLICY_STATE_TERMINAL, memory_order_release);
+    } else if (cur == TPP_POLICY_STATE_UNINIT) {
+        atomic_store_explicit(&g_policy_state, TPP_POLICY_STATE_CACHED, memory_order_release);
     }
-
-    atomic_store_explicit(&g_gtk3_scale_bits,
-                          tpp_double_to_bits(resolved.gtk3_touchpad_scale),
-                          memory_order_relaxed);
-    atomic_store_explicit(&g_policy_flags, flags, memory_order_relaxed);
-    atomic_store_explicit(
-        &g_policy_state,
-        resolved.terminal ? TPP_POLICY_STATE_TERMINAL : TPP_POLICY_STATE_CACHED,
-        memory_order_release);
-
+    pthread_mutex_unlock(&g_policy_mu);
     return resolved;
 }
 
