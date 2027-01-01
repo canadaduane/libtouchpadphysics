@@ -377,12 +377,12 @@ static void test_momentum_caught_and_modifier_and_focus_cancel(void) {
     TPP_CHECK(stop->vertical && !stop->horizontal);
     tpp_engine_destroy(eng);
 
-    /* 2. Modifier press cancels active 2D momentum immediately with CANCELLED on both axes. */
+    /* 2. Momentum brake flag cancels active 2D momentum immediately with CANCELLED on both axes. */
     tpp_engine_t *eng2 = create_default_engine(true, NULL);
     TPP_REQUIRE(eng2 != NULL);
     start_momentum_flick(eng2, 2000000000ULL, true);
     tpp_event_batch_t batch_mod;
-    bool need_mod = tpp_set_modifiers(eng2, TPP_MOD_CTRL, &batch_mod);
+    bool need_mod = tpp_set_physics_flags(eng2, TPP_PHYSICS_FLAG_MOMENTUM_BRAKE, &batch_mod);
     const tpp_event_scroll_stop_t *stop_mod = batch_find_scroll_stop(&batch_mod);
     TPP_REQUIRE(stop_mod != NULL);
     TPP_CHECK_EQ_U64(stop_mod->reason, TPP_SCROLL_STOP_CANCELLED);
@@ -1392,34 +1392,40 @@ static void test_config_disable_and_reset_cleanup(void) {
     tpp_engine_destroy(eng5);
 }
 
-static void test_modifier_bitmask_policy_and_typing_isolation(void) {
+static void test_physics_flags_momentum_brake_and_typing_isolation(void) {
     const uint64_t sensor_dt = 7080000ULL;
     const uint64_t vsync_dt = 16682000ULL;
 
-    /* 1. TPP_MOD_SHIFT does not cancel active momentum. */
-    tpp_engine_t *eng_shift = create_default_engine(true, NULL);
-    TPP_REQUIRE(eng_shift != NULL);
-    uint64_t v_shift = start_momentum_flick(eng_shift, 1000000000ULL, false);
-    tpp_event_batch_t b_shift;
-    bool need_shift = tpp_set_modifiers(eng_shift, TPP_MOD_SHIFT, &b_shift);
-    TPP_CHECK(need_shift && b_shift.need_vsync_tick);
-    TPP_CHECK(batch_find_scroll_stop(&b_shift) == NULL);
-
-    tpp_event_batch_t b_coast = tick_vsync_at(eng_shift, v_shift);
-    double sy_coast = 0.0;
-    batch_sum_scroll(&b_coast, NULL, &sy_coast);
-    TPP_CHECK(sy_coast > 0.0);
-    TPP_CHECK(b_coast.need_vsync_tick);
-    tpp_engine_destroy(eng_shift);
-
-    /* 2. CTRL, ALT, and SUPER each cancel active momentum with TPP_SCROLL_STOP_CANCELLED. */
-    const uint32_t cancel_mods[3] = { TPP_MOD_CTRL, TPP_MOD_ALT, TPP_MOD_SUPER };
+    /* 1. FINE_POINTER, FINE_SCROLL, and unknown high bits do not cancel active momentum. */
+    const uint32_t non_brake_flags[3] = {
+        TPP_PHYSICS_FLAG_FINE_POINTER,
+        TPP_PHYSICS_FLAG_FINE_SCROLL,
+        (1U << 31)
+    };
     for (int i = 0; i < 3; i++) {
+        tpp_engine_t *eng_nb = create_default_engine(true, NULL);
+        TPP_REQUIRE(eng_nb != NULL);
+        uint64_t v_nb = start_momentum_flick(eng_nb, 1000000000ULL + (uint64_t)i * 500000000ULL, false);
+        tpp_event_batch_t b_nb;
+        bool need_nb = tpp_set_physics_flags(eng_nb, non_brake_flags[i], &b_nb);
+        TPP_CHECK(need_nb && b_nb.need_vsync_tick);
+        TPP_CHECK(batch_find_scroll_stop(&b_nb) == NULL);
+
+        tpp_event_batch_t b_coast = tick_vsync_at(eng_nb, v_nb);
+        double sy_coast = 0.0;
+        batch_sum_scroll(&b_coast, NULL, &sy_coast);
+        TPP_CHECK(sy_coast > 0.0);
+        TPP_CHECK(b_coast.need_vsync_tick);
+        tpp_engine_destroy(eng_nb);
+    }
+
+    /* 2. MOMENTUM_BRAKE cancels active momentum with TPP_SCROLL_STOP_CANCELLED. */
+    {
         tpp_engine_t *eng = create_default_engine(true, NULL);
         TPP_REQUIRE(eng != NULL);
-        start_momentum_flick(eng, 2000000000ULL + (uint64_t)i * 1000000000ULL, false);
+        start_momentum_flick(eng, 3000000000ULL, false);
         tpp_event_batch_t b_cancel;
-        bool need = tpp_set_modifiers(eng, cancel_mods[i], &b_cancel);
+        bool need = tpp_set_physics_flags(eng, TPP_PHYSICS_FLAG_MOMENTUM_BRAKE, &b_cancel);
         const tpp_event_scroll_stop_t *stop = batch_find_scroll_stop(&b_cancel);
         TPP_REQUIRE(stop != NULL);
         TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_CANCELLED);
@@ -1428,20 +1434,20 @@ static void test_modifier_bitmask_policy_and_typing_isolation(void) {
         tpp_engine_destroy(eng);
     }
 
-    /* 3. Releasing modifiers via TPP_MOD_NONE restores momentum and does not arm DWT. */
+    /* 3. Clearing MOMENTUM_BRAKE via TPP_PHYSICS_FLAG_NONE restores momentum and does not arm DWT. */
     tpp_engine_t *eng_rel = create_default_engine(true, NULL);
     TPP_REQUIRE(eng_rel != NULL);
     uint64_t v_rel = start_momentum_flick(eng_rel, 5000000000ULL, false);
     tpp_event_batch_t b_hold;
-    tpp_set_modifiers(eng_rel, TPP_MOD_CTRL, &b_hold);
+    tpp_set_physics_flags(eng_rel, TPP_PHYSICS_FLAG_MOMENTUM_BRAKE, &b_hold);
     TPP_CHECK(batch_find_scroll_stop(&b_hold) != NULL);
 
     tpp_event_batch_t b_clear;
-    bool need_clear = tpp_set_modifiers(eng_rel, TPP_MOD_NONE, &b_clear);
+    bool need_clear = tpp_set_physics_flags(eng_rel, TPP_PHYSICS_FLAG_NONE, &b_clear);
     TPP_CHECK(!need_clear && !b_clear.need_vsync_tick);
     TPP_CHECK_EQ_U64(b_clear.count, 0);
 
-    /* Pointer stroke immediately after modifier release is not suppressed by DWT. */
+    /* Pointer stroke immediately after brake release is not suppressed by DWT. */
     uint64_t t_ptr = v_rel + 40000000ULL;
     uint64_t v_ptr = t_ptr + vsync_dt;
     double moved_x = 0.0;
@@ -1462,17 +1468,17 @@ static void test_modifier_bitmask_policy_and_typing_isolation(void) {
     tick_vsync_at(eng_rel, v_ptr);
     TPP_CHECK(moved_x > 20.0);
 
-    /* Subsequent flick launches momentum again after modifiers were cleared. */
+    /* Subsequent flick launches momentum again after brake was cleared. */
     start_momentum_flick(eng_rel, t_ptr + 200000000ULL, false);
     TPP_CHECK(tpp_need_vsync_tick(eng_rel));
     tpp_engine_destroy(eng_rel);
 
-    /* 4. tpp_notify_typing_activity() arms DWT without altering held modifier state. */
+    /* 4. tpp_notify_typing_activity() arms DWT without altering held physics flags. */
     tpp_engine_t *eng_iso = create_default_engine(true, NULL);
     TPP_REQUIRE(eng_iso != NULL);
     uint64_t t_base = 8000000000ULL;
     tpp_event_batch_t b_m;
-    tpp_set_modifiers(eng_iso, TPP_MOD_CTRL, &b_m);
+    tpp_set_physics_flags(eng_iso, TPP_PHYSICS_FLAG_MOMENTUM_BRAKE, &b_m);
     tpp_notify_typing_activity(eng_iso, t_base);
 
     /* Inside DWT window (+50 ms): touch is suppressed. */
@@ -1496,9 +1502,10 @@ static void test_modifier_bitmask_policy_and_typing_isolation(void) {
     tick_vsync_at(eng_iso, v_dwt);
     TPP_CHECK(dwt_moved == 0.0);
 
-    /* After DWT window (+450 ms): TPP_MOD_CTRL is still held, so a fast flick does not coast. */
+    /* After DWT window (+450 ms): MOMENTUM_BRAKE is still held, so a fast flick does not coast. */
     uint64_t t_flick = t_base + 450000000ULL;
     uint64_t v_f = t_flick + 12000000ULL;
+    double active_scroll_y = 0.0;
     for (int k = 0; k < 15; k++) {
         uint64_t ts = t_flick + (uint64_t)k * sensor_dt;
         double y = 10.0 + 180.0 * ((double)(ts - t_flick) / 1e9);
@@ -1509,10 +1516,14 @@ static void test_modifier_bitmask_policy_and_typing_isolation(void) {
         };
         tpp_push_contacts(eng_iso, ts, ts, cs, 2);
         while (v_f <= ts + vsync_dt) {
-            tick_vsync_at(eng_iso, v_f);
+            tpp_event_batch_t b = tick_vsync_at(eng_iso, v_f);
+            double sy = 0.0;
+            batch_sum_scroll(&b, NULL, &sy);
+            active_scroll_y += fabs(sy);
             v_f += vsync_dt;
         }
     }
+    TPP_CHECK(active_scroll_y > 10.0);
     uint64_t t_lift = t_flick + 15ULL * sensor_dt;
     tpp_push_contacts(eng_iso, t_lift, t_lift, NULL, 0);
     bool saw_stop_on_lift = false;
@@ -1529,21 +1540,440 @@ static void test_modifier_bitmask_policy_and_typing_isolation(void) {
     TPP_CHECK(saw_stop_on_lift);
     TPP_CHECK(!tpp_need_vsync_tick(eng_iso));
     tpp_engine_destroy(eng_iso);
+
+    /* 5. MOMENTUM_BRAKE also suppresses edge-scroll momentum launch and emits CANCELLED. */
+    {
+        tpp_config_t edge_cfg;
+        tpp_config_default(&edge_cfg);
+        edge_cfg.scroll_method = TPP_SCROLL_EDGE;
+        tpp_engine_t *eng_edge = create_default_engine(true, &edge_cfg);
+        TPP_REQUIRE(eng_edge != NULL);
+        tpp_set_physics_flags(eng_edge, TPP_PHYSICS_FLAG_MOMENTUM_BRAKE, NULL);
+
+        uint64_t t0 = 9000000000ULL;
+        uint64_t v = t0 + 12000000ULL;
+        double edge_sy = 0.0;
+        for (int k = 0; k < 15; k++) {
+            uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+            double y = 12.0 + 180.0 * ((double)(ts - t0) / 1e9);
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t c = tpp_make_contact(50, st, 153.0, y, 0.6);
+            tpp_push_contacts(eng_edge, ts, ts, &c, 1);
+            while (v <= ts + vsync_dt) {
+                tpp_event_batch_t b = tick_vsync_at(eng_edge, v);
+                double sy = 0.0;
+                batch_sum_scroll(&b, NULL, &sy);
+                edge_sy += fabs(sy);
+                v += vsync_dt;
+            }
+        }
+        TPP_CHECK(edge_sy > 10.0);
+        uint64_t tl = t0 + 15ULL * sensor_dt;
+        tpp_push_contacts(eng_edge, tl, tl, NULL, 0);
+        bool saw_edge_stop = false;
+        for (int i = 0; i < 4; i++) {
+            tpp_event_batch_t b = tick_vsync_at(eng_edge, v);
+            const tpp_event_scroll_stop_t *stop = batch_find_scroll_stop(&b);
+            if (stop != NULL) {
+                TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_CANCELLED);
+                TPP_CHECK(stop->vertical && !stop->horizontal);
+                saw_edge_stop = true;
+            }
+            v += vsync_dt;
+        }
+        TPP_CHECK(saw_edge_stop);
+        TPP_CHECK(!tpp_need_vsync_tick(eng_edge));
+        tpp_engine_destroy(eng_edge);
+    }
+}
+
+static void test_fine_pointer_and_fine_scroll_physics_flags(void) {
+    const uint64_t sensor_dt = 7080000ULL;
+    const uint64_t vsync_dt = 16682000ULL;
+
+    /* 1. FINE_POINTER scales single-finger pointer motion by fine_pointer_scale (0.25 and 2.0)
+     * and leaves output bit-for-bit identical when unset.
+     */
+    {
+        tpp_config_t cfg_boost;
+        tpp_config_default(&cfg_boost);
+        cfg_boost.fine_pointer_scale = 2.0;
+
+        tpp_engine_t *eng_base = create_default_engine(true, NULL);
+        tpp_engine_t *eng_fine = create_default_engine(true, NULL);
+        tpp_engine_t *eng_boost = create_default_engine(true, &cfg_boost);
+        tpp_engine_t *eng_scroll_flag = create_default_engine(true, NULL);
+        TPP_REQUIRE(eng_base && eng_fine && eng_boost && eng_scroll_flag);
+
+        tpp_set_physics_flags(eng_fine, TPP_PHYSICS_FLAG_FINE_POINTER, NULL);
+        tpp_set_physics_flags(eng_boost, TPP_PHYSICS_FLAG_FINE_POINTER, NULL);
+        tpp_set_physics_flags(eng_scroll_flag, TPP_PHYSICS_FLAG_FINE_SCROLL, NULL);
+
+        double base_dx = 0.0, fine_dx = 0.0, boost_dx = 0.0, sflag_dx = 0.0;
+        double base_dy = 0.0, fine_dy = 0.0, boost_dy = 0.0, sflag_dy = 0.0;
+        uint64_t t0 = 1000000000ULL;
+        uint64_t v = t0 + vsync_dt;
+        for (int k = 0; k < 20; k++) {
+            uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t c = tpp_make_contact(1, st, 40.0 + k * 0.8, 30.0 + k * 0.4, 0.6);
+            tpp_push_contacts(eng_base, ts, ts, &c, 1);
+            tpp_push_contacts(eng_fine, ts, ts, &c, 1);
+            tpp_push_contacts(eng_boost, ts, ts, &c, 1);
+            tpp_push_contacts(eng_scroll_flag, ts, ts, &c, 1);
+            while (v <= ts + vsync_dt) {
+                tpp_event_batch_t b0 = tick_vsync_at(eng_base, v);
+                tpp_event_batch_t b1 = tick_vsync_at(eng_fine, v);
+                tpp_event_batch_t b2 = tick_vsync_at(eng_boost, v);
+                tpp_event_batch_t b3 = tick_vsync_at(eng_scroll_flag, v);
+                double dx, dy;
+                batch_sum_pointer(&b0, &dx, &dy); base_dx += dx; base_dy += dy;
+                batch_sum_pointer(&b1, &dx, &dy); fine_dx += dx; fine_dy += dy;
+                batch_sum_pointer(&b2, &dx, &dy); boost_dx += dx; boost_dy += dy;
+                batch_sum_pointer(&b3, &dx, &dy); sflag_dx += dx; sflag_dy += dy;
+                v += vsync_dt;
+            }
+        }
+        TPP_CHECK(base_dx > 20.0);
+        TPP_CHECK_NEAR(fine_dx, base_dx * 0.25, 1e-9);
+        TPP_CHECK_NEAR(fine_dy, base_dy * 0.25, 1e-9);
+        TPP_CHECK_NEAR(boost_dx, base_dx * 2.0, 1e-9);
+        TPP_CHECK_NEAR(boost_dy, base_dy * 2.0, 1e-9);
+        TPP_CHECK(sflag_dx == base_dx && sflag_dy == base_dy);
+
+        tpp_engine_destroy(eng_base);
+        tpp_engine_destroy(eng_fine);
+        tpp_engine_destroy(eng_boost);
+        tpp_engine_destroy(eng_scroll_flag);
+    }
+
+    /* 2. FINE_POINTER scales 3-finger drag and toggles mid-drag without dropping BTN_LEFT or jumping. */
+    {
+        tpp_config_t cfg;
+        tpp_config_default(&cfg);
+        cfg.multifinger_drag = TPP_MULTIFINGER_DRAG_3_FINGERS;
+        tpp_engine_t *eng_ref = create_default_engine(true, &cfg);
+        tpp_engine_t *eng_tog = create_default_engine(true, &cfg);
+        TPP_REQUIRE(eng_ref && eng_tog);
+
+        uint64_t t0 = 2000000000ULL;
+        uint64_t v = t0 + vsync_dt;
+        int ref_presses = 0, ref_releases = 0;
+        int tog_presses = 0, tog_releases = 0;
+        double phase1_ref = 0.0, phase1_tog = 0.0;
+        double phase2_ref = 0.0, phase2_tog = 0.0;
+        double phase3_ref = 0.0, phase3_tog = 0.0;
+
+        for (int k = 0; k < 45; k++) {
+            if (k == 15) {
+                tpp_event_batch_t b_on;
+                tpp_set_physics_flags(eng_tog, TPP_PHYSICS_FLAG_FINE_POINTER, &b_on);
+                TPP_CHECK_EQ_U64(b_on.count, 0);
+            } else if (k == 30) {
+                tpp_event_batch_t b_off;
+                tpp_set_physics_flags(eng_tog, TPP_PHYSICS_FLAG_NONE, &b_off);
+                TPP_CHECK_EQ_U64(b_off.count, 0);
+            }
+            uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            double x = 30.0 + (double)k * 0.7;
+            tpp_contact_t cs[3] = {
+                tpp_make_contact(10, st, x, 40.0, 0.6),
+                tpp_make_contact(11, st, x + 15.0, 40.0, 0.6),
+                tpp_make_contact(12, st, x + 30.0, 40.0, 0.6),
+            };
+            tpp_push_contacts(eng_ref, ts, ts, cs, 3);
+            tpp_push_contacts(eng_tog, ts, ts, cs, 3);
+            while (v <= ts + vsync_dt) {
+                tpp_event_batch_t br = tick_vsync_at(eng_ref, v);
+                tpp_event_batch_t bt = tick_vsync_at(eng_tog, v);
+                for (uint32_t i = 0; i < br.count; i++) {
+                    if (br.events[i].type == TPP_EVENT_BUTTON) {
+                        if (br.events[i].data.button.pressed) ref_presses++;
+                        else ref_releases++;
+                    }
+                }
+                for (uint32_t i = 0; i < bt.count; i++) {
+                    if (bt.events[i].type == TPP_EVENT_BUTTON) {
+                        if (bt.events[i].data.button.pressed) tog_presses++;
+                        else tog_releases++;
+                    }
+                }
+                double dxr = 0.0, dxt = 0.0;
+                batch_sum_pointer(&br, &dxr, NULL);
+                batch_sum_pointer(&bt, &dxt, NULL);
+                if (k < 15) {
+                    phase1_ref += dxr; phase1_tog += dxt;
+                } else if (k >= 18 && k < 30) {
+                    phase2_ref += dxr; phase2_tog += dxt;
+                } else if (k >= 33) {
+                    phase3_ref += dxr; phase3_tog += dxt;
+                }
+                v += vsync_dt;
+            }
+        }
+        TPP_CHECK_EQ_I64(ref_presses, 1);
+        TPP_CHECK_EQ_I64(ref_releases, 0);
+        TPP_CHECK_EQ_I64(tog_presses, 1);
+        TPP_CHECK_EQ_I64(tog_releases, 0);
+        TPP_CHECK(phase1_ref > 5.0 && phase2_ref > 10.0 && phase3_ref > 10.0);
+        TPP_CHECK(phase1_tog == phase1_ref);
+        TPP_CHECK_NEAR(phase2_tog, phase2_ref * 0.25, 1e-9);
+        TPP_CHECK(phase3_tog == phase3_ref);
+        tpp_engine_destroy(eng_ref);
+        tpp_engine_destroy(eng_tog);
+    }
+
+    /* 3. FINE_SCROLL scales active two-finger and edge scroll, leaves momentum coast untouched,
+     * and composes orthogonally with MOMENTUM_BRAKE.
+     */
+    {
+        tpp_engine_t *eng_base = create_default_engine(true, NULL);
+        tpp_engine_t *eng_fine = create_default_engine(true, NULL);
+        tpp_engine_t *eng_pflag = create_default_engine(true, NULL);
+        TPP_REQUIRE(eng_base && eng_fine && eng_pflag);
+
+        tpp_set_physics_flags(eng_fine, TPP_PHYSICS_FLAG_FINE_SCROLL, NULL);
+        tpp_set_physics_flags(eng_pflag, TPP_PHYSICS_FLAG_FINE_POINTER, NULL);
+
+        double base_sy = 0.0, fine_sy = 0.0, pflag_sy = 0.0;
+        uint64_t t0 = 3000000000ULL;
+        uint64_t v = t0 + vsync_dt;
+        for (int k = 0; k < 18; k++) {
+            uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+            double y = 12.0 + 170.0 * ((double)(ts - t0) / 1e9);
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(20, st, 55.0, y, 0.6),
+                tpp_make_contact(21, st, 73.0, y, 0.6),
+            };
+            tpp_push_contacts(eng_base, ts, ts, cs, 2);
+            tpp_push_contacts(eng_fine, ts, ts, cs, 2);
+            tpp_push_contacts(eng_pflag, ts, ts, cs, 2);
+            while (v <= ts + vsync_dt) {
+                tpp_event_batch_t b0 = tick_vsync_at(eng_base, v);
+                tpp_event_batch_t b1 = tick_vsync_at(eng_fine, v);
+                tpp_event_batch_t b2 = tick_vsync_at(eng_pflag, v);
+                double sy;
+                batch_sum_scroll(&b0, NULL, &sy); base_sy += sy;
+                batch_sum_scroll(&b1, NULL, &sy); fine_sy += sy;
+                batch_sum_scroll(&b2, NULL, &sy); pflag_sy += sy;
+                v += vsync_dt;
+            }
+        }
+        TPP_CHECK(fabs(base_sy) > 20.0);
+        TPP_CHECK_NEAR(fine_sy, base_sy * 0.25, 1e-9);
+        TPP_CHECK(pflag_sy == base_sy);
+
+        /* Lift: momentum coasts identically on base and FINE_SCROLL (not rescaled by FINE_SCROLL). */
+        uint64_t t_lift = t0 + 18ULL * sensor_dt;
+        tpp_push_contacts(eng_base, t_lift, t_lift, NULL, 0);
+        tpp_push_contacts(eng_fine, t_lift, t_lift, NULL, 0);
+        double coast_base = 0.0, coast_fine = 0.0;
+        for (int i = 0; i < 6; i++) {
+            tpp_event_batch_t b0 = tick_vsync_at(eng_base, v);
+            tpp_event_batch_t b1 = tick_vsync_at(eng_fine, v);
+            double sy0 = 0.0, sy1 = 0.0;
+            batch_sum_scroll(&b0, NULL, &sy0);
+            batch_sum_scroll(&b1, NULL, &sy1);
+            if (i >= 2) {
+                coast_base += sy0;
+                coast_fine += sy1;
+            }
+            v += vsync_dt;
+        }
+        TPP_CHECK(fabs(coast_base) > 10.0);
+        TPP_CHECK(coast_fine == coast_base);
+
+        tpp_engine_destroy(eng_base);
+        tpp_engine_destroy(eng_fine);
+        tpp_engine_destroy(eng_pflag);
+    }
+
+    /* 4. Live tpp_engine_set_config() updates fine_pointer_scale while held, and reset clears flags. */
+    {
+        tpp_engine_t *eng = create_default_engine(true, NULL);
+        tpp_engine_t *eng_ref = create_default_engine(true, NULL);
+        TPP_REQUIRE(eng && eng_ref);
+
+        tpp_set_physics_flags(eng, TPP_PHYSICS_FLAG_FINE_POINTER, NULL);
+        tpp_config_t updated;
+        tpp_config_default(&updated);
+        updated.fine_pointer_scale = 0.5;
+        TPP_CHECK(tpp_engine_set_config(eng, &updated, NULL));
+
+        double dx_upd = 0.0, dx_ref = 0.0;
+        uint64_t t0 = 4000000000ULL;
+        uint64_t v = t0 + vsync_dt;
+        for (int k = 0; k < 15; k++) {
+            uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t c = tpp_make_contact(30, st, 40.0 + k * 0.9, 40.0, 0.6);
+            tpp_push_contacts(eng, ts, ts, &c, 1);
+            tpp_push_contacts(eng_ref, ts, ts, &c, 1);
+            while (v <= ts + vsync_dt) {
+                tpp_event_batch_t b = tick_vsync_at(eng, v);
+                tpp_event_batch_t br = tick_vsync_at(eng_ref, v);
+                double d0 = 0.0, d1 = 0.0;
+                batch_sum_pointer(&b, &d0, NULL); dx_upd += d0;
+                batch_sum_pointer(&br, &d1, NULL); dx_ref += d1;
+                v += vsync_dt;
+            }
+        }
+        TPP_CHECK(dx_ref > 15.0);
+        TPP_CHECK_NEAR(dx_upd, dx_ref * 0.5, 1e-9);
+
+        /* Reset clears held FINE_POINTER back to NONE so subsequent stroke runs at 1.0x. */
+        tpp_engine_reset(eng, NULL);
+        tpp_engine_reset(eng_ref, NULL);
+        double after_rst = 0.0, after_ref = 0.0;
+        uint64_t t1 = 5000000000ULL;
+        v = t1 + vsync_dt;
+        for (int k = 0; k < 15; k++) {
+            uint64_t ts = t1 + (uint64_t)k * sensor_dt;
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t c = tpp_make_contact(31, st, 40.0 + k * 0.9, 40.0, 0.6);
+            tpp_push_contacts(eng, ts, ts, &c, 1);
+            tpp_push_contacts(eng_ref, ts, ts, &c, 1);
+            while (v <= ts + vsync_dt) {
+                tpp_event_batch_t b = tick_vsync_at(eng, v);
+                tpp_event_batch_t br = tick_vsync_at(eng_ref, v);
+                double d0 = 0.0, d1 = 0.0;
+                batch_sum_pointer(&b, &d0, NULL); after_rst += d0;
+                batch_sum_pointer(&br, &d1, NULL); after_ref += d1;
+                v += vsync_dt;
+            }
+        }
+        TPP_CHECK(after_rst == after_ref);
+        tpp_engine_destroy(eng);
+        tpp_engine_destroy(eng_ref);
+    }
+
+    /* 5. Coarse 12 cpi sensor + 60 Hz vs 144 Hz display parity under FINE_POINTER and FINE_SCROLL. */
+    {
+        tpp_device_info_t coarse_dev = {0};
+        coarse_dev.width_mm = 111.4;
+        coarse_dev.height_mm = 73.0;
+        coarse_dev.is_clickpad = true;
+        coarse_dev.x_counts = 1337; /* ~12 counts/mm -> quantization smoother active */
+        coarse_dev.y_counts = 876;
+
+        const uint64_t rates[2] = { 16666667ULL, 6944444ULL };
+        double ptr_totals[2] = { 0.0, 0.0 };
+        double scroll_totals[2] = { 0.0, 0.0 };
+
+        for (int r = 0; r < 2; r++) {
+            tpp_engine_t *eng_p = tpp_engine_create(&coarse_dev, NULL);
+            tpp_engine_t *eng_p_ref = tpp_engine_create(&coarse_dev, NULL);
+            tpp_engine_t *eng_s = tpp_engine_create(&coarse_dev, NULL);
+            tpp_engine_t *eng_s_ref = tpp_engine_create(&coarse_dev, NULL);
+            TPP_REQUIRE(eng_p && eng_p_ref && eng_s && eng_s_ref);
+            tpp_set_physics_flags(eng_p, TPP_PHYSICS_FLAG_FINE_POINTER, NULL);
+            tpp_set_physics_flags(eng_s, TPP_PHYSICS_FLAG_FINE_SCROLL, NULL);
+
+            double ref_p = 0.0, ref_s = 0.0;
+            uint64_t t0 = 6000000000ULL;
+            uint64_t v = t0 + rates[r];
+            for (int k = 0; k < 24; k++) {
+                uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+                tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+                /* Quantize coordinates to 12 cpi grid to exercise coarse smoother. */
+                double qx = round((40.0 + (double)k * 0.25) * 12.0) / 12.0;
+                double qy = round((20.0 + (double)k * 0.35) * 12.0) / 12.0;
+                tpp_contact_t cp = tpp_make_contact(60, st, qx, 35.0, 0.6);
+                tpp_contact_t cs[2] = {
+                    tpp_make_contact(61, st, 45.0, qy, 0.6),
+                    tpp_make_contact(62, st, 63.0, qy, 0.6),
+                };
+                tpp_push_contacts(eng_p, ts, ts, &cp, 1);
+                tpp_push_contacts(eng_p_ref, ts, ts, &cp, 1);
+                tpp_push_contacts(eng_s, ts, ts, cs, 2);
+                tpp_push_contacts(eng_s_ref, ts, ts, cs, 2);
+                while (v <= ts + rates[r]) {
+                    tpp_event_batch_t bp = tick_vsync_at(eng_p, v);
+                    tpp_event_batch_t bpr = tick_vsync_at(eng_p_ref, v);
+                    tpp_event_batch_t bs = tick_vsync_at(eng_s, v);
+                    tpp_event_batch_t bsr = tick_vsync_at(eng_s_ref, v);
+                    double d = 0.0;
+                    batch_sum_pointer(&bp, &d, NULL); ptr_totals[r] += d;
+                    batch_sum_pointer(&bpr, &d, NULL); ref_p += d;
+                    batch_sum_scroll(&bs, NULL, &d); scroll_totals[r] += fabs(d);
+                    batch_sum_scroll(&bsr, NULL, &d); ref_s += fabs(d);
+                    v += rates[r];
+                }
+            }
+            TPP_CHECK(ref_p > 5.0 && ref_s > 10.0);
+            TPP_CHECK_NEAR(ptr_totals[r], ref_p * 0.25, 1e-9);
+            TPP_CHECK_NEAR(scroll_totals[r], ref_s * 0.25, 1e-9);
+            tpp_engine_destroy(eng_p);
+            tpp_engine_destroy(eng_p_ref);
+            tpp_engine_destroy(eng_s);
+            tpp_engine_destroy(eng_s_ref);
+        }
+        TPP_CHECK_NEAR(ptr_totals[0], ptr_totals[1], ptr_totals[0] * 0.05);
+        TPP_CHECK_NEAR(scroll_totals[0], scroll_totals[1], scroll_totals[0] * 0.05);
+    }
+
+    /* 6. FINE_POINTER and FINE_SCROLL leave 2-finger pinch and 3-finger swipe unaffected. */
+    {
+        tpp_engine_t *eng_base = create_default_engine(true, NULL);
+        tpp_engine_t *eng_both = create_default_engine(true, NULL);
+        TPP_REQUIRE(eng_base && eng_both);
+        tpp_set_physics_flags(eng_both,
+                              TPP_PHYSICS_FLAG_FINE_POINTER | TPP_PHYSICS_FLAG_FINE_SCROLL,
+                              NULL);
+
+        double base_swipe = 0.0, both_swipe = 0.0;
+        uint64_t t0 = 7000000000ULL;
+        uint64_t v = t0 + vsync_dt;
+        for (int k = 0; k < 10; k++) {
+            uint64_t ts = t0 + (uint64_t)k * sensor_dt;
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            double x = 35.0 + (double)k * 1.2;
+            tpp_contact_t cs[3] = {
+                tpp_make_contact(70, st, x, 40.0, 0.6),
+                tpp_make_contact(71, st, x + 15.0, 40.0, 0.6),
+                tpp_make_contact(72, st, x + 30.0, 40.0, 0.6),
+            };
+            tpp_push_contacts(eng_base, ts, ts, cs, 3);
+            tpp_push_contacts(eng_both, ts, ts, cs, 3);
+            while (v <= ts + vsync_dt) {
+                tpp_event_batch_t b0 = tick_vsync_at(eng_base, v);
+                tpp_event_batch_t b1 = tick_vsync_at(eng_both, v);
+                for (uint32_t i = 0; i < b0.count; i++) {
+                    if (b0.events[i].type == TPP_EVENT_GESTURE_SWIPE_UPDATE) {
+                        base_swipe += b0.events[i].data.gesture_swipe_update.dx_mm;
+                    }
+                }
+                for (uint32_t i = 0; i < b1.count; i++) {
+                    if (b1.events[i].type == TPP_EVENT_GESTURE_SWIPE_UPDATE) {
+                        both_swipe += b1.events[i].data.gesture_swipe_update.dx_mm;
+                    }
+                }
+                v += vsync_dt;
+            }
+        }
+        TPP_CHECK(base_swipe > 5.0);
+        TPP_CHECK(both_swipe == base_swipe);
+
+        tpp_engine_destroy(eng_base);
+        tpp_engine_destroy(eng_both);
+    }
 }
 
 static void test_out_null_contract(void) {
     tpp_engine_t *eng = create_default_engine(true, NULL);
     TPP_REQUIRE(eng != NULL);
 
-    /* Launch momentum, then cancel with out == NULL via set_modifiers -> state still mutates. */
+    /* Launch momentum, then cancel with out == NULL via set_physics_flags -> state still mutates. */
     start_momentum_flick(eng, 1000000000ULL, false);
     TPP_CHECK(tpp_need_vsync_tick(eng));
-    bool need_after_mod = tpp_set_modifiers(eng, TPP_MOD_CTRL, NULL);
+    bool need_after_mod = tpp_set_physics_flags(eng, TPP_PHYSICS_FLAG_MOMENTUM_BRAKE, NULL);
     TPP_CHECK(!need_after_mod);
     TPP_CHECK(!tpp_need_vsync_tick(eng));
 
-    /* Clear modifiers, launch momentum again, cancel with out == NULL via focus_changed. */
-    tpp_set_modifiers(eng, TPP_MOD_NONE, NULL);
+    /* Clear flags, launch momentum again, cancel with out == NULL via focus_changed. */
+    tpp_set_physics_flags(eng, TPP_PHYSICS_FLAG_NONE, NULL);
     start_momentum_flick(eng, 2000000000ULL, false);
     TPP_CHECK(tpp_need_vsync_tick(eng));
     bool need_after_foc = tpp_notify_focus_changed(eng, NULL);
@@ -1782,18 +2212,27 @@ static void test_config_validation_and_version_macros(void) {
     TPP_CHECK(tpp_config_validate(&zero_timeouts));
 
     tpp_config_t max_deadbands = cfg;
+    max_deadbands.fine_pointer_scale = TPP_MAX_FINE_SCALE;
+    max_deadbands.fine_scroll_scale = TPP_MAX_FINE_SCALE;
     max_deadbands.pointer_touchdown_mm = TPP_MAX_TOUCHDOWN_MM;
     max_deadbands.scroll_touchdown_mm = TPP_MAX_TOUCHDOWN_MM;
     max_deadbands.reversal_cushion_mm = TPP_MAX_REVERSAL_CUSHION_MM;
     max_deadbands.scroll_friction_smooth_tau_s = TPP_MAX_FRICTION_SMOOTH_TAU_S;
     TPP_CHECK(tpp_config_validate(&max_deadbands));
+    TPP_CHECK_NEAR(cfg.fine_pointer_scale, TPP_DEFAULT_FINE_SCALE, 1e-12);
+    TPP_CHECK_NEAR(cfg.fine_scroll_scale, TPP_DEFAULT_FINE_SCALE, 1e-12);
     TPP_CHECK_NEAR(cfg.scroll_friction_smooth_tau_s, TPP_DEFAULT_FRICTION_SMOOTH_TAU_S, 1e-12);
+
+    tpp_config_t min_fine = cfg;
+    min_fine.fine_pointer_scale = TPP_MIN_FINE_SCALE;
+    min_fine.fine_scroll_scale = TPP_MIN_FINE_SCALE;
+    TPP_CHECK(tpp_config_validate(&min_fine));
 
     tpp_config_t zero_friction = cfg;
     zero_friction.scroll_friction_smooth_tau_s = 0.0;
     TPP_CHECK(tpp_config_validate(&zero_friction));
 
-    /* Rejects NULL, non-positive/non-finite scales, negative/non-finite timeouts, and invalid enums. */
+    /* Rejects NULL, non-positive/non-finite scales, out-of-range fine scales, negative/non-finite timeouts, and invalid enums. */
     TPP_CHECK(!tpp_config_validate(NULL));
 
     const double bad_scales[5] = { 0.0, -1.0, NAN, INFINITY, -INFINITY };
@@ -1804,6 +2243,19 @@ static void test_config_validation_and_version_macros(void) {
 
         bad = cfg;
         bad.scroll_scale = bad_scales[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
+    }
+
+    const double bad_fine_scales[7] = {
+        0.0, TPP_MIN_FINE_SCALE - 0.01, TPP_MAX_FINE_SCALE + 0.01, -1.0, NAN, INFINITY, -INFINITY
+    };
+    for (int i = 0; i < 7; i++) {
+        tpp_config_t bad = cfg;
+        bad.fine_pointer_scale = bad_fine_scales[i];
+        TPP_CHECK(!tpp_config_validate(&bad));
+
+        bad = cfg;
+        bad.fine_scroll_scale = bad_fine_scales[i];
         TPP_CHECK(!tpp_config_validate(&bad));
     }
 
@@ -4100,7 +4552,7 @@ static void test_core_fsm_structured_log_events(void) {
     uint64_t t_lift = t + 14ULL * dt;
     tpp_push_contacts(eng, t_lift, t_lift, NULL, 0);
     tick_vsync_at(eng, t_lift + 15000000ULL);
-    tpp_set_modifiers(eng, TPP_MOD_CTRL, NULL);
+    tpp_set_physics_flags(eng, TPP_PHYSICS_FLAG_MOMENTUM_BRAKE, NULL);
 
     n = drain_engine_logs_no_drop(eng, recs);
     int pinch_classified = 0;
@@ -4123,7 +4575,7 @@ static void test_core_fsm_structured_log_events(void) {
     TPP_CHECK_EQ_I64(mom_cancel, 1);
 
     /* 4. Three-finger drag logs ARMED -> ACTIVE transitions. */
-    tpp_set_modifiers(eng, TPP_MOD_NONE, NULL);
+    tpp_set_physics_flags(eng, TPP_PHYSICS_FLAG_NONE, NULL);
     t = 4000000000ULL;
     for (int k = 0; k < 8; k++) {
         uint64_t ts = t + (uint64_t)k * 8000000ULL;
@@ -4482,13 +4934,13 @@ static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
         tpp_engine_destroy(eng);
     }
 
-    /* 2. CTRL-held flick emits CANCELLED scroll_stop and zero LAUNCH/CANCEL logs. */
+    /* 2. MOMENTUM_BRAKE-held flick emits CANCELLED scroll_stop and zero LAUNCH/CANCEL logs. */
     {
         tpp_engine_t *eng = create_default_engine(true, NULL);
         TPP_REQUIRE(eng != NULL);
         tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL);
         tpp_event_batch_t mod_b;
-        tpp_set_modifiers(eng, TPP_MOD_CTRL, &mod_b);
+        tpp_set_physics_flags(eng, TPP_PHYSICS_FLAG_MOMENTUM_BRAKE, &mod_b);
 
         uint64_t t = 2000000000ULL;
         const uint64_t dt = 8000000ULL;
@@ -4710,7 +5162,8 @@ int main(void) {
     TPP_RUN_TEST(test_tail_coalescing_and_batch_overflow);
     TPP_RUN_TEST(test_single_tick_three_finger_gesture);
     TPP_RUN_TEST(test_config_disable_and_reset_cleanup);
-    TPP_RUN_TEST(test_modifier_bitmask_policy_and_typing_isolation);
+    TPP_RUN_TEST(test_physics_flags_momentum_brake_and_typing_isolation);
+    TPP_RUN_TEST(test_fine_pointer_and_fine_scroll_physics_flags);
     TPP_RUN_TEST(test_out_null_contract);
     TPP_RUN_TEST(test_tuning_params_validation_and_isolation);
     TPP_RUN_TEST(test_late_palm_lock_suppresses_tap_clicks);

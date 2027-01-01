@@ -27,6 +27,9 @@ pub const MAX_TOUCHDOWN_MM: f64 = sys::TPP_MAX_TOUCHDOWN_MM;
 pub const MAX_REVERSAL_CUSHION_MM: f64 = sys::TPP_MAX_REVERSAL_CUSHION_MM;
 pub const DEFAULT_FRICTION_SMOOTH_TAU_S: f64 = sys::TPP_DEFAULT_FRICTION_SMOOTH_TAU_S;
 pub const MAX_FRICTION_SMOOTH_TAU_S: f64 = sys::TPP_MAX_FRICTION_SMOOTH_TAU_S;
+pub const DEFAULT_FINE_SCALE: f64 = sys::TPP_DEFAULT_FINE_SCALE;
+pub const MIN_FINE_SCALE: f64 = sys::TPP_MIN_FINE_SCALE;
+pub const MAX_FINE_SCALE: f64 = sys::TPP_MAX_FINE_SCALE;
 
 macro_rules! bitflags_u32 {
     (
@@ -289,6 +292,8 @@ impl MultifingerDrag {
 pub struct Config {
     pub pointer_scale: f64,
     pub scroll_scale: f64,
+    pub fine_pointer_scale: f64,
+    pub fine_scroll_scale: f64,
     pub dwt_timeout_s: f64,
     pub tap_drag_timeout_s: f64,
     pub tap_drag_lock_timeout_s: f64,
@@ -315,6 +320,7 @@ pub struct Config {
 
 impl Config {
     /// Returns `true` if `pointer_scale` and `scroll_scale` are finite and greater than zero,
+    /// `fine_pointer_scale` and `fine_scroll_scale` lie in `[MIN_FINE_SCALE, MAX_FINE_SCALE]`,
     /// timeouts are finite and non-negative, `pointer_touchdown_mm` and `scroll_touchdown_mm`
     /// lie in `[0.0, MAX_TOUCHDOWN_MM]`, `reversal_cushion_mm` lies in
     /// `[0.0, MAX_REVERSAL_CUSHION_MM]`, and `scroll_friction_smooth_tau_s` lies in
@@ -340,6 +346,8 @@ impl From<Config> for sys::tpp_config_t {
         Self {
             pointer_scale: c.pointer_scale,
             scroll_scale: c.scroll_scale,
+            fine_pointer_scale: c.fine_pointer_scale,
+            fine_scroll_scale: c.fine_scroll_scale,
             dwt_timeout_s: c.dwt_timeout_s,
             tap_drag_timeout_s: c.tap_drag_timeout_s,
             tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
@@ -371,6 +379,8 @@ impl From<sys::tpp_config_t> for Config {
         Self {
             pointer_scale: c.pointer_scale,
             scroll_scale: c.scroll_scale,
+            fine_pointer_scale: c.fine_pointer_scale,
+            fine_scroll_scale: c.fine_scroll_scale,
             dwt_timeout_s: c.dwt_timeout_s,
             tap_drag_timeout_s: c.tap_drag_timeout_s,
             tap_drag_lock_timeout_s: c.tap_drag_lock_timeout_s,
@@ -879,13 +889,12 @@ impl fmt::Display for ScrollStopReason {
 }
 
 bitflags_u32! {
-    /// Bitmask of held keyboard modifiers passed to [`Engine::set_modifiers`].
-    pub struct Modifiers {
-        const ALL = sys::TPP_MOD_CTRL | sys::TPP_MOD_ALT | sys::TPP_MOD_SUPER | sys::TPP_MOD_SHIFT;
-        pub const CTRL = sys::TPP_MOD_CTRL;
-        pub const ALT = sys::TPP_MOD_ALT;
-        pub const SUPER = sys::TPP_MOD_SUPER;
-        pub const SHIFT = sys::TPP_MOD_SHIFT;
+    /// Semantic physics flags passed to [`Engine::set_physics_flags`].
+    pub struct PhysicsFlags {
+        const ALL = sys::TPP_PHYSICS_FLAGS_MASK;
+        pub const MOMENTUM_BRAKE = sys::TPP_PHYSICS_FLAG_MOMENTUM_BRAKE;
+        pub const FINE_POINTER = sys::TPP_PHYSICS_FLAG_FINE_POINTER;
+        pub const FINE_SCROLL = sys::TPP_PHYSICS_FLAG_FINE_SCROLL;
     }
 }
 
@@ -1168,15 +1177,17 @@ impl Engine {
         unsafe { sys::tpp_notify_typing_activity(self.ptr.as_ptr(), t_ns) };
     }
 
-    /// Updates held keyboard modifiers.
+    /// Updates held semantic physics flags.
     ///
-    /// Holding [`Modifiers::CTRL`], [`Modifiers::ALT`], or [`Modifiers::SUPER`] cancels active
-    /// momentum and emits [`Event::ScrollStop`] with [`ScrollStopReason::Cancelled`].
-    /// [`Modifiers::SHIFT`] does not cancel momentum.
-    pub fn set_modifiers(&mut self, modifiers: Modifiers) -> EventBatch {
+    /// Setting [`PhysicsFlags::MOMENTUM_BRAKE`] cancels active momentum (emitting
+    /// [`Event::ScrollStop`] with [`ScrollStopReason::Cancelled`]) and suppresses momentum launch
+    /// while held. Setting [`PhysicsFlags::FINE_POINTER`] scales single-finger pointer and
+    /// 3/4-finger drag deltas by `fine_pointer_scale`. Setting [`PhysicsFlags::FINE_SCROLL`]
+    /// scales active two-finger and edge scroll deltas by `fine_scroll_scale`.
+    pub fn set_physics_flags(&mut self, flags: PhysicsFlags) -> EventBatch {
         unsafe {
             Self::collect_batch(|out| {
-                sys::tpp_set_modifiers(self.ptr.as_ptr(), modifiers.bits(), out);
+                sys::tpp_set_physics_flags(self.ptr.as_ptr(), flags.bits(), out);
             })
         }
     }
@@ -1337,6 +1348,40 @@ mod tests {
             default_cfg.scroll_friction_smooth_tau_s,
             DEFAULT_FRICTION_SMOOTH_TAU_S
         );
+        assert_eq!(default_cfg.fine_pointer_scale, DEFAULT_FINE_SCALE);
+        assert_eq!(default_cfg.fine_scroll_scale, DEFAULT_FINE_SCALE);
+
+        let min_fine_cfg = Config {
+            fine_pointer_scale: MIN_FINE_SCALE,
+            fine_scroll_scale: MIN_FINE_SCALE,
+            ..default_cfg
+        };
+        assert!(min_fine_cfg.is_valid());
+        let max_fine_cfg = Config {
+            fine_pointer_scale: MAX_FINE_SCALE,
+            fine_scroll_scale: MAX_FINE_SCALE,
+            ..default_cfg
+        };
+        assert!(max_fine_cfg.is_valid());
+        for bad_fine in [
+            0.0,
+            MIN_FINE_SCALE - 0.01,
+            MAX_FINE_SCALE + 0.01,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+        ] {
+            assert!(!Config {
+                fine_pointer_scale: bad_fine,
+                ..default_cfg
+            }
+            .is_valid());
+            assert!(!Config {
+                fine_scroll_scale: bad_fine,
+                ..default_cfg
+            }
+            .is_valid());
+        }
 
         let zero_friction_cfg = Config {
             scroll_friction_smooth_tau_s: 0.0,
@@ -1418,6 +1463,8 @@ mod tests {
 
         let valid_cfg = Config {
             pointer_scale: 1.5,
+            fine_pointer_scale: 0.3,
+            fine_scroll_scale: 0.5,
             natural_scroll: false,
             multifinger_drag_timeout_s: 0.4,
             pointer_touchdown_mm: 0.45,
@@ -1445,7 +1492,7 @@ mod tests {
     }
 
     #[test]
-    fn enums_modifiers_and_inline_batch_contract() {
+    fn enums_physics_flags_and_inline_batch_contract() {
         assert_eq!(MAX_CONTACTS, sys::TPP_MAX_CONTACTS);
 
         let all_states = [
@@ -1653,25 +1700,28 @@ mod tests {
         assert_eq!(ScrollStopReason::Cancelled.as_str(), "cancelled");
         assert_eq!(ScrollStopReason::TouchCaught.to_string(), "touch_caught");
 
-        assert_eq!(Modifiers::default(), Modifiers::NONE);
-        assert!(Modifiers::NONE.is_empty());
-        assert_eq!(Modifiers::NONE.bits(), 0);
-        assert_eq!(Modifiers::from_bits(u32::MAX), Modifiers::ALL);
-        assert_eq!(!Modifiers::NONE, Modifiers::ALL);
+        assert_eq!(PhysicsFlags::default(), PhysicsFlags::NONE);
+        assert!(PhysicsFlags::NONE.is_empty());
+        assert_eq!(PhysicsFlags::NONE.bits(), 0);
+        assert_eq!(PhysicsFlags::from_bits(u32::MAX), PhysicsFlags::ALL);
+        assert_eq!(!PhysicsFlags::NONE, PhysicsFlags::ALL);
 
-        let mut mods = Modifiers::SHIFT;
-        mods |= Modifiers::CTRL;
-        assert_eq!(mods, Modifiers::SHIFT | Modifiers::CTRL);
-        assert!(!mods.is_empty());
-        assert!(mods.contains(Modifiers::SHIFT));
-        assert!(mods.contains(Modifiers::CTRL));
-        assert_eq!(mods & Modifiers::CTRL, Modifiers::CTRL);
-        assert_eq!(mods & Modifiers::ALT, Modifiers::NONE);
-        assert_eq!(mods.bits(), sys::TPP_MOD_SHIFT | sys::TPP_MOD_CTRL);
-        assert_eq!(!!mods, mods);
-        assert_eq!(mods | !mods, Modifiers::ALL);
-        mods &= !Modifiers::CTRL;
-        assert_eq!(mods, Modifiers::SHIFT);
+        let mut flags = PhysicsFlags::FINE_POINTER;
+        flags |= PhysicsFlags::MOMENTUM_BRAKE;
+        assert_eq!(flags, PhysicsFlags::FINE_POINTER | PhysicsFlags::MOMENTUM_BRAKE);
+        assert!(!flags.is_empty());
+        assert!(flags.contains(PhysicsFlags::FINE_POINTER));
+        assert!(flags.contains(PhysicsFlags::MOMENTUM_BRAKE));
+        assert_eq!(flags & PhysicsFlags::MOMENTUM_BRAKE, PhysicsFlags::MOMENTUM_BRAKE);
+        assert_eq!(flags & PhysicsFlags::FINE_SCROLL, PhysicsFlags::NONE);
+        assert_eq!(
+            flags.bits(),
+            sys::TPP_PHYSICS_FLAG_FINE_POINTER | sys::TPP_PHYSICS_FLAG_MOMENTUM_BRAKE
+        );
+        assert_eq!(!!flags, flags);
+        assert_eq!(flags | !flags, PhysicsFlags::ALL);
+        flags &= !PhysicsFlags::MOMENTUM_BRAKE;
+        assert_eq!(flags, PhysicsFlags::FINE_POINTER);
 
         assert_eq!(ContactFlags::from_bits(u32::MAX), ContactFlags::ALL);
         assert_eq!(!ContactFlags::NONE, ContactFlags::ALL);
@@ -1901,10 +1951,13 @@ mod tests {
         }
         assert!(eng.need_vsync_tick());
         eng.notify_typing_activity(v);
-        observe(eng.set_modifiers(Modifiers::SHIFT));
+        observe(eng.set_physics_flags(PhysicsFlags::FINE_POINTER | PhysicsFlags::FINE_SCROLL));
+        assert!(eng.need_vsync_tick());
+        observe(eng.set_physics_flags(PhysicsFlags::MOMENTUM_BRAKE));
+        assert!(!eng.need_vsync_tick());
+        observe(eng.set_physics_flags(PhysicsFlags::NONE));
         observe(eng.notify_focus_changed());
         assert!(!eng.need_vsync_tick());
-        observe(eng.set_modifiers(Modifiers::NONE));
 
         // 3. GestureSwipeBegin/Update/End via 3-finger move + set_config + reset.
         let _ = eng.set_config(Config::default()).expect("default config");

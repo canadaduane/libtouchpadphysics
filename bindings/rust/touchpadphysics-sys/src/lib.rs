@@ -14,6 +14,9 @@ pub const TPP_MAX_TOUCHDOWN_MM: f64 = 5.0;
 pub const TPP_MAX_REVERSAL_CUSHION_MM: f64 = 1.0;
 pub const TPP_DEFAULT_FRICTION_SMOOTH_TAU_S: f64 = 0.035;
 pub const TPP_MAX_FRICTION_SMOOTH_TAU_S: f64 = 0.100;
+pub const TPP_DEFAULT_FINE_SCALE: f64 = 0.25;
+pub const TPP_MIN_FINE_SCALE: f64 = 0.1;
+pub const TPP_MAX_FINE_SCALE: f64 = 10.0;
 
 pub const TPP_BTN_LEFT: u32 = 0x110;
 pub const TPP_BTN_RIGHT: u32 = 0x111;
@@ -186,11 +189,12 @@ pub const TPP_SCROLL_STOP_NATURAL: u32 = 0;
 pub const TPP_SCROLL_STOP_TOUCH_CAUGHT: u32 = 1;
 pub const TPP_SCROLL_STOP_CANCELLED: u32 = 2;
 
-pub const TPP_MOD_NONE: u32 = 0;
-pub const TPP_MOD_CTRL: u32 = 1 << 0;
-pub const TPP_MOD_ALT: u32 = 1 << 1;
-pub const TPP_MOD_SUPER: u32 = 1 << 2;
-pub const TPP_MOD_SHIFT: u32 = 1 << 3;
+pub const TPP_PHYSICS_FLAG_NONE: u32 = 0;
+pub const TPP_PHYSICS_FLAG_MOMENTUM_BRAKE: u32 = 1 << 0;
+pub const TPP_PHYSICS_FLAG_FINE_POINTER: u32 = 1 << 1;
+pub const TPP_PHYSICS_FLAG_FINE_SCROLL: u32 = 1 << 2;
+pub const TPP_PHYSICS_FLAGS_MASK: u32 =
+    TPP_PHYSICS_FLAG_MOMENTUM_BRAKE | TPP_PHYSICS_FLAG_FINE_POINTER | TPP_PHYSICS_FLAG_FINE_SCROLL;
 
 pub const TPP_DRAG_LOCK_NONE: u32 = 0;
 pub const TPP_DRAG_LOCK_TIMEOUT: u32 = 1;
@@ -244,6 +248,8 @@ pub struct tpp_device_info_t {
 pub struct tpp_config_t {
     pub pointer_scale: f64,
     pub scroll_scale: f64,
+    pub fine_pointer_scale: f64,
+    pub fine_scroll_scale: f64,
     pub dwt_timeout_s: f64,
     pub tap_drag_timeout_s: f64,
     pub tap_drag_lock_timeout_s: f64,
@@ -731,9 +737,9 @@ extern "C" {
 
     pub fn tpp_notify_typing_activity(eng: *mut tpp_engine_t, t_ns: u64);
 
-    pub fn tpp_set_modifiers(
+    pub fn tpp_set_physics_flags(
         eng: *mut tpp_engine_t,
-        modifiers: u32,
+        flags: u32,
         out: *mut tpp_event_batch_t,
     ) -> bool;
 
@@ -863,6 +869,8 @@ mod tests {
             rust_abi_field!(tpp_device_info_t, firmware_deadband_mm),
             rust_abi_field!(tpp_config_t, pointer_scale),
             rust_abi_field!(tpp_config_t, scroll_scale),
+            rust_abi_field!(tpp_config_t, fine_pointer_scale),
+            rust_abi_field!(tpp_config_t, fine_scroll_scale),
             rust_abi_field!(tpp_config_t, dwt_timeout_s),
             rust_abi_field!(tpp_config_t, tap_drag_timeout_s),
             rust_abi_field!(tpp_config_t, tap_drag_lock_timeout_s),
@@ -1148,11 +1156,11 @@ mod tests {
             rust_abi_u64!(TPP_SCROLL_STOP_NATURAL),
             rust_abi_u64!(TPP_SCROLL_STOP_TOUCH_CAUGHT),
             rust_abi_u64!(TPP_SCROLL_STOP_CANCELLED),
-            rust_abi_u64!(TPP_MOD_NONE),
-            rust_abi_u64!(TPP_MOD_CTRL),
-            rust_abi_u64!(TPP_MOD_ALT),
-            rust_abi_u64!(TPP_MOD_SUPER),
-            rust_abi_u64!(TPP_MOD_SHIFT),
+            rust_abi_u64!(TPP_PHYSICS_FLAG_NONE),
+            rust_abi_u64!(TPP_PHYSICS_FLAG_MOMENTUM_BRAKE),
+            rust_abi_u64!(TPP_PHYSICS_FLAG_FINE_POINTER),
+            rust_abi_u64!(TPP_PHYSICS_FLAG_FINE_SCROLL),
+            rust_abi_u64!(TPP_PHYSICS_FLAGS_MASK),
             rust_abi_u64!(TPP_DRAG_LOCK_NONE),
             rust_abi_u64!(TPP_DRAG_LOCK_TIMEOUT),
             rust_abi_u64!(TPP_DRAG_LOCK_STICKY),
@@ -1279,6 +1287,9 @@ mod tests {
             rust_abi_f64!(TPP_MAX_REVERSAL_CUSHION_MM),
             rust_abi_f64!(TPP_DEFAULT_FRICTION_SMOOTH_TAU_S),
             rust_abi_f64!(TPP_MAX_FRICTION_SMOOTH_TAU_S),
+            rust_abi_f64!(TPP_DEFAULT_FINE_SCALE),
+            rust_abi_f64!(TPP_MIN_FINE_SCALE),
+            rust_abi_f64!(TPP_MAX_FINE_SCALE),
         ];
 
         let mut c_f64_len = 0usize;

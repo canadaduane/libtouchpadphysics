@@ -25,6 +25,9 @@ extern "C" {
 #define TPP_MAX_REVERSAL_CUSHION_MM       1.0
 #define TPP_DEFAULT_FRICTION_SMOOTH_TAU_S 0.035 /* default active-scroll stick-slip smoother tau (s) */
 #define TPP_MAX_FRICTION_SMOOTH_TAU_S     0.100 /* max scroll_friction_smooth_tau_s (s) */
+#define TPP_DEFAULT_FINE_SCALE            0.25  /* default fine-pointer and fine-scroll multiplier */
+#define TPP_MIN_FINE_SCALE                0.1   /* min fine_pointer_scale and fine_scroll_scale */
+#define TPP_MAX_FINE_SCALE                10.0  /* max fine_pointer_scale and fine_scroll_scale */
 
 /* Standard Linux input-event-codes button values. */
 #define TPP_BTN_LEFT   0x110U
@@ -82,6 +85,8 @@ typedef enum {
 typedef struct {
     double pointer_scale;            /* default 1.0; must be finite and > 0.0 */
     double scroll_scale;             /* default 1.0; must be finite and > 0.0 */
+    double fine_pointer_scale;       /* default 0.25; valid [TPP_MIN_FINE_SCALE, TPP_MAX_FINE_SCALE] */
+    double fine_scroll_scale;        /* default 0.25; valid [TPP_MIN_FINE_SCALE, TPP_MAX_FINE_SCALE] */
     double dwt_timeout_s;            /* quiet window after non-modifier key press (default 0.300; finite >= 0.0, 0.0 disables) */
     double tap_drag_timeout_s;       /* max gap between tap lift and re-touch to hold BTN_LEFT (default 0.180; finite >= 0.0, 0.0 disables) */
     double tap_drag_lock_timeout_s;  /* max lift gap to resume drag in TIMEOUT drag-lock (default 0.500; finite >= 0.0, 0.0 disables) */
@@ -197,16 +202,19 @@ typedef enum {
 typedef enum {
     TPP_SCROLL_STOP_NATURAL = 0,      /* lift below launch threshold or momentum decayed to rest */
     TPP_SCROLL_STOP_TOUCH_CAUGHT = 1, /* finger touchdown stopped active momentum */
-    TPP_SCROLL_STOP_CANCELLED = 2     /* modifier press, focus change, config disable, or engine reset */
+    TPP_SCROLL_STOP_CANCELLED = 2     /* momentum brake flag, focus change, config disable, or engine reset */
 } tpp_scroll_stop_reason_t;
 
 typedef enum {
-    TPP_MOD_NONE  = 0,
-    TPP_MOD_CTRL  = 1U << 0,
-    TPP_MOD_ALT   = 1U << 1,
-    TPP_MOD_SUPER = 1U << 2,
-    TPP_MOD_SHIFT = 1U << 3
-} tpp_modifier_t;
+    TPP_PHYSICS_FLAG_NONE           = 0,
+    TPP_PHYSICS_FLAG_MOMENTUM_BRAKE = 1U << 0, /* cancel coasting momentum and suppress launch */
+    TPP_PHYSICS_FLAG_FINE_POINTER   = 1U << 1, /* multiply pointer and 3/4-finger drag deltas by fine_pointer_scale */
+    TPP_PHYSICS_FLAG_FINE_SCROLL    = 1U << 2  /* multiply active 2-finger and edge scroll deltas by fine_scroll_scale */
+} tpp_physics_flags_t;
+
+#define TPP_PHYSICS_FLAGS_MASK \
+    (TPP_PHYSICS_FLAG_MOMENTUM_BRAKE | TPP_PHYSICS_FLAG_FINE_POINTER | \
+     TPP_PHYSICS_FLAG_FINE_SCROLL)
 
 typedef struct {
     double dx;                        /* Wayland logical pixels (+x right) */
@@ -323,10 +331,10 @@ TPP_API bool tpp_device_info_validate(const tpp_device_info_t *dev);
 /* Populate default high-level configuration. */
 TPP_API void tpp_config_default(tpp_config_t *cfg);
 
-/* Return true if cfg is non-NULL, scales (> 0), timeouts (>= 0), deadband targets
- * (touchdown in [0, TPP_MAX_TOUCHDOWN_MM], reversal_cushion in [0, TPP_MAX_REVERSAL_CUSHION_MM]),
- * and scroll_friction_smooth_tau_s (in [0, TPP_MAX_FRICTION_SMOOTH_TAU_S]) are finite,
- * and enum fields hold valid values.
+/* Return true if cfg is non-NULL, scales (> 0), fine scales (in [TPP_MIN_FINE_SCALE,
+ * TPP_MAX_FINE_SCALE]), timeouts (>= 0), deadband targets (touchdown in [0, TPP_MAX_TOUCHDOWN_MM],
+ * reversal_cushion in [0, TPP_MAX_REVERSAL_CUSHION_MM]), and scroll_friction_smooth_tau_s (in
+ * [0, TPP_MAX_FRICTION_SMOOTH_TAU_S]) are finite, and enum fields hold valid values.
  */
 TPP_API bool tpp_config_validate(const tpp_config_t *cfg);
 
@@ -351,8 +359,10 @@ TPP_API bool tpp_engine_set_config(tpp_engine_t *eng,
                                    const tpp_config_t *cfg,
                                    tpp_event_batch_t *out);
 
-/* Clear all active contacts, buffered frames, tap state, and momentum.
- * Call on VT switch, suspend/resume, or SYN_DROPPED.
+/* Clear all active contacts, buffered frames, tap state, momentum, and held physics flags
+ * (resetting flags to TPP_PHYSICS_FLAG_NONE so VT switch and suspend/resume fail safe).
+ * Call on VT switch, suspend/resume, or SYN_DROPPED; after SYN_DROPPED recovery, callers should
+ * re-push current seat flags via tpp_set_physics_flags().
  * Emits button release, scroll stop (CANCELLED), and gesture end (cancelled = true) events
  * into out for any active interactions before clearing state. Accepts out == NULL.
  */
@@ -385,14 +395,18 @@ TPP_API bool tpp_push_button(tpp_engine_t *eng,
  */
 TPP_API void tpp_notify_typing_activity(tpp_engine_t *eng, uint64_t t_ns);
 
-/* Update held keyboard modifiers (bitmask of tpp_modifier_t).
- * Holding TPP_MOD_CTRL, TPP_MOD_ALT, or TPP_MOD_SUPER cancels active momentum and emits
- * TPP_EVENT_SCROLL_STOP with TPP_SCROLL_STOP_CANCELLED. TPP_MOD_SHIFT does not cancel momentum.
+/* Update held semantic physics flags (bitmask of tpp_physics_flags_t; unknown bits are ignored).
+ * Setting TPP_PHYSICS_FLAG_MOMENTUM_BRAKE cancels active momentum (emitting TPP_EVENT_SCROLL_STOP
+ * with TPP_SCROLL_STOP_CANCELLED) and suppresses subsequent momentum launches while held.
+ * Setting TPP_PHYSICS_FLAG_FINE_POINTER multiplies single-finger pointer and 3/4-finger drag
+ * motion deltas by cfg.fine_pointer_scale.
+ * Setting TPP_PHYSICS_FLAG_FINE_SCROLL multiplies active two-finger and edge scroll deltas by
+ * cfg.fine_scroll_scale without altering momentum coasting or launch suppression.
  * Accepts out == NULL. Returns tpp_need_vsync_tick(eng).
  */
-TPP_API bool tpp_set_modifiers(tpp_engine_t *eng,
-                               uint32_t modifiers,
-                               tpp_event_batch_t *out);
+TPP_API bool tpp_set_physics_flags(tpp_engine_t *eng,
+                                   uint32_t flags,
+                                   tpp_event_batch_t *out);
 
 /* Cancel active momentum when pointer focus changes or a surface unmaps.
  * Emits TPP_EVENT_SCROLL_STOP with TPP_SCROLL_STOP_CANCELLED into out for the previous surface.
@@ -470,31 +484,33 @@ _Static_assert(offsetof(tpp_device_info_t, x_counts) == 32, "tpp_device_info_t.x
 _Static_assert(offsetof(tpp_device_info_t, y_counts) == 36, "tpp_device_info_t.y_counts");
 _Static_assert(offsetof(tpp_device_info_t, firmware_deadband_mm) == 40, "tpp_device_info_t.firmware_deadband_mm");
 
-_Static_assert(sizeof(tpp_config_t) == 112, "tpp_config_t size");
+_Static_assert(sizeof(tpp_config_t) == 128, "tpp_config_t size");
 _Static_assert(offsetof(tpp_config_t, pointer_scale) == 0, "tpp_config_t.pointer_scale");
 _Static_assert(offsetof(tpp_config_t, scroll_scale) == 8, "tpp_config_t.scroll_scale");
-_Static_assert(offsetof(tpp_config_t, dwt_timeout_s) == 16, "tpp_config_t.dwt_timeout_s");
-_Static_assert(offsetof(tpp_config_t, tap_drag_timeout_s) == 24, "tpp_config_t.tap_drag_timeout_s");
-_Static_assert(offsetof(tpp_config_t, tap_drag_lock_timeout_s) == 32, "tpp_config_t.tap_drag_lock_timeout_s");
-_Static_assert(offsetof(tpp_config_t, multifinger_drag_timeout_s) == 40, "tpp_config_t.multifinger_drag_timeout_s");
-_Static_assert(offsetof(tpp_config_t, pointer_touchdown_mm) == 48, "tpp_config_t.pointer_touchdown_mm");
-_Static_assert(offsetof(tpp_config_t, scroll_touchdown_mm) == 56, "tpp_config_t.scroll_touchdown_mm");
-_Static_assert(offsetof(tpp_config_t, reversal_cushion_mm) == 64, "tpp_config_t.reversal_cushion_mm");
-_Static_assert(offsetof(tpp_config_t, scroll_friction_smooth_tau_s) == 72, "tpp_config_t.scroll_friction_smooth_tau_s");
-_Static_assert(offsetof(tpp_config_t, tap_drag_lock) == 80, "tpp_config_t.tap_drag_lock");
-_Static_assert(offsetof(tpp_config_t, tap_button_map) == 84, "tpp_config_t.tap_button_map");
-_Static_assert(offsetof(tpp_config_t, click_method) == 88, "tpp_config_t.click_method");
-_Static_assert(offsetof(tpp_config_t, accel_profile) == 92, "tpp_config_t.accel_profile");
-_Static_assert(offsetof(tpp_config_t, scroll_method) == 96, "tpp_config_t.scroll_method");
-_Static_assert(offsetof(tpp_config_t, multifinger_drag) == 100, "tpp_config_t.multifinger_drag");
-_Static_assert(offsetof(tpp_config_t, natural_scroll) == 104, "tpp_config_t.natural_scroll");
-_Static_assert(offsetof(tpp_config_t, tap_to_click) == 105, "tpp_config_t.tap_to_click");
-_Static_assert(offsetof(tpp_config_t, tap_drag) == 106, "tpp_config_t.tap_drag");
-_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 107, "tpp_config_t.momentum_enabled");
-_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 108, "tpp_config_t.disable_while_typing");
-_Static_assert(offsetof(tpp_config_t, left_handed) == 109, "tpp_config_t.left_handed");
-_Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 110, "tpp_config_t.middle_button_emulation");
-_Static_assert(offsetof(tpp_config_t, pinch_enabled) == 111, "tpp_config_t.pinch_enabled");
+_Static_assert(offsetof(tpp_config_t, fine_pointer_scale) == 16, "tpp_config_t.fine_pointer_scale");
+_Static_assert(offsetof(tpp_config_t, fine_scroll_scale) == 24, "tpp_config_t.fine_scroll_scale");
+_Static_assert(offsetof(tpp_config_t, dwt_timeout_s) == 32, "tpp_config_t.dwt_timeout_s");
+_Static_assert(offsetof(tpp_config_t, tap_drag_timeout_s) == 40, "tpp_config_t.tap_drag_timeout_s");
+_Static_assert(offsetof(tpp_config_t, tap_drag_lock_timeout_s) == 48, "tpp_config_t.tap_drag_lock_timeout_s");
+_Static_assert(offsetof(tpp_config_t, multifinger_drag_timeout_s) == 56, "tpp_config_t.multifinger_drag_timeout_s");
+_Static_assert(offsetof(tpp_config_t, pointer_touchdown_mm) == 64, "tpp_config_t.pointer_touchdown_mm");
+_Static_assert(offsetof(tpp_config_t, scroll_touchdown_mm) == 72, "tpp_config_t.scroll_touchdown_mm");
+_Static_assert(offsetof(tpp_config_t, reversal_cushion_mm) == 80, "tpp_config_t.reversal_cushion_mm");
+_Static_assert(offsetof(tpp_config_t, scroll_friction_smooth_tau_s) == 88, "tpp_config_t.scroll_friction_smooth_tau_s");
+_Static_assert(offsetof(tpp_config_t, tap_drag_lock) == 96, "tpp_config_t.tap_drag_lock");
+_Static_assert(offsetof(tpp_config_t, tap_button_map) == 100, "tpp_config_t.tap_button_map");
+_Static_assert(offsetof(tpp_config_t, click_method) == 104, "tpp_config_t.click_method");
+_Static_assert(offsetof(tpp_config_t, accel_profile) == 108, "tpp_config_t.accel_profile");
+_Static_assert(offsetof(tpp_config_t, scroll_method) == 112, "tpp_config_t.scroll_method");
+_Static_assert(offsetof(tpp_config_t, multifinger_drag) == 116, "tpp_config_t.multifinger_drag");
+_Static_assert(offsetof(tpp_config_t, natural_scroll) == 120, "tpp_config_t.natural_scroll");
+_Static_assert(offsetof(tpp_config_t, tap_to_click) == 121, "tpp_config_t.tap_to_click");
+_Static_assert(offsetof(tpp_config_t, tap_drag) == 122, "tpp_config_t.tap_drag");
+_Static_assert(offsetof(tpp_config_t, momentum_enabled) == 123, "tpp_config_t.momentum_enabled");
+_Static_assert(offsetof(tpp_config_t, disable_while_typing) == 124, "tpp_config_t.disable_while_typing");
+_Static_assert(offsetof(tpp_config_t, left_handed) == 125, "tpp_config_t.left_handed");
+_Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 126, "tpp_config_t.middle_button_emulation");
+_Static_assert(offsetof(tpp_config_t, pinch_enabled) == 127, "tpp_config_t.pinch_enabled");
 
 _Static_assert(sizeof(tpp_contact_t) == 72, "tpp_contact_t size");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id");

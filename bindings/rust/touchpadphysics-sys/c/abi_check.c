@@ -15,7 +15,7 @@ TPP_ABI_ASSERT_U32_ENUM(tpp_telemetry_reason_t);
 TPP_ABI_ASSERT_U32_ENUM(tpp_phase_t);
 TPP_ABI_ASSERT_U32_ENUM(tpp_event_type_t);
 TPP_ABI_ASSERT_U32_ENUM(tpp_scroll_stop_reason_t);
-TPP_ABI_ASSERT_U32_ENUM(tpp_modifier_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_physics_flags_t);
 
 TPP_ABI_ASSERT_U32_ENUM(tpp_log_level_t);
 TPP_ABI_ASSERT_U32_ENUM(tpp_log_subsystem_t);
@@ -41,6 +41,8 @@ static const tpp_abi_field_t k_sys_abi_fields[] = {
 
     TPP_ABI_FIELD(tpp_config_t, pointer_scale),
     TPP_ABI_FIELD(tpp_config_t, scroll_scale),
+    TPP_ABI_FIELD(tpp_config_t, fine_pointer_scale),
+    TPP_ABI_FIELD(tpp_config_t, fine_scroll_scale),
     TPP_ABI_FIELD(tpp_config_t, dwt_timeout_s),
     TPP_ABI_FIELD(tpp_config_t, tap_drag_timeout_s),
     TPP_ABI_FIELD(tpp_config_t, tap_drag_lock_timeout_s),
@@ -374,11 +376,11 @@ static const tpp_abi_u64_const_t k_sys_abi_u64_consts[] = {
     TPP_ABI_U64(TPP_SCROLL_STOP_TOUCH_CAUGHT),
     TPP_ABI_U64(TPP_SCROLL_STOP_CANCELLED),
 
-    TPP_ABI_U64(TPP_MOD_NONE),
-    TPP_ABI_U64(TPP_MOD_CTRL),
-    TPP_ABI_U64(TPP_MOD_ALT),
-    TPP_ABI_U64(TPP_MOD_SUPER),
-    TPP_ABI_U64(TPP_MOD_SHIFT),
+    TPP_ABI_U64(TPP_PHYSICS_FLAG_NONE),
+    TPP_ABI_U64(TPP_PHYSICS_FLAG_MOMENTUM_BRAKE),
+    TPP_ABI_U64(TPP_PHYSICS_FLAG_FINE_POINTER),
+    TPP_ABI_U64(TPP_PHYSICS_FLAG_FINE_SCROLL),
+    TPP_ABI_U64(TPP_PHYSICS_FLAGS_MASK),
 
     TPP_ABI_U64(TPP_DRAG_LOCK_NONE),
     TPP_ABI_U64(TPP_DRAG_LOCK_TIMEOUT),
@@ -514,6 +516,9 @@ static const tpp_abi_f64_const_t k_sys_abi_f64_consts[] = {
     TPP_ABI_F64(TPP_MAX_REVERSAL_CUSHION_MM),
     TPP_ABI_F64(TPP_DEFAULT_FRICTION_SMOOTH_TAU_S),
     TPP_ABI_F64(TPP_MAX_FRICTION_SMOOTH_TAU_S),
+    TPP_ABI_F64(TPP_DEFAULT_FINE_SCALE),
+    TPP_ABI_F64(TPP_MIN_FINE_SCALE),
+    TPP_ABI_F64(TPP_MAX_FINE_SCALE),
 };
 
 const tpp_abi_field_t *tpp_rust_sys_abi_fields(size_t *count_out) {

@@ -57,7 +57,7 @@ struct tpp_engine {
     int32_t active_gesture_fingers;
     double last_pinch_scale;
 
-    uint32_t modifiers;
+    uint32_t physics_flags;
     bool has_last_key;
     uint64_t last_key_ns;
     bool dwt_suppressed;
@@ -200,12 +200,38 @@ static tpp_telemetry_cache_entry_t *telemetry_cache_get_or_alloc(tpp_engine_t *e
     return entry;
 }
 
-static bool has_cancel_modifiers(uint32_t modifiers) {
-    return (modifiers & (TPP_MOD_CTRL | TPP_MOD_ALT | TPP_MOD_SUPER)) != 0U;
+static bool has_momentum_brake(uint32_t flags) {
+    return (flags & TPP_PHYSICS_FLAG_MOMENTUM_BRAKE) != 0U;
+}
+
+static bool has_fine_pointer(uint32_t flags) {
+    return (flags & TPP_PHYSICS_FLAG_FINE_POINTER) != 0U;
+}
+
+static bool has_fine_scroll(uint32_t flags) {
+    return (flags & TPP_PHYSICS_FLAG_FINE_SCROLL) != 0U;
 }
 
 static bool momentum_allowed(const tpp_engine_t *engine) {
-    return engine->cfg.momentum_enabled && !has_cancel_modifiers(engine->modifiers);
+    return engine->cfg.momentum_enabled && !has_momentum_brake(engine->physics_flags);
+}
+
+static bool is_valid_fine_scale(double value) {
+    return isfinite(value) &&
+           value >= TPP_MIN_FINE_SCALE &&
+           value <= TPP_MAX_FINE_SCALE;
+}
+
+static double effective_pointer_scale(const tpp_engine_t *engine) {
+    return has_fine_pointer(engine->physics_flags)
+        ? (engine->cfg.pointer_scale * engine->cfg.fine_pointer_scale)
+        : engine->cfg.pointer_scale;
+}
+
+static double effective_active_scroll_scale(const tpp_engine_t *engine) {
+    return has_fine_scroll(engine->physics_flags)
+        ? (engine->cfg.scroll_scale * engine->cfg.fine_scroll_scale)
+        : engine->cfg.scroll_scale;
 }
 
 static bool is_dwt_window_active(const tpp_engine_t *engine, uint64_t t_ns) {
@@ -500,14 +526,15 @@ static void end_active_gesture(tpp_engine_t *engine, bool cancelled, tpp_event_b
 static void record_and_emit_scroll(tpp_engine_t *engine,
                                    double model_dx_pt,
                                    double model_dy_pt,
+                                   double scroll_scale,
                                    tpp_phase_t scroll_phase,
                                    tpp_phase_t momentum_phase,
                                    tpp_event_batch_t *out) {
     /* Wayland wl_pointer::axis uses +y = scroll down and +x = scroll right.
      * physics_model outputs +dy_pt for scroll up and +dx_pt for content right (viewport left).
      */
-    double wayland_dx = -model_dx_pt * engine->cfg.scroll_scale;
-    double wayland_dy = -model_dy_pt * engine->cfg.scroll_scale;
+    double wayland_dx = -model_dx_pt * scroll_scale;
+    double wayland_dy = -model_dy_pt * scroll_scale;
     if (wayland_dx != 0.0) {
         engine->open_scroll_axes |= TPP_SCROLL_AXIS_X;
     }
@@ -809,13 +836,15 @@ static void feed_contact_frame(tpp_engine_t *engine,
     apply_multifinger_drag_event(
         engine, t_ns, (tpp_multifinger_drag_event_t)model_out.multifinger_drag_event, out);
 
+    double ptr_scale = effective_pointer_scale(engine);
     batch_emit_pointer_motion(engine, out,
-                              model_out.ptr_dx_pt * engine->cfg.pointer_scale,
-                              model_out.ptr_dy_pt * engine->cfg.pointer_scale);
+                              model_out.ptr_dx_pt * ptr_scale,
+                              model_out.ptr_dy_pt * ptr_scale);
 
     record_and_emit_scroll(engine,
                            model_out.scroll_dx_pt,
                            model_out.scroll_dy_pt,
+                           effective_active_scroll_scale(engine),
                            map_model_phase((tpp_model_phase_t)model_out.scroll_phase),
                            touch_caught ? TPP_PHASE_NONE
                                         : map_model_phase((tpp_model_phase_t)model_out.momentum_phase),
@@ -823,7 +852,7 @@ static void feed_contact_frame(tpp_engine_t *engine,
 
     if (engine->open_scroll_axes != 0U) {
         tpp_scroll_stop_reason_t reason =
-            has_cancel_modifiers(engine->modifiers)
+            has_momentum_brake(engine->physics_flags)
                 ? TPP_SCROLL_STOP_CANCELLED
                 : TPP_SCROLL_STOP_NATURAL;
         emit_scroll_stop_if_ended(engine, out, reason);
@@ -903,6 +932,8 @@ void tpp_config_default(tpp_config_t *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     cfg->pointer_scale = 1.0;
     cfg->scroll_scale = 1.0;
+    cfg->fine_pointer_scale = TPP_DEFAULT_FINE_SCALE;
+    cfg->fine_scroll_scale = TPP_DEFAULT_FINE_SCALE;
     cfg->dwt_timeout_s = 0.300;
     cfg->tap_drag_timeout_s = 0.180;
     cfg->tap_drag_lock_timeout_s = 0.500;
@@ -931,6 +962,8 @@ bool tpp_config_validate(const tpp_config_t *cfg) {
     if (!cfg) return false;
     if (!isfinite(cfg->pointer_scale) || cfg->pointer_scale <= 0.0) return false;
     if (!isfinite(cfg->scroll_scale) || cfg->scroll_scale <= 0.0) return false;
+    if (!is_valid_fine_scale(cfg->fine_pointer_scale)) return false;
+    if (!is_valid_fine_scale(cfg->fine_scroll_scale)) return false;
     if (!isfinite(cfg->dwt_timeout_s) || cfg->dwt_timeout_s < 0.0) return false;
     if (!isfinite(cfg->tap_drag_timeout_s) || cfg->tap_drag_timeout_s < 0.0) return false;
     if (!isfinite(cfg->tap_drag_lock_timeout_s) || cfg->tap_drag_lock_timeout_s < 0.0) return false;
@@ -1069,7 +1102,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
     tpp_params_t saved_params = engine->model.params;
     engine->last_n_contacts = 0;
     engine->prev_fed_n_contacts = 0;
-    engine->modifiers = TPP_MOD_NONE;
+    engine->physics_flags = TPP_PHYSICS_FLAG_NONE;
     engine->has_last_key = false;
     engine->last_key_ns = 0;
     engine->dwt_suppressed = false;
@@ -1210,15 +1243,16 @@ void tpp_notify_typing_activity(tpp_engine_t *engine, uint64_t t_ns) {
     engine->last_key_ns = t_ns;
 }
 
-bool tpp_set_modifiers(tpp_engine_t *engine,
-                       uint32_t modifiers,
-                       tpp_event_batch_t *out) {
+bool tpp_set_physics_flags(tpp_engine_t *engine,
+                           uint32_t flags,
+                           tpp_event_batch_t *out) {
     batch_begin(engine, out, 0ULL);
     if (!engine) return false;
 
-    engine->modifiers = modifiers;
+    uint32_t masked = flags & TPP_PHYSICS_FLAGS_MASK;
+    engine->physics_flags = masked;
     tpp_model_set_momentum_enabled(&engine->model, momentum_allowed(engine));
-    if (has_cancel_modifiers(modifiers)) {
+    if (has_momentum_brake(masked)) {
         cancel_momentum_external(engine, 0ULL, out);
     }
 
@@ -1286,6 +1320,7 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
         record_and_emit_scroll(engine,
                                model_out.scroll_dx_pt,
                                model_out.scroll_dy_pt,
+                               engine->cfg.scroll_scale,
                                TPP_PHASE_NONE,
                                map_model_phase((tpp_model_phase_t)model_out.momentum_phase),
                                out);

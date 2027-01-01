@@ -130,7 +130,7 @@ Trace files are designed to be safe to share on issue trackers.
 | Touchpad contact coordinates, states, ellipses, and button transitions (`evdev_frame`) | Keyboard keycodes, keysyms, or typed characters |
 | Raw 2D capacitance grids and demanded target coordinates (`heatmap_frame`) | Window titles, application names, or Wayland surface IDs |
 | Monotonic timestamps of typing bursts (`typing`) and focus changes (`focus_changed`) | Clipboard contents or screen contents |
-| Modifier bitmask (`Ctrl`, `Alt`, `Super`, `Shift`) | File paths from socket input |
+| Semantic physics flags bitmask (`momentum_brake`, `fine_pointer`, `fine_scroll`) | File paths from socket input |
 | Device dimensions, active `tpp_config_t`, emitted Wayland deltas, and decision logs | Network or user account data |
 
 ---
