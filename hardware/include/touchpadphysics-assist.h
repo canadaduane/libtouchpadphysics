@@ -69,7 +69,7 @@ typedef struct {
     uint32_t n_targets;                               /* demanded targets snapshotted for this read */
     uint32_t n_blobs;                                 /* segmented blobs */
     uint32_t n_matched;                               /* targets matched to segmented blobs */
-    bool is_reprobe;                                  /* true when triggered by idle reprobe */
+    bool is_reprobe;                                  /* true when triggered by periodic stall-recovery reprobe */
     uint8_t reserved[3];                              /* always 0 */
     tpp_telemetry_target_t targets[TPP_MAX_CONTACTS]; /* 480 bytes: exact worker demand snapshot */
     int16_t cells[TPP_HEATMAP_MAX_CELLS];             /* 4096 bytes: row-major capacitance deltas */
@@ -139,7 +139,10 @@ TPP_API const char *tpp_assist_driver_name(const tpp_assist_t *assist);
 /* Return the attached hardware sensor's reported firmware deadband in mm, or 0.0 if none. */
 TPP_API double tpp_assist_firmware_deadband_mm(const tpp_assist_t *assist);
 
-/* Return a readable eventfd (or -1 if unavailable) signaled whenever new telemetry is ready. */
+/* Return a readable eventfd (or -1 if unavailable) signaled when new telemetry is ready,
+ * consecutive read errors enter backoff, a filtered log record or raw heatmap frame is
+ * enqueued, or a partial poll or drain leaves unread items.
+ */
 TPP_API int tpp_assist_get_notify_fd(const tpp_assist_t *assist);
 
 /* Query the driver's current observed p95 latency and budget margin for tpp_engine_set_telemetry_latency(). */
@@ -152,7 +155,10 @@ TPP_API void tpp_assist_update_demand(tpp_assist_t *assist,
                                       uint64_t now_ns,
                                       const tpp_telemetry_demand_t *demand);
 
-/* Drain ready telemetry items and clear the notify_fd. Returns number of items written. */
+/* Drain ready telemetry items and clear notify_fd. Returns number of items written
+ * (or 0 if assist or out_items is NULL, or max_items <= 0). Re-signals notify_fd if
+ * unread telemetry items remain after a partial poll.
+ */
 TPP_API int tpp_assist_poll(tpp_assist_t *assist,
                             tpp_contact_telemetry_t *out_items,
                             int max_items);
@@ -162,7 +168,9 @@ TPP_API void tpp_assist_pause(tpp_assist_t *assist);
 TPP_API void tpp_assist_resume(tpp_assist_t *assist);
 TPP_API void tpp_assist_reset(tpp_assist_t *assist);
 
-/* Configure structured pull-based diagnostic logging on the assist worker (default: TPP_LOG_OFF). */
+/* Configure structured pull-based diagnostic logging on the assist worker (default: TPP_LOG_OFF).
+ * Levels above TPP_LOG_TRACE clamp to TPP_LOG_OFF; subsystem_mask is masked to TPP_LOG_SUBSYS_ALL.
+ */
 TPP_API void tpp_assist_set_log_filter(tpp_assist_t *assist,
                                        uint32_t level,
                                        uint32_t subsystem_mask);
@@ -171,6 +179,8 @@ TPP_API void tpp_assist_set_log_filter(tpp_assist_t *assist,
  * Canonical notify_fd wakeup order: tpp_assist_poll() -> tpp_assist_get_latency() ->
  * tpp_assist_drain_logs() -> tpp_assist_drain_raw_frames().
  * Re-signals notify_fd if unread log records remain after a partial drain.
+ * Passing assist == NULL, out_records == NULL, or max_records == 0 is a no-op that returns 0
+ * without mutating buffered entries and writes *dropped_out = 0 when dropped_out != NULL.
  */
 TPP_API uint32_t tpp_assist_drain_logs(tpp_assist_t *assist,
                                        tpp_log_record_t *out_records,
@@ -187,6 +197,9 @@ TPP_API bool tpp_assist_set_raw_capture(tpp_assist_t *assist, bool enabled);
  * Canonical notify_fd wakeup order: tpp_assist_poll() -> tpp_assist_get_latency() ->
  * tpp_assist_drain_logs() -> tpp_assist_drain_raw_frames().
  * Re-signals notify_fd if unread frames remain after a partial drain.
+ * Passing assist == NULL, out_frames == NULL, or max_frames == 0 (or calling while capture
+ * is disabled) is a no-op that returns 0 without mutating buffered frames and writes
+ * *dropped_out = 0 when dropped_out != NULL.
  */
 TPP_API uint32_t tpp_assist_drain_raw_frames(tpp_assist_t *assist,
                                              tpp_assist_heatmap_frame_t *out_frames,

@@ -1,6 +1,6 @@
 # Optional WebKitGTK and GTK 3 scroll shim (`libtpp_gtk_scroll_shim.so`)
 
-When a Wayland compositor running `libtouchpadphysics` emits `WL_POINTER_AXIS_SOURCE_FINGER` and `wl_pointer::axis_stop`, GTK 4, Qt, Iced, GPUI, and Firefox/Gecko receive 1:1 smooth scrolling. Two GTK-family layers still double up on the compositor scroll stream:
+When a Wayland compositor running `libtouchpadphysics` emits `WL_POINTER_AXIS_SOURCE_FINGER` and `wl_pointer::axis_stop`, GTK 4, Qt, Iced, GPUI, and Firefox/Gecko receive 1:1 smooth scrolling. Three GTK-family layers still double up on the compositor scroll stream:
 
 - **WebKit2GTK 4.x (GTK 3, used by Wails and Tauri apps such as Aerion and Nuclear):** `libgdk-3.so.0` divides `wl_pointer::axis` by `10.0`, then `libwebkit2gtk-4.1.so.0` multiplies touchpad smooth deltas by a hardcoded `40.0f` (`Scrollbar::pixelsPerLineStep()`), producing a `4x` speed multiplier. On `wl_pointer::axis_stop`, `gdk_event_is_scroll_stop_event` starts `ScrollAnimationKinetic`, which ignores `zwp_pointer_gesture_hold_v1` cancellation.
 - **WebKitGTK 6.0 (GTK 4):** Already consumes `GDK_SCROLL_UNIT_SURFACE` at 1:1 (no `4x` scaling), but still launches `ScrollAnimationKinetic` on `gdk_scroll_event_is_stop`.
@@ -63,6 +63,8 @@ Quit any running instance (`flatpak kill io.github.hkdb.Aerion`) before relaunch
 
 ## Environment variables
 
-- `TPP_GTK_SCROLL_PROFILE=<name>`: Explicitly select a policy (`webkit2gtk-4`, `webkitgtk-6`, `gtk3`, `gecko`, or `off` to disable the shim). Gecko processes (`libxul.so` / `XRE_main`) always stay pass-through even when this variable is set.
-- `TPP_GTK_SCROLL_SCALE=<float>`: Override the GTK 3 touchpad scroll multiplier using a plain dot-decimal number in `(0.0, 100.0]` (locale-independent, default `0.25` for `webkit2gtk-4`). Never overrides Gecko.
-- `TPP_GTK_SCROLL_KEEP_STOP=1`: Keep `gdk_event_is_scroll_stop_event` and `gdk_scroll_event_is_stop` enabled. Useful if a WebKitGTK browser relies on two-finger horizontal history swipe gestures, which also inspect scroll-stop events.
+All three environment variables are snapshotted once at process startup.
+
+- `TPP_GTK_SCROLL_PROFILE=<name>`: Explicitly select a policy (`webkit2gtk-4`, `webkitgtk-6`, `gtk3`, `gecko`, or `off` to disable the shim). Unknown or overlong (`>= 64`-byte) values fail closed and disable the shim. Gecko processes (`libxul.so` / `XRE_main`) always stay pass-through even when this variable is set.
+- `TPP_GTK_SCROLL_SCALE=<float>`: Override the GTK 3 touchpad scroll multiplier using a plain dot-decimal number in `(0.0, 100.0]` (locale-independent, default `0.25` for `webkit2gtk-4`). Takes effect only when a non-Gecko policy is active (for example, on plain GTK 3 it requires `TPP_GTK_SCROLL_PROFILE=gtk3`). Never overrides Gecko.
+- `TPP_GTK_SCROLL_KEEP_STOP=1`: Set to `1` or `true` to keep `gdk_event_is_scroll_stop_event` and `gdk_scroll_event_is_stop` enabled. Useful if a WebKitGTK browser relies on two-finger horizontal history swipe gestures, which also inspect scroll-stop events.

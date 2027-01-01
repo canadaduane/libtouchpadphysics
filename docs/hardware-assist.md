@@ -94,7 +94,7 @@ Compositors integrate `libtouchpadphysics-hardware` through five narrow calls on
 4. **Sync VT switch, suspend/resume, and resets.**
    - On VT switch away or suspend: call `tpp_engine_set_telemetry_latency(eng, 0, 0)` and `tpp_assist_pause(assist)` (waits for any in-flight read and closes the `hidraw` fd).
    - On VT resume or wake: call `tpp_assist_resume(assist)` (reopens `hidraw`, re-initializes SRAM dimensions, and clears error backoff), sync `tpp_assist_get_latency()` back to the engine, and drain any resume error logs.
-   - On `SYN_DROPPED` or touchpad disable: call `tpp_assist_reset(assist)` alongside `tpp_engine_reset()` (unread logs stay preserved across reset).
+   - On `SYN_DROPPED` or touchpad disable: call `tpp_assist_reset(assist)` alongside `tpp_engine_reset()` (unread logs and raw frames stay preserved across reset).
 5. **Destroy on detach.** Remove the `notify_fd` event-loop source before calling `tpp_assist_destroy(assist)` (which joins the worker thread and closes `notify_fd` and `hidraw`).
 
 ---
@@ -121,7 +121,7 @@ hardware/
     touchpadphysics-heatmap.h   # Shared pure C11 2D capacitance heatmap segmentation and geometric matcher
     touchpadphysics-assist.h    # Shared timing tracker, options, and generic probe/poll API
   src/
-    assist_internal.h           # Internal tpp_assist_driver_ops_t vtable
+    assist_internal.h           # Internal tpp_assist_driver_ops_t vtable and shared log/raw sinks (reuses src/log_internal.h)
     assist_raw_ring.h           # Pure lazy 16-slot raw heatmap ring buffer
     heatmap_internal.h          # Shared pure grid-index clamping helpers
     heatmap.c                   # Reusable across any capacitive heatmap touchpad
