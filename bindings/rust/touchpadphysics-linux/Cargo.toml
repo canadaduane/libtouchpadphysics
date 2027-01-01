@@ -1,0 +1,19 @@
+[package]
+name = "touchpadphysics-linux"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.79"
+license = "MIT"
+description = "Linux single-fd epoll runtime wrapper for libtouchpadphysics"
+
+[features]
+default = ["hardware-assist"]
+hardware-assist = ["dep:touchpadphysics-hardware"]
+
+[dependencies]
+touchpadphysics = { path = "../touchpadphysics" }
+touchpadphysics-sys = { path = "../touchpadphysics-sys" }
+touchpadphysics-hardware = { path = "../touchpadphysics-hardware", optional = true }
+
+[build-dependencies]
+cc = "1"

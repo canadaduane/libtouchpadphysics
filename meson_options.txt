@@ -10,3 +10,15 @@ option(
   value : true,
   description : 'Build optional libtouchpadphysics-hardware sensor assist library',
 )
+option(
+  'linux_runtime',
+  type : 'boolean',
+  value : true,
+  description : 'Build optional libtouchpadphysics-linux single-fd epoll runtime library',
+)
+option(
+  'trace_recorder',
+  type : 'boolean',
+  value : true,
+  description : 'Build optional libtouchpadphysics-trace OS-independent JSONL trace library',
+)

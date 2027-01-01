@@ -196,6 +196,127 @@ if get_option('hardware_assist')
   test('hardware_pixart_protocol', test_pixart_protocol)
 endif
 
+if get_option('linux_runtime') and host_machine.system() == 'linux'
+  linux_inc_dir = include_directories('linux/include')
+  linux_src_dir = include_directories('linux/src')
+  linux_sources = files(
+    'linux/src/linux_logic.c',
+    'linux/src/linux_device.c',
+  )
+  linux_c_args = lib_c_args
+  linux_inc_dirs = [inc_dir, src_dir, linux_inc_dir]
+  linux_deps = [libtouchpadphysics_dep, m_dep]
+  linux_pkg_requires = [libtouchpadphysics]
+  linux_test_static_libs = [libtouchpadphysics.get_static_lib()]
+  linux_test_deps = [m_dep]
+
+  if get_option('hardware_assist')
+    linux_c_args += ['-DTPP_LINUX_HAS_HARDWARE_ASSIST=1']
+    linux_inc_dirs += [hw_inc_dir]
+    linux_deps += [declare_dependency(link_with : libtouchpadphysics_hardware.get_shared_lib())]
+    linux_pkg_requires += [libtouchpadphysics_hardware]
+    linux_test_static_libs += [libtouchpadphysics_hardware.get_static_lib()]
+    linux_test_deps += [threads_dep]
+  else
+    linux_c_args += ['-DTPP_LINUX_HAS_HARDWARE_ASSIST=0']
+  endif
+
+  libtouchpadphysics_linux = both_libraries(
+    'touchpadphysics-linux',
+    linux_sources,
+    include_directories : linux_inc_dirs,
+    c_args : linux_c_args,
+    dependencies : linux_deps,
+    version : meson.project_version(),
+    soversion : '0',
+    install : true,
+  )
+
+  install_headers(
+    'linux/include/touchpadphysics-linux.h',
+  )
+
+  pkg.generate(
+    libtouchpadphysics_linux,
+    name : 'touchpadphysics-linux',
+    filebase : 'touchpadphysics-linux',
+    requires : linux_pkg_requires,
+    description : 'Optional Linux single-fd epoll runtime for libtouchpadphysics',
+    url : 'https://linuxtouchpad.org',
+  )
+
+  test_linux_device = executable(
+    'test_linux_device',
+    files('tests/test_linux_device.c'),
+    include_directories : linux_inc_dirs + [linux_src_dir],
+    link_with : [libtouchpadphysics_linux.get_static_lib()] + linux_test_static_libs,
+    dependencies : linux_test_deps,
+  )
+  test('linux_device_reactor', test_linux_device)
+
+  if get_option('b_sanitize') == 'none'
+    test(
+      'linux_symbol_prefix',
+      python3,
+      args : [
+        files('tests/check_symbol_prefix.py'),
+        libtouchpadphysics_linux.get_shared_lib().full_path(),
+        'tpp_linux_',
+      ],
+      depends : [libtouchpadphysics_linux.get_shared_lib()],
+    )
+  endif
+endif
+
+if get_option('trace_recorder')
+  trace_inc_dir = include_directories('trace/include')
+  libtouchpadphysics_trace = both_libraries(
+    'touchpadphysics-trace',
+    files('trace/src/trace_recorder.c'),
+    include_directories : [inc_dir, trace_inc_dir],
+    c_args : lib_c_args,
+    dependencies : [libtouchpadphysics_dep, m_dep],
+    version : meson.project_version(),
+    soversion : '0',
+    install : true,
+  )
+
+  install_headers(
+    'trace/include/touchpadphysics-trace.h',
+  )
+
+  pkg.generate(
+    libtouchpadphysics_trace,
+    name : 'touchpadphysics-trace',
+    filebase : 'touchpadphysics-trace',
+    requires : [libtouchpadphysics],
+    description : 'Optional OS-independent rolling JSONL trace recorder for libtouchpadphysics',
+    url : 'https://linuxtouchpad.org',
+  )
+
+  test_trace_recorder = executable(
+    'test_trace_recorder',
+    files('tests/test_trace_recorder.c'),
+    include_directories : [inc_dir, trace_inc_dir],
+    link_with : [libtouchpadphysics_trace.get_shared_lib(), libtouchpadphysics.get_shared_lib()],
+    dependencies : [m_dep],
+  )
+  test('trace_recorder_jsonl', test_trace_recorder)
+
+  if get_option('b_sanitize') == 'none'
+    test(
+      'trace_symbol_prefix',
+      python3,
+      args : [
+        files('tests/check_symbol_prefix.py'),
+        libtouchpadphysics_trace.get_shared_lib().full_path(),
+        'tpp_trace_',
+      ],
+      depends : [libtouchpadphysics_trace.get_shared_lib()],
+    )
+  endif
+endif
+
 if get_option('trace_replay')
   shared_library(
     'tpp_model_test',

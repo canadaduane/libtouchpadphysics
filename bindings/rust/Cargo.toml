@@ -4,4 +4,6 @@ members = [
     "touchpadphysics-sys",
     "touchpadphysics",
     "touchpadphysics-hardware",
+    "touchpadphysics-linux",
+    "touchpadphysics-trace",
 ]
