@@ -17,6 +17,7 @@ pub const TPP_MAX_FRICTION_SMOOTH_TAU_S: f64 = 0.100;
 pub const TPP_DEFAULT_FINE_SCALE: f64 = 0.25;
 pub const TPP_MIN_FINE_SCALE: f64 = 0.1;
 pub const TPP_MAX_FINE_SCALE: f64 = 10.0;
+pub const TPP_GESTURE_PX_PER_MM: f64 = 10.0;
 
 pub const TPP_BTN_LEFT: u32 = 0x110;
 pub const TPP_BTN_RIGHT: u32 = 0x111;
@@ -353,6 +354,8 @@ pub struct tpp_event_scroll_stop_t {
     pub reason: u32,
     pub horizontal: bool,
     pub vertical: bool,
+    pub suppress_client_fling: bool,
+    pub reserved: u8,
 }
 
 #[repr(C)]
@@ -957,6 +960,8 @@ mod tests {
             rust_abi_field!(tpp_event_scroll_stop_t, reason),
             rust_abi_field!(tpp_event_scroll_stop_t, horizontal),
             rust_abi_field!(tpp_event_scroll_stop_t, vertical),
+            rust_abi_field!(tpp_event_scroll_stop_t, suppress_client_fling),
+            rust_abi_field!(tpp_event_scroll_stop_t, reserved),
             rust_abi_field!(tpp_event_gesture_swipe_begin_t, fingers),
             rust_abi_field!(tpp_event_gesture_swipe_update_t, dx_mm),
             rust_abi_field!(tpp_event_gesture_swipe_update_t, dy_mm),
@@ -1317,6 +1322,7 @@ mod tests {
             rust_abi_f64!(TPP_DEFAULT_FINE_SCALE),
             rust_abi_f64!(TPP_MIN_FINE_SCALE),
             rust_abi_f64!(TPP_MAX_FINE_SCALE),
+            rust_abi_f64!(TPP_GESTURE_PX_PER_MM),
         ];
 
         let mut c_f64_len = 0usize;

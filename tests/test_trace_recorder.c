@@ -147,6 +147,7 @@ static void test_all_entry_types_jsonl_dump_and_failure(void) {
     batch.events[1].type = TPP_EVENT_SCROLL_STOP;
     batch.events[1].data.scroll_stop.reason = TPP_SCROLL_STOP_CANCELLED;
     batch.events[1].data.scroll_stop.vertical = true;
+    batch.events[1].data.scroll_stop.suppress_client_fling = true;
     tpp_trace_record_tpp_events(rec, 1600ULL, "event6", &batch);
 
     tpp_log_record_t log_rec;
@@ -195,6 +196,7 @@ static void test_all_entry_types_jsonl_dump_and_failure(void) {
     TPP_CHECK(strstr(sink.data, "\"cells\":[0,12,-3,250]") != NULL);
     TPP_CHECK(strstr(sink.data, "\"type\":\"telemetry_applied\"") != NULL);
     TPP_CHECK(strstr(sink.data, "\"type\":\"tpp_events\"") != NULL);
+    TPP_CHECK(strstr(sink.data, "\"suppress_client_fling\":true") != NULL);
     TPP_CHECK(strstr(sink.data, "\"type\":\"tpp_log\",\"t_ns\":1650") != NULL);
     TPP_CHECK(strstr(sink.data, "\"message\":\"cid=14 tap_committed path=early_release ") != NULL);
     TPP_CHECK(strstr(sink.data, "verified=true") != NULL);

@@ -28,6 +28,7 @@ extern "C" {
 #define TPP_DEFAULT_FINE_SCALE            0.25  /* default fine-pointer and fine-scroll multiplier */
 #define TPP_MIN_FINE_SCALE                0.1   /* min fine_pointer_scale and fine_scroll_scale */
 #define TPP_MAX_FINE_SCALE                10.0  /* max fine_pointer_scale and fine_scroll_scale */
+#define TPP_GESTURE_PX_PER_MM             10.0  /* standard Wayland/libinput normalized gesture px/mm scale */
 
 /* Standard Linux input-event-codes button values. */
 #define TPP_BTN_LEFT   0x110U
@@ -234,9 +235,11 @@ typedef struct {
 } tpp_event_scroll_t;
 
 typedef struct {
-    uint32_t reason;                  /* tpp_scroll_stop_reason_t */
-    bool horizontal;                  /* emit wl_pointer::axis_stop(HORIZONTAL) */
-    bool vertical;                    /* emit wl_pointer::axis_stop(VERTICAL) */
+    uint32_t reason;            /* tpp_scroll_stop_reason_t */
+    bool horizontal;            /* emit wl_pointer::axis_stop(HORIZONTAL) */
+    bool vertical;              /* emit wl_pointer::axis_stop(VERTICAL) */
+    bool suppress_client_fling; /* true when Wayland compositors should emit a cancelled 2-finger hold */
+    uint8_t reserved;           /* always 0 */
 } tpp_event_scroll_stop_t;
 
 typedef struct {
@@ -562,9 +565,13 @@ _Static_assert(offsetof(tpp_event_scroll_t, dy) == 8, "tpp_event_scroll_t.dy");
 _Static_assert(offsetof(tpp_event_scroll_t, scroll_phase) == 16, "tpp_event_scroll_t.scroll_phase");
 _Static_assert(offsetof(tpp_event_scroll_t, momentum_phase) == 20, "tpp_event_scroll_t.momentum_phase");
 
+_Static_assert(sizeof(tpp_event_scroll_stop_t) == 8, "tpp_event_scroll_stop_t size");
 _Static_assert(offsetof(tpp_event_scroll_stop_t, reason) == 0, "tpp_event_scroll_stop_t.reason");
 _Static_assert(offsetof(tpp_event_scroll_stop_t, horizontal) == 4, "tpp_event_scroll_stop_t.horizontal");
 _Static_assert(offsetof(tpp_event_scroll_stop_t, vertical) == 5, "tpp_event_scroll_stop_t.vertical");
+_Static_assert(offsetof(tpp_event_scroll_stop_t, suppress_client_fling) == 6,
+               "tpp_event_scroll_stop_t.suppress_client_fling");
+_Static_assert(offsetof(tpp_event_scroll_stop_t, reserved) == 7, "tpp_event_scroll_stop_t.reserved");
 
 _Static_assert(offsetof(tpp_event_gesture_swipe_begin_t, fingers) == 0, "tpp_event_gesture_swipe_begin_t.fingers");
 

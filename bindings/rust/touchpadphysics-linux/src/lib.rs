@@ -19,8 +19,9 @@ pub use touchpadphysics::{
     LogFilter, LogLevel, LogPayload, LogRecord, LogSubsystem, LogSubsystems, MultifingerDrag,
     Phase,
     PhysicsFlags, ScrollMethod, ScrollStopReason, TapButtonMap, TelemetryReason, TelemetryTarget,
-    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, DEFAULT_FRICTION_SMOOTH_TAU_S, MAX_FINE_SCALE,
-    MAX_FRICTION_SMOOTH_TAU_S, MAX_REVERSAL_CUSHION_MM, MAX_TOUCHDOWN_MM, MIN_FINE_SCALE,
+    BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, DEFAULT_FRICTION_SMOOTH_TAU_S, GESTURE_PX_PER_MM,
+    MAX_FINE_SCALE, MAX_FRICTION_SMOOTH_TAU_S, MAX_REVERSAL_CUSHION_MM, MAX_TOUCHDOWN_MM,
+    MIN_FINE_SCALE,
 };
 
 #[cfg(feature = "hardware-assist")]

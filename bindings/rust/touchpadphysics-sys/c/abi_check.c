@@ -113,6 +113,8 @@ static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_event_scroll_stop_t, reason),
     TPP_ABI_FIELD(tpp_event_scroll_stop_t, horizontal),
     TPP_ABI_FIELD(tpp_event_scroll_stop_t, vertical),
+    TPP_ABI_FIELD(tpp_event_scroll_stop_t, suppress_client_fling),
+    TPP_ABI_FIELD(tpp_event_scroll_stop_t, reserved),
 
     TPP_ABI_FIELD(tpp_event_gesture_swipe_begin_t, fingers),
 
@@ -523,6 +525,7 @@ static const tpp_abi_f64_const_t k_sys_abi_f64_consts[] = {
     TPP_ABI_F64(TPP_DEFAULT_FINE_SCALE),
     TPP_ABI_F64(TPP_MIN_FINE_SCALE),
     TPP_ABI_F64(TPP_MAX_FINE_SCALE),
+    TPP_ABI_F64(TPP_GESTURE_PX_PER_MM),
 };
 
 const tpp_abi_field_t *tpp_rust_sys_abi_fields(size_t *count_out) {

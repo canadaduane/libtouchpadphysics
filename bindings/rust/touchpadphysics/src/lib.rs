@@ -30,6 +30,7 @@ pub const MAX_FRICTION_SMOOTH_TAU_S: f64 = sys::TPP_MAX_FRICTION_SMOOTH_TAU_S;
 pub const DEFAULT_FINE_SCALE: f64 = sys::TPP_DEFAULT_FINE_SCALE;
 pub const MIN_FINE_SCALE: f64 = sys::TPP_MIN_FINE_SCALE;
 pub const MAX_FINE_SCALE: f64 = sys::TPP_MAX_FINE_SCALE;
+pub const GESTURE_PX_PER_MM: f64 = sys::TPP_GESTURE_PX_PER_MM;
 
 macro_rules! bitflags_u32 {
     (
@@ -926,6 +927,7 @@ pub enum Event {
         reason: ScrollStopReason,
         horizontal: bool,
         vertical: bool,
+        suppress_client_fling: bool,
     },
     GestureSwipeBegin {
         fingers: i32,
@@ -989,6 +991,7 @@ impl Event {
                         reason: ScrollStopReason::from_raw(s.reason),
                         horizontal: s.horizontal,
                         vertical: s.vertical,
+                        suppress_client_fling: s.suppress_client_fling,
                     })
                 }
                 sys::TPP_EVENT_GESTURE_SWIPE_BEGIN => {
@@ -1070,6 +1073,7 @@ impl Event {
                 reason,
                 horizontal,
                 vertical,
+                suppress_client_fling,
             } => {
                 raw.type_ = sys::TPP_EVENT_SCROLL_STOP;
                 raw.data = sys::tpp_event_data_t {
@@ -1077,6 +1081,8 @@ impl Event {
                         reason: reason as u32,
                         horizontal,
                         vertical,
+                        suppress_client_fling,
+                        reserved: 0,
                     },
                 };
             }

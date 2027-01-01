@@ -379,7 +379,8 @@ static void batch_emit_scroll_stop(tpp_engine_t *engine,
                                    tpp_event_batch_t *out,
                                    bool horizontal,
                                    bool vertical,
-                                   tpp_scroll_stop_reason_t reason) {
+                                   tpp_scroll_stop_reason_t reason,
+                                   bool suppress_client_fling) {
     if (!out || (!horizontal && !vertical)) return;
     tpp_event_t event;
     memset(&event, 0, sizeof(event));
@@ -387,6 +388,7 @@ static void batch_emit_scroll_stop(tpp_engine_t *engine,
     event.data.scroll_stop.reason = (uint32_t)reason;
     event.data.scroll_stop.horizontal = horizontal;
     event.data.scroll_stop.vertical = vertical;
+    event.data.scroll_stop.suppress_client_fling = suppress_client_fling;
     batch_push(engine, out, &event);
 }
 
@@ -546,29 +548,32 @@ static void record_and_emit_scroll(tpp_engine_t *engine,
 
 static void emit_and_clear_scroll_stop(tpp_engine_t *engine,
                                        tpp_event_batch_t *out,
-                                       tpp_scroll_stop_reason_t reason) {
+                                       tpp_scroll_stop_reason_t reason,
+                                       bool suppress_client_fling) {
     if (engine->open_scroll_axes == 0U) return;
     batch_emit_scroll_stop(engine, out,
                            (engine->open_scroll_axes & TPP_SCROLL_AXIS_X) != 0U,
                            (engine->open_scroll_axes & TPP_SCROLL_AXIS_Y) != 0U,
-                           reason);
+                           reason,
+                           suppress_client_fling);
     engine->open_scroll_axes = 0U;
 }
 
 static void emit_scroll_stop_if_ended(tpp_engine_t *engine,
                                       tpp_event_batch_t *out,
-                                      tpp_scroll_stop_reason_t reason) {
+                                      tpp_scroll_stop_reason_t reason,
+                                      bool suppress_client_fling) {
     bool still_scrolling = tpp_model_scroll_active(&engine->model) ||
                            tpp_model_in_momentum(&engine->model);
     if (!still_scrolling) {
-        emit_and_clear_scroll_stop(engine, out, reason);
+        emit_and_clear_scroll_stop(engine, out, reason, suppress_client_fling);
     }
 }
 
 static void cancel_momentum_external(tpp_engine_t *engine, uint64_t t_ns, tpp_event_batch_t *out) {
     if (tpp_model_in_momentum(&engine->model)) {
         tpp_model_cancel_momentum(&engine->model, t_ns, TPP_SCROLL_STOP_CANCELLED, NULL);
-        emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_CANCELLED);
+        emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_CANCELLED, true);
     }
 }
 
@@ -830,7 +835,7 @@ static void feed_contact_frame(tpp_engine_t *engine,
     bool touch_caught = had_momentum_before && !tpp_model_in_momentum(&engine->model);
     bool momentum_caught = touch_caught || (model_out.momentum_phase == TPP_MODEL_PHASE_CANCELLED);
     if (touch_caught) {
-        emit_and_clear_scroll_stop(engine, out, TPP_SCROLL_STOP_TOUCH_CAUGHT);
+        emit_and_clear_scroll_stop(engine, out, TPP_SCROLL_STOP_TOUCH_CAUGHT, true);
     }
 
     apply_multifinger_drag_event(
@@ -855,7 +860,7 @@ static void feed_contact_frame(tpp_engine_t *engine,
             has_momentum_brake(engine->physics_flags)
                 ? TPP_SCROLL_STOP_CANCELLED
                 : TPP_SCROLL_STOP_NATURAL;
-        emit_scroll_stop_if_ended(engine, out, reason);
+        emit_scroll_stop_if_ended(engine, out, reason, true);
     }
 
     update_gesture_actions(engine, &model_out, out);
@@ -1048,7 +1053,7 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
         if (engine->cfg.scroll_method == TPP_SCROLL_NONE) {
             cancel_momentum_external(engine, 0ULL, out);
         }
-        emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_CANCELLED);
+        emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_CANCELLED, true);
     }
     if (!engine->cfg.momentum_enabled) {
         cancel_momentum_external(engine, 0ULL, out);
@@ -1095,7 +1100,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
     int n_btns = tpp_tap_click_cancel_all(&engine->tap_click, btns, TPP_ENGINE_MAX_STEP_BUTTONS);
     batch_emit_buttons(engine, out, btns, n_btns);
 
-    emit_and_clear_scroll_stop(engine, out, TPP_SCROLL_STOP_CANCELLED);
+    emit_and_clear_scroll_stop(engine, out, TPP_SCROLL_STOP_CANCELLED, true);
 
     end_active_gesture(engine, true, out);
 
@@ -1324,7 +1329,7 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
                                TPP_PHASE_NONE,
                                map_model_phase((tpp_model_phase_t)model_out.momentum_phase),
                                out);
-        emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_NATURAL);
+        emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_NATURAL, false);
     }
 
     return batch_finish(engine, out);

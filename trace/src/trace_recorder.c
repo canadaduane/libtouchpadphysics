@@ -815,6 +815,8 @@ static void write_event_json(json_writer_t *w, const tpp_event_t *ev) {
         jw_bool(w, ev->data.scroll_stop.horizontal);
         jw_cstr(w, ",\"vertical\":");
         jw_bool(w, ev->data.scroll_stop.vertical);
+        jw_cstr(w, ",\"suppress_client_fling\":");
+        jw_bool(w, ev->data.scroll_stop.suppress_client_fling);
         jw_ch(w, '}');
         break;
     case TPP_EVENT_GESTURE_SWIPE_BEGIN:
