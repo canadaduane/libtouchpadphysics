@@ -213,13 +213,10 @@ Each `heatmap_frame` stores the exact `targets` list the worker matched against 
 
 ### 3.2 Rust compositor example (`touchpadphysics-linux` + `touchpadphysics-trace`)
 
-Parse per-subsystem log filters with `LogFilter::parse()` and trace window settings with `parse_window_secs()`, configure filters on attach, enable capture rings only when tracing is active, and drain logs plus capture rings inside your single `LinuxDevice::dispatch()` loop:
+Enable the `linux` feature on `touchpadphysics-trace`. Parse per-subsystem log filters with `LogFilter::parse()` and trace window settings with `parse_window_secs()`, configure filters on attach, enable capture rings only when tracing is active, and drain capture rings with one `recorder.record_linux_dispatch()` call inside your `LinuxDevice::dispatch()` loop. Drain diagnostic logs separately via `dev.drain_logs_all()` so each record can be filtered for `tracing`/`journald` and forwarded to `recorder.record_log()` in one pass:
 
 ```rust
-use touchpadphysics_linux::{
-    AppliedTelemetryRecord, EvdevFrame, HeatmapFrame, LinuxDevice, LinuxDispatchStatus,
-    LogFilter,
-};
+use touchpadphysics_linux::{LinuxDevice, LinuxDispatchStatus, LogFilter};
 use touchpadphysics_trace::{DEFAULT_MAX_BYTES, TraceRecorder, parse_window_secs};
 
 // 1. On touchpad attach:
@@ -236,30 +233,16 @@ if trace_enabled {
 let mut recorder = window_secs.and_then(|s| TraceRecorder::new(s, DEFAULT_MAX_BYTES));
 
 // 2. When dev.as_fd() is readable:
-let mut evdev_frames: Vec<EvdevFrame> = Vec::new();
-let mut applied_telem: Vec<AppliedTelemetryRecord> = Vec::new();
-let mut raw_frames: Vec<HeatmapFrame> = Vec::new();
 loop {
     let (res, batch) = dev.dispatch();
     if let Some(recorder) = recorder.as_mut() {
-        evdev_frames.clear();
-        let _ = dev.drain_evdev_frames(&mut evdev_frames);
-        for f in &evdev_frames {
-            recorder.record_evdev_frame(f.ev_time_ns, "event6", f.syn_dropped, f.contacts(), f.buttons());
+        let stats = recorder.record_linux_dispatch("event6", &mut dev, &res, &batch);
+        if stats.dropped_assist_raw > 0 {
+            eprintln!("dropped {} heatmap frames", stats.dropped_assist_raw);
         }
-        applied_telem.clear();
-        let _ = dev.drain_applied_telemetry(&mut applied_telem);
-        // Group consecutive items sharing applied_t_ns and call recorder.record_telemetry_applied(...)
-        raw_frames.clear();
-        let _ = dev.drain_assist_raw_frames(&mut raw_frames);
-        for hm in &raw_frames {
-            recorder.record_heatmap_frame_assist("event6", hm);
-        }
-        if res.from_fallback {
-            recorder.record_vsync_tick(res.fallback_present_ns, res.event_time_ns);
-        }
-        recorder.record_tpp_events(res.event_time_ns, "event6", &batch);
     }
+    // `record_linux_dispatch` intentionally leaves log draining to the caller so logs can
+    // feed both system logging (`tracing`/`journald`) and `recorder.record_log()` in one pass.
     dev.drain_logs_all(|log_batch| {
         for rec in &log_batch {
             if log_filter.allows(rec) {
@@ -284,9 +267,11 @@ loop {
 Parse per-subsystem log filters with `tpp_log_filter_parse()` and trace windows with `tpp_trace_parse_window_secs()`, include `touchpadphysics-log-fmt.h` in your C/C++ compositor shell (never inside `libtouchpadphysics.so`) to format drained records, and use `tpp_trace_recorder_t` to buffer and stream `schema_version: 1` `.jsonl` dumps:
 
 ```c
+#include "touchpadphysics-assist.h"      /* optional: include before linux/linux-trace for raw heatmaps */
 #include "touchpadphysics-linux.h"
 #include "touchpadphysics-log-fmt.h"
 #include "touchpadphysics-trace.h"
+#include "touchpadphysics-linux-trace.h" /* header-only bridge: tpp_linux_trace_record_dispatch() */
 
 static void configure_diagnostics(tpp_linux_device_t *dev,
                                   const char *log_spec,
@@ -332,7 +317,7 @@ static void flush_logs(tpp_linux_device_t *dev,
 }
 ```
 
-On attach, inspect `tpp_linux_device_assist_probe_result(dev, &status, &detail)` (or `tpp_assist_probe_evdev()` when using core directly) and format `detail` when `detail.kind != 0` to see the failing step (`open`, `flock`, `reg_read`, `unsupported_part`, `sram_init`, `eventfd`, `thread`, or `alloc`) and `errno`. When trace capture is enabled, enable `tpp_linux_device_set_evdev_capture()`, `tpp_linux_device_set_telemetry_capture()`, and `tpp_linux_device_set_assist_raw_capture()` on attach, drain them on each `dispatch()` turn into `tpp_trace_recorder_t`, and stream the `.jsonl` file on demand via `tpp_trace_dump_jsonl()`.
+On attach, inspect `tpp_linux_device_assist_probe_result(dev, &status, &detail)` (or `tpp_assist_probe_evdev()` when using core directly) and format `detail` when `detail.kind != 0` to see the failing step (`open`, `flock`, `reg_read`, `unsupported_part`, `sram_init`, `eventfd`, `thread`, or `alloc`) and `errno`. When trace capture is enabled, enable `tpp_linux_device_set_evdev_capture()`, `tpp_linux_device_set_telemetry_capture()`, and `tpp_linux_device_set_assist_raw_capture()` on attach, call `tpp_linux_trace_record_dispatch(trace, dev, sysname, &res, &batch, &stats)` on each `dispatch()` turn (keeping `flush_logs()` separate so logs feed both system logging and `tpp_trace_record_log()`), and stream the `.jsonl` file on demand via `tpp_trace_dump_jsonl()`.
 
 ---
 

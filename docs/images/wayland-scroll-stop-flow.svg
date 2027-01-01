@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 320" width="920" height="320" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 300" width="920" height="300" role="img" aria-labelledby="title desc">
   <title id="title">Wayland axis_stop and hold cancellation decision flow</title>
-  <desc>When TPP_EVENT_SCROLL_STOP arrives, natural momentum decay preceded by momentum_phase ENDED emits wl_pointer::axis_stop alone. Active-lift natural stops, TOUCH_CAUGHT, and CANCELLED emit wl_pointer::axis_stop followed by a cancelled zwp_pointer_gesture_hold_v1 to stop Firefox APZ and GTK 4 from launching their own kinetic fling.</desc>
+  <desc>When TPP_EVENT_SCROLL_STOP arrives, read scroll_stop.suppress_client_fling directly. When false (momentum decayed naturally to rest), emit wl_pointer::axis_stop alone. When true (active lift below launch speed, TOUCH_CAUGHT, or CANCELLED), emit wl_pointer::axis_stop followed by a cancelled zwp_pointer_gesture_hold_v1 to stop Firefox APZ and GTK 4 from launching a duplicate kinetic fling.</desc>
   <defs>
     <style>
       .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
@@ -19,62 +19,54 @@
       .edge-green { fill: none; stroke: #059669; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
       .edge-amber { fill: none; stroke: #d97706; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
       .lbl-green { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 700; fill: #047857; }
-      .lbl-amber { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #b45309; }
-      .lbl { font-family: Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #334155; }
+      .lbl-amber { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 700; fill: #b45309; }
     </style>
   </defs>
 
-  <rect class="bg" x="6" y="6" width="908" height="308" rx="14" />
+  <rect class="bg" x="6" y="6" width="908" height="288" rx="14" />
 
-  <!-- Start node (generous width for mono title) -->
-  <rect class="start" x="24" y="102" width="194" height="72" rx="10" />
-  <text class="h-blue" x="38" y="128">TPP_EVENT_SCROLL_STOP</text>
-  <text class="sub" x="38" y="148">Inspect reason and the</text>
-  <text class="sub" x="38" y="163">preceding batch event</text>
+  <!-- Start node -->
+  <rect class="start" x="24" y="90" width="204" height="76" rx="10" />
+  <text class="h-blue" x="38" y="117">TPP_EVENT_SCROLL_STOP</text>
+  <text class="sub" x="38" y="137">Read the explicit flag on</text>
+  <text class="mono" x="38" y="154">e-&gt;data.scroll_stop</text>
 
-  <!-- Decision box (top branch: NATURAL) -->
-  <rect class="check" x="304" y="32" width="224" height="74" rx="10" />
-  <text class="h" x="318" y="55">Preceding event in batch was</text>
-  <text class="mono" x="318" y="74">momentum_phase == ENDED</text>
-  <text class="sub" x="318" y="94">Natural momentum decay to rest?</text>
+  <!-- Decision box -->
+  <rect class="check" x="278" y="90" width="228" height="76" rx="10" />
+  <text class="h" x="294" y="116">Check stop flag</text>
+  <text class="mono" x="294" y="136">suppress_client_fling</text>
+  <text class="sub" x="294" y="154">Set by core on every stop</text>
 
   <!-- Green outcome: axis_stop only -->
-  <rect class="ok" x="606" y="26" width="286" height="88" rx="10" />
-  <text class="h-green" x="622" y="51">Emit wl_pointer::axis_stop only</text>
-  <text class="sub" x="622" y="72">Velocity already decayed near zero.</text>
-  <text class="sub" x="622" y="89">Firefox APZ and GTK 4 will not</text>
-  <text class="sub" x="622" y="104">launch a second kinetic fling.</text>
+  <rect class="ok" x="598" y="24" width="294" height="92" rx="10" />
+  <text class="h-green" x="614" y="49">Emit wl_pointer::axis_stop only</text>
+  <text class="sub" x="614" y="69">Momentum decayed naturally to rest.</text>
+  <text class="sub" x="614" y="86">Velocity is near zero, so Firefox APZ</text>
+  <text class="sub" x="614" y="102">and GTK 4 will not launch a fling.</text>
 
   <!-- Amber outcome: axis_stop + cancelled hold -->
-  <rect class="hold" x="606" y="140" width="286" height="106" rx="10" />
-  <text class="h-amber" x="622" y="165">Emit axis_stop + cancelled hold</text>
-  <text class="mono" x="622" y="185">hold_begin() -&gt; hold_end(cancelled)</text>
-  <text class="sub" x="622" y="206">Velocity may still be non-zero.</text>
-  <text class="sub" x="622" y="223">Aborts toolkit flings in Firefox APZ</text>
-  <text class="sub" x="622" y="238">and GTK 4 without double-coasting.</text>
+  <rect class="hold" x="598" y="132" width="294" height="102" rx="10" />
+  <text class="h-amber" x="614" y="157">Emit axis_stop + cancelled hold</text>
+  <text class="mono" x="614" y="177">hold_begin(2) -&gt; hold_end(cancelled)</text>
+  <text class="sub" x="614" y="197">Active lift, TOUCH_CAUGHT, or CANCELLED.</text>
+  <text class="sub" x="614" y="214">Aborts toolkit flings in Firefox APZ and</text>
+  <text class="sub" x="614" y="229">GTK 4 without double-coasting.</text>
 
-  <!-- Branch 1: Start -> Decision (NATURAL) -->
-  <path class="edge" d="M 218 122 L 252 122 L 252 69 L 296 69" />
-  <polygon points="304,69 294,64 294,74" fill="#475569" />
-  <text class="lbl" x="230" y="60">NATURAL</text>
+  <!-- Start -> Decision -->
+  <line class="edge" x1="228" y1="128" x2="270" y2="128" />
+  <polygon points="278,128 268,123 268,133" fill="#475569" />
 
-  <!-- Decision -> Yes -> Green -->
-  <line class="edge-green" x1="528" y1="69" x2="598" y2="69" />
-  <polygon points="606,69 596,64 596,74" fill="#059669" />
-  <text class="lbl-green" x="550" y="60">Yes</text>
+  <!-- Decision -> false -> Green -->
+  <path class="edge-green" d="M 506 112 L 542 112 L 542 70 L 590 70" />
+  <polygon points="598,70 588,65 588,75" fill="#059669" />
+  <text class="lbl-green" x="550" y="62">false</text>
 
-  <!-- Decision -> No -> Amber -->
-  <path class="edge-amber" d="M 416 106 L 416 168 L 598 168" />
-  <polygon points="606,168 596,163 596,173" fill="#d97706" />
-  <text class="lbl-amber" x="426" y="146">No (active lift below</text>
-  <text class="lbl-amber" x="426" y="160">momentum launch speed)</text>
-
-  <!-- Branch 2: Start -> Amber (TOUCH_CAUGHT / CANCELLED) -->
-  <path class="edge-amber" d="M 218 154 L 252 154 L 252 214 L 598 214" />
-  <polygon points="606,214 596,209 596,219" fill="#d97706" />
-  <text class="lbl-amber" x="266" y="205">TOUCH_CAUGHT or CANCELLED (mid-glide stop)</text>
+  <!-- Decision -> true -> Amber -->
+  <path class="edge-amber" d="M 506 144 L 542 144 L 542 183 L 590 183" />
+  <polygon points="598,183 588,178 588,188" fill="#d97706" />
+  <text class="lbl-amber" x="552" y="175">true</text>
 
   <!-- Footer invariant strip -->
-  <rect class="foot" x="24" y="264" width="868" height="36" rx="7" />
-  <text class="sub" x="38" y="286">Emit axis_stop only for axes with horizontal or vertical set. Any final partial TPP_EVENT_SCROLL delta always precedes TPP_EVENT_SCROLL_STOP.</text>
+  <rect class="foot" x="24" y="246" width="868" height="34" rx="7" />
+  <text class="sub" x="38" y="267">Emit axis_stop only for axes with horizontal or vertical set. Any final partial TPP_EVENT_SCROLL delta always precedes TPP_EVENT_SCROLL_STOP.</text>
 </svg>

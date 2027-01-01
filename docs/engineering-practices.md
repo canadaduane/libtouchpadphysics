@@ -247,7 +247,9 @@ meson setup build-san --wipe -Db_sanitize=address,undefined
 meson compile -C build-san && meson test -C build-san -v
 
 cargo test --manifest-path bindings/rust/Cargo.toml --workspace
+cargo test --manifest-path bindings/rust/Cargo.toml -p touchpadphysics-trace --features linux
 cargo test --manifest-path bindings/rust/Cargo.toml -p touchpadphysics-linux --no-default-features
+cargo test --manifest-path bindings/rust/Cargo.toml -p touchpadphysics-trace --no-default-features
 cargo test --manifest-path bindings/rust/Cargo.toml -p touchpadphysics-trace --no-default-features
 
 meson configure build -Dtrace_replay=true && meson compile -C build
