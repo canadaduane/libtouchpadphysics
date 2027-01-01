@@ -176,6 +176,7 @@ int tpp_tap_click_cancel_all(tpp_tap_click_t *tap,
 
 /* Acquire synthetic BTN_LEFT for multi-finger drag (flushing pending taps or handing off tap-drag). */
 int tpp_tap_click_begin_multifinger_drag(tpp_tap_click_t *tap,
+                                         uint64_t t_ns,
                                          tpp_event_button_t *out_btns,
                                          int max_btns);
 

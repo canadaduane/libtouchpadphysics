@@ -3437,7 +3437,8 @@ static void test_mode_resets_emit_mode_changed(void) {
     TPP_CHECK(tpp_model_scroll_active(&model));
     (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
 
-    tpp_model_cancel_scroll(&model);
+    uint64_t t_cancel_scroll = t + 5000000ULL;
+    tpp_model_cancel_scroll(&model, t_cancel_scroll);
     uint32_t n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
     TPP_CHECK_EQ_U64(dropped, 0U);
     int scroll_mode_reset = 0;
@@ -3445,6 +3446,7 @@ static void test_mode_resets_emit_mode_changed(void) {
         if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
             recs[i].data.state_change.from_state == TPP_LOG_MODE_TWO_FINGER &&
             recs[i].data.state_change.to_state == TPP_LOG_MODE_IDLE) {
+            TPP_CHECK_EQ_U64(recs[i].t_ns, t_cancel_scroll);
             scroll_mode_reset++;
         }
     }
@@ -3465,7 +3467,8 @@ static void test_mode_resets_emit_mode_changed(void) {
     TPP_CHECK(tpp_model_pinch_active(&model));
     (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
 
-    tpp_model_cancel_pinch(&model);
+    uint64_t t_cancel_pinch = t + 5000000ULL;
+    tpp_model_cancel_pinch(&model, t_cancel_pinch);
     n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
     TPP_CHECK_EQ_U64(dropped, 0U);
     int pinch_mode_reset = 0;
@@ -3473,6 +3476,7 @@ static void test_mode_resets_emit_mode_changed(void) {
         if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
             recs[i].data.state_change.from_state == TPP_LOG_MODE_TWO_FINGER &&
             recs[i].data.state_change.to_state == TPP_LOG_MODE_IDLE) {
+            TPP_CHECK_EQ_U64(recs[i].t_ns, t_cancel_pinch);
             pinch_mode_reset++;
         }
     }
@@ -3523,11 +3527,114 @@ static void test_mode_resets_emit_mode_changed(void) {
     TPP_CHECK(mode_idx > mf_idx);
 }
 
+static void test_momentum_gating_and_cancel_logs(void) {
+    tpp_model_t model;
+    tpp_log_ring_t ring;
+    tpp_log_ring_init(&ring);
+    tpp_log_ring_set_filter(&ring, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL);
+    init_model_macos(&model);
+    tpp_model_set_log(&model, &ring);
+
+    const uint64_t dt = 8000000ULL;
+    tpp_log_record_t recs[32];
+    uint32_t dropped = 0U;
+
+    /* 1. momentum_enabled = false skips launch and emits zero LAUNCH/CANCEL logs. */
+    tpp_model_set_momentum_enabled(&model, false);
+    uint64_t t = 1000000000ULL;
+    for (int k = 0; k < 10; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 60.0, 20.0 + (double)k * 2.5, 0.6),
+            tpp_make_contact(2, st, 78.0, 20.0 + (double)k * 2.5, 0.6),
+        };
+        (void)feed(&model, t, t, cs, 2);
+        t += dt;
+    }
+    tpp_model_output_t lift_disabled = feed(&model, t, t, NULL, 0);
+    TPP_CHECK(!lift_disabled.in_momentum);
+    TPP_CHECK(!tpp_model_in_momentum(&model));
+
+    uint32_t n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    for (uint32_t i = 0U; i < n; i++) {
+        TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_LAUNCH);
+        TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_CANCEL);
+    }
+
+    /* 2. Touch-caught momentum logs MOMENTUM_CANCEL with TOUCH_CAUGHT, real t_ns, and speed > 0. */
+    tpp_model_set_momentum_enabled(&model, true);
+    t = 2000000000ULL;
+    for (int k = 0; k < 10; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(3, st, 60.0, 20.0 + (double)k * 2.5, 0.6),
+            tpp_make_contact(4, st, 78.0, 20.0 + (double)k * 2.5, 0.6),
+        };
+        (void)feed(&model, t, t, cs, 2);
+        t += dt;
+    }
+    (void)feed(&model, t, t, NULL, 0);
+    TPP_CHECK(tpp_model_in_momentum(&model));
+    uint64_t t_catch = t + 80000000ULL;
+    tpp_contact_t catch_c = tpp_make_contact(5, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.6);
+    (void)feed(&model, t_catch, t_catch, &catch_c, 1);
+    TPP_CHECK(!tpp_model_in_momentum(&model));
+
+    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    int launch_cnt = 0;
+    int catch_cnt = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_SCROLL_MOMENTUM_LAUNCH) {
+            launch_cnt++;
+        } else if (recs[i].kind == TPP_LOG_SCROLL_MOMENTUM_CANCEL) {
+            catch_cnt++;
+            TPP_CHECK_EQ_U64(recs[i].t_ns, t_catch);
+            TPP_CHECK_EQ_U64(recs[i].data.momentum.reason, TPP_SCROLL_STOP_TOUCH_CAUGHT);
+            TPP_CHECK(recs[i].data.momentum.speed_pt_s > 0.0);
+        }
+    }
+    TPP_CHECK_EQ_I64(launch_cnt, 1);
+    TPP_CHECK_EQ_I64(catch_cnt, 1);
+
+    /* 3. External cancel logs MOMENTUM_CANCEL with CANCELLED, real t_ns, and speed > 0. */
+    (void)feed(&model, t_catch + dt, t_catch + dt, NULL, 0);
+    t = 3000000000ULL;
+    for (int k = 0; k < 10; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(6, st, 60.0, 20.0 + (double)k * 2.5, 0.6),
+            tpp_make_contact(7, st, 78.0, 20.0 + (double)k * 2.5, 0.6),
+        };
+        (void)feed(&model, t, t, cs, 2);
+        t += dt;
+    }
+    (void)feed(&model, t, t, NULL, 0);
+    TPP_CHECK(tpp_model_in_momentum(&model));
+    (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+
+    uint64_t t_ext = t + 30000000ULL;
+    tpp_model_output_t out_ext;
+    tpp_model_cancel_momentum(&model, t_ext, TPP_SCROLL_STOP_CANCELLED, &out_ext);
+    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    int ext_cnt = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_SCROLL_MOMENTUM_CANCEL) {
+            ext_cnt++;
+            TPP_CHECK_EQ_U64(recs[i].t_ns, t_ext);
+            TPP_CHECK_EQ_U64(recs[i].data.momentum.reason, TPP_SCROLL_STOP_CANCELLED);
+            TPP_CHECK(recs[i].data.momentum.speed_pt_s > 0.0);
+        }
+    }
+    TPP_CHECK_EQ_I64(ext_cnt, 1);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_bottom_strip_and_contact_predicates);
     TPP_RUN_TEST(test_physics_model_standalone_log_records);
     TPP_RUN_TEST(test_palm_edge_and_thumb_log_metrics_are_flag_gated);
     TPP_RUN_TEST(test_mode_resets_emit_mode_changed);
+    TPP_RUN_TEST(test_momentum_gating_and_cancel_logs);
     TPP_RUN_TEST(test_model_init_invalid_params_and_duplicate_gesture_ids);
     TPP_RUN_TEST(test_scroll_friction_smoothing_invariants);
     TPP_RUN_TEST(test_params_validate);

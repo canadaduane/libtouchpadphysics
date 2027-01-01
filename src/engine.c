@@ -71,6 +71,7 @@ struct tpp_engine {
     uint64_t telemetry_seq;
     tpp_telemetry_cache_entry_t telemetry_cache[TPP_TELEMETRY_CACHE_CAP];
 
+    uint64_t batch_t_ns;
     tpp_log_ring_t log;
 };
 
@@ -225,13 +226,19 @@ static bool has_active_interaction(const tpp_engine_t *engine) {
            (engine->active_gesture_kind != TPP_ACTIVE_GESTURE_NONE);
 }
 
-static void batch_init(tpp_event_batch_t *out) {
+static void batch_begin(tpp_engine_t *engine, tpp_event_batch_t *out, uint64_t t_ns) {
     if (out) {
         memset(out, 0, sizeof(*out));
     }
+    if (engine) {
+        engine->batch_t_ns = t_ns;
+    }
 }
 
-static bool batch_finish(const tpp_engine_t *engine, tpp_event_batch_t *out) {
+static bool batch_finish(tpp_engine_t *engine, tpp_event_batch_t *out) {
+    if (engine) {
+        engine->batch_t_ns = 0ULL;
+    }
     bool need = tpp_need_vsync_tick(engine);
     if (out) {
         out->need_vsync_tick = need;
@@ -246,7 +253,7 @@ static void batch_push(tpp_engine_t *engine, tpp_event_batch_t *out, const tpp_e
             out->overflow = true;
             if (engine && tpp_log_ring_enabled(&engine->log, TPP_LOG_WARN, TPP_LOG_SUBSYS_ENGINE)) {
                 tpp_log_record_t rec = tpp_log_make_record(
-                    0ULL, TPP_LOG_WARN, TPP_LOG_SUBSYS_ENGINE,
+                    engine->batch_t_ns, TPP_LOG_WARN, TPP_LOG_SUBSYS_ENGINE,
                     TPP_LOG_EVENT_BATCH_OVERFLOW, TPP_LOG_CONTACT_ID_NONE);
                 rec.data.overflow.dropped_event_type = event->type;
                 tpp_log_ring_push(&engine->log, &rec);
@@ -531,15 +538,15 @@ static void emit_scroll_stop_if_ended(tpp_engine_t *engine,
     }
 }
 
-static void cancel_momentum_external(tpp_engine_t *engine, tpp_event_batch_t *out) {
+static void cancel_momentum_external(tpp_engine_t *engine, uint64_t t_ns, tpp_event_batch_t *out) {
     if (tpp_model_in_momentum(&engine->model)) {
-        tpp_model_cancel_momentum(&engine->model, 0ULL, TPP_SCROLL_STOP_CANCELLED, NULL);
+        tpp_model_cancel_momentum(&engine->model, t_ns, TPP_SCROLL_STOP_CANCELLED, NULL);
         emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_CANCELLED);
     }
 }
 
-static void cancel_pinch_external(tpp_engine_t *engine, tpp_event_batch_t *out) {
-    tpp_model_cancel_pinch(&engine->model);
+static void cancel_pinch_external(tpp_engine_t *engine, uint64_t t_ns, tpp_event_batch_t *out) {
+    tpp_model_cancel_pinch(&engine->model, t_ns);
     if (engine->active_gesture_kind == TPP_ACTIVE_GESTURE_PINCH) {
         end_active_gesture(engine, true, out);
     }
@@ -618,6 +625,7 @@ static int collect_button_area_contacts(const tpp_engine_t *engine,
 }
 
 static void apply_multifinger_drag_event(tpp_engine_t *engine,
+                                         uint64_t t_ns,
                                          tpp_multifinger_drag_event_t event,
                                          tpp_event_batch_t *out) {
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
@@ -626,7 +634,7 @@ static void apply_multifinger_drag_event(tpp_engine_t *engine,
     case TPP_MULTIFINGER_DRAG_EVENT_NONE:
         return;
     case TPP_MULTIFINGER_DRAG_EVENT_BEGIN:
-        n_btns = tpp_tap_click_begin_multifinger_drag(&engine->tap_click,
+        n_btns = tpp_tap_click_begin_multifinger_drag(&engine->tap_click, t_ns,
                                                       btns, TPP_ENGINE_MAX_STEP_BUTTONS);
         break;
     case TPP_MULTIFINGER_DRAG_EVENT_END:
@@ -793,20 +801,13 @@ static void feed_contact_frame(tpp_engine_t *engine,
                                pre_logged_palm_mask, &model_out);
 
     bool touch_caught = had_momentum_before && !tpp_model_in_momentum(&engine->model);
-    bool cancelled_by_gate = false;
-    if (!momentum_allowed(engine) && tpp_model_in_momentum(&engine->model)) {
-        tpp_model_cancel_momentum(&engine->model, t_ns, TPP_SCROLL_STOP_CANCELLED, NULL);
-        model_out.in_momentum = false;
-        cancelled_by_gate = true;
-    }
-
     bool momentum_caught = touch_caught || (model_out.momentum_phase == TPP_MODEL_PHASE_CANCELLED);
     if (touch_caught) {
         emit_and_clear_scroll_stop(engine, out, TPP_SCROLL_STOP_TOUCH_CAUGHT);
     }
 
     apply_multifinger_drag_event(
-        engine, (tpp_multifinger_drag_event_t)model_out.multifinger_drag_event, out);
+        engine, t_ns, (tpp_multifinger_drag_event_t)model_out.multifinger_drag_event, out);
 
     batch_emit_pointer_motion(engine, out,
                               model_out.ptr_dx_pt * engine->cfg.pointer_scale,
@@ -822,7 +823,9 @@ static void feed_contact_frame(tpp_engine_t *engine,
 
     if (engine->open_scroll_axes != 0U) {
         tpp_scroll_stop_reason_t reason =
-            cancelled_by_gate ? TPP_SCROLL_STOP_CANCELLED : TPP_SCROLL_STOP_NATURAL;
+            has_cancel_modifiers(engine->modifiers)
+                ? TPP_SCROLL_STOP_CANCELLED
+                : TPP_SCROLL_STOP_NATURAL;
         emit_scroll_stop_if_ended(engine, out, reason);
     }
 
@@ -853,6 +856,7 @@ static tpp_multifinger_drag_event_t sync_model_config(tpp_engine_t *engine) {
     tpp_model_set_accel_profile(&engine->model, (tpp_accel_profile_t)engine->cfg.accel_profile);
     tpp_model_set_scroll_method(&engine->model, (tpp_scroll_method_t)engine->cfg.scroll_method);
     tpp_model_set_pinch_enabled(&engine->model, engine->cfg.pinch_enabled);
+    tpp_model_set_momentum_enabled(&engine->model, momentum_allowed(engine));
     tpp_model_set_bottom_button_areas(&engine->model,
         engine->dev.is_clickpad && engine->cfg.click_method == TPP_CLICK_METHOD_BUTTON_AREAS);
     return tpp_model_set_multifinger_drag(&engine->model,
@@ -985,7 +989,7 @@ void tpp_engine_destroy(tpp_engine_t *engine) {
 bool tpp_engine_set_config(tpp_engine_t *engine,
                            const tpp_config_t *cfg,
                            tpp_event_batch_t *out) {
-    batch_init(out);
+    batch_begin(engine, out, 0ULL);
     if (!engine) return false;
     if (!tpp_config_validate(cfg)) {
         if (tpp_log_ring_enabled(&engine->log, TPP_LOG_WARN, TPP_LOG_SUBSYS_ENGINE)) {
@@ -1004,20 +1008,20 @@ bool tpp_engine_set_config(tpp_engine_t *engine,
         engine->dwt_suppressed = false;
     }
     tpp_multifinger_drag_event_t mf_ev = sync_model_config(engine);
-    apply_multifinger_drag_event(engine, mf_ev, out);
+    apply_multifinger_drag_event(engine, 0ULL, mf_ev, out);
 
     if (engine->cfg.scroll_method != prev_scroll_method) {
-        tpp_model_cancel_scroll(&engine->model);
+        tpp_model_cancel_scroll(&engine->model, 0ULL);
         if (engine->cfg.scroll_method == TPP_SCROLL_NONE) {
-            cancel_momentum_external(engine, out);
+            cancel_momentum_external(engine, 0ULL, out);
         }
         emit_scroll_stop_if_ended(engine, out, TPP_SCROLL_STOP_CANCELLED);
     }
     if (!engine->cfg.momentum_enabled) {
-        cancel_momentum_external(engine, out);
+        cancel_momentum_external(engine, 0ULL, out);
     }
     if (!engine->cfg.pinch_enabled) {
-        cancel_pinch_external(engine, out);
+        cancel_pinch_external(engine, 0ULL, out);
     }
 
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
@@ -1051,7 +1055,7 @@ bool tpp_engine_set_params(tpp_engine_t *engine,
 }
 
 void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
-    batch_init(out);
+    batch_begin(engine, out, 0ULL);
     if (!engine) return;
 
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
@@ -1063,8 +1067,6 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
     end_active_gesture(engine, true, out);
 
     tpp_params_t saved_params = engine->model.params;
-    init_engine_subsystems(engine, &saved_params);
-
     engine->last_n_contacts = 0;
     engine->prev_fed_n_contacts = 0;
     engine->modifiers = TPP_MOD_NONE;
@@ -1075,6 +1077,8 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
     memset(engine->telemetry_cache, 0, sizeof(engine->telemetry_cache));
     engine->telemetry_seq = 0;
 
+    init_engine_subsystems(engine, &saved_params);
+
     if (tpp_log_ring_enabled(&engine->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ENGINE)) {
         tpp_log_record_t rec = tpp_log_make_record(
             0ULL, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ENGINE,
@@ -1082,9 +1086,7 @@ void tpp_engine_reset(tpp_engine_t *engine, tpp_event_batch_t *out) {
         tpp_log_ring_push(&engine->log, &rec);
     }
 
-    if (out) {
-        out->need_vsync_tick = false;
-    }
+    (void)batch_finish(engine, out);
 }
 
 bool tpp_push_contacts(tpp_engine_t *engine,
@@ -1135,7 +1137,7 @@ bool tpp_push_button(tpp_engine_t *engine,
                      uint32_t phys_btn_code,
                      bool pressed,
                      tpp_event_batch_t *out) {
-    batch_init(out);
+    batch_begin(engine, out, t_ns);
     if (!engine) return false;
     if (!is_known_phys_btn(phys_btn_code)) {
         return batch_finish(engine, out);
@@ -1150,8 +1152,8 @@ bool tpp_push_button(tpp_engine_t *engine,
          * contacts so a clickfinger press with same-frame movement cannot emit a stray BTN_LEFT
          * or a spurious PINCH_BEGIN+PINCH_END flicker ahead of the physical button press.
          */
-        tpp_model_cancel_multifinger_drag_if_armed(&engine->model);
-        cancel_pinch_external(engine, out);
+        tpp_model_cancel_multifinger_drag_if_armed(&engine->model, t_ns);
+        cancel_pinch_external(engine, t_ns, out);
     }
 
     /* Flush the latest pushed contact frame so clickfinger and button-area routing see live fingers. */
@@ -1168,8 +1170,8 @@ bool tpp_push_button(tpp_engine_t *engine,
         /* Cancel model-side drag without releasing tap_click so apply_resolved_press() can
          * hand off BTN_LEFT with zero duplicate press or release it ahead of RIGHT/MIDDLE.
          */
-        tpp_model_cancel_multifinger_drag(&engine->model, engine_has_contacts(engine));
-        cancel_pinch_external(engine, out);
+        tpp_model_cancel_multifinger_drag(&engine->model, t_ns, engine_has_contacts(engine));
+        cancel_pinch_external(engine, t_ns, out);
     }
 
     tpp_contact_t button_contacts[TPP_MAX_CONTACTS];
@@ -1211,12 +1213,13 @@ void tpp_notify_typing_activity(tpp_engine_t *engine, uint64_t t_ns) {
 bool tpp_set_modifiers(tpp_engine_t *engine,
                        uint32_t modifiers,
                        tpp_event_batch_t *out) {
-    batch_init(out);
+    batch_begin(engine, out, 0ULL);
     if (!engine) return false;
 
     engine->modifiers = modifiers;
+    tpp_model_set_momentum_enabled(&engine->model, momentum_allowed(engine));
     if (has_cancel_modifiers(modifiers)) {
-        cancel_momentum_external(engine, out);
+        cancel_momentum_external(engine, 0ULL, out);
     }
 
     return batch_finish(engine, out);
@@ -1224,10 +1227,10 @@ bool tpp_set_modifiers(tpp_engine_t *engine,
 
 bool tpp_notify_focus_changed(tpp_engine_t *engine,
                               tpp_event_batch_t *out) {
-    batch_init(out);
+    batch_begin(engine, out, 0ULL);
     if (!engine) return false;
 
-    cancel_momentum_external(engine, out);
+    cancel_momentum_external(engine, 0ULL, out);
 
     return batch_finish(engine, out);
 }
@@ -1236,7 +1239,7 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
                     uint64_t target_present_ns,
                     uint64_t now_ns,
                     tpp_event_batch_t *out) {
-    batch_init(out);
+    batch_begin(engine, out, target_present_ns);
     if (!engine) return false;
 
     tpp_resampled_frame_t samples[TPP_ENGINE_MAX_VSYNC_SAMPLES];
@@ -1250,6 +1253,7 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
                                          &t_sample);
 
     for (int i = 0; i < n_samples; i++) {
+        engine->batch_t_ns = samples[i].t_ns;
         feed_contact_frame(engine,
                            samples[i].t_ns,
                            samples[i].hw_t_ns,
@@ -1259,9 +1263,10 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
                            out);
     }
 
+    engine->batch_t_ns = t_sample;
     tpp_multifinger_drag_event_t mf_ev =
         tpp_model_step_multifinger_drag(&engine->model, t_sample);
-    apply_multifinger_drag_event(engine, mf_ev, out);
+    apply_multifinger_drag_event(engine, t_sample, mf_ev, out);
 
     /* Resolve pending tap-drag and middle-button-emulation timers. */
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
@@ -1275,9 +1280,7 @@ bool tpp_tick_vsync(tpp_engine_t *engine,
     finish_tap_button_step(engine, t_sample, click_notify, btns, n_btns, out);
 
     /* Advance momentum on the same unified monotonic t_sample timeline. */
-    if (!momentum_allowed(engine)) {
-        cancel_momentum_external(engine, out);
-    } else if (tpp_model_in_momentum(&engine->model)) {
+    if (tpp_model_in_momentum(&engine->model)) {
         tpp_model_output_t model_out;
         tpp_model_step_momentum(&engine->model, t_sample, &model_out);
         record_and_emit_scroll(engine,
@@ -1437,7 +1440,7 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
                                 const tpp_contact_telemetry_t *items,
                                 int32_t n_items,
                                 tpp_event_batch_t *out) {
-    batch_init(out);
+    batch_begin(engine, out, 0ULL);
     if (!engine) return false;
     if (!items || n_items <= 0) {
         return batch_finish(engine, out);
@@ -1446,6 +1449,7 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
     const tpp_palm_params_t *palm = &engine->model.params.palm;
     for (int32_t i = 0; i < n_items; i++) {
         const tpp_contact_telemetry_t *it = &items[i];
+        engine->batch_t_ns = it->sample_time_ns;
         uint32_t flags = sanitize_telemetry_flags(it);
         if (flags == 0U) continue;
 

@@ -1101,6 +1101,7 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
 }
 
 int tpp_tap_click_begin_multifinger_drag(tpp_tap_click_t *tap,
+                                         uint64_t t_ns,
                                          tpp_event_button_t *out_btns,
                                          int max_btns) {
     if (!tap) return 0;
@@ -1109,7 +1110,7 @@ int tpp_tap_click_begin_multifinger_drag(tpp_tap_click_t *tap,
 
     int n_out = 0;
     if (tap->state == TPP_TAP_TAPPED || tap->state == TPP_TAP_VERIFY_WAIT) {
-        n_out = flush_pending_click(tap, 0ULL, TPP_LOG_TAP_COMMIT_FLUSHED,
+        n_out = flush_pending_click(tap, t_ns, TPP_LOG_TAP_COMMIT_FLUSHED,
                                     out_btns, max_btns, n_out);
     } else if (tap_is_holding_tap_drag_left(tap->state)) {
         reset_tap_tracking(tap);

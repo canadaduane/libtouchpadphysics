@@ -4300,6 +4300,246 @@ static void test_resampler_lookback_future_key_does_not_log_zero_dt(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+    uint32_t dropped = 0U;
+
+    /* 1. momentum_enabled = false flick emits NATURAL scroll_stop and zero LAUNCH/CANCEL logs. */
+    {
+        tpp_config_t cfg;
+        tpp_config_default(&cfg);
+        cfg.momentum_enabled = false;
+        tpp_engine_t *eng = create_default_engine(true, &cfg);
+        TPP_REQUIRE(eng != NULL);
+        tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL);
+
+        uint64_t t = 1000000000ULL;
+        const uint64_t dt = 8000000ULL;
+        for (int k = 0; k < 10; k++) {
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, st, 50.0, 20.0 + (double)k * 2.5, 0.6),
+                tpp_make_contact(2, st, 68.0, 20.0 + (double)k * 2.5, 0.6),
+            };
+            tpp_push_contacts(eng, t, t, cs, 2);
+            tick_vsync_at(eng, t + 4000000ULL);
+            t += dt;
+        }
+        tpp_push_contacts(eng, t, t, NULL, 0);
+        tpp_event_batch_t b_lift = tick_vsync_at(eng, t + 16000000ULL);
+        const tpp_event_scroll_stop_t *stop = batch_find_scroll_stop(&b_lift);
+        TPP_REQUIRE(stop != NULL);
+        TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_NATURAL);
+
+        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        for (uint32_t i = 0U; i < n; i++) {
+            TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_LAUNCH);
+            TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_CANCEL);
+        }
+        tpp_engine_destroy(eng);
+    }
+
+    /* 2. CTRL-held flick emits CANCELLED scroll_stop and zero LAUNCH/CANCEL logs. */
+    {
+        tpp_engine_t *eng = create_default_engine(true, NULL);
+        TPP_REQUIRE(eng != NULL);
+        tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL);
+        tpp_event_batch_t mod_b;
+        tpp_set_modifiers(eng, TPP_MOD_CTRL, &mod_b);
+
+        uint64_t t = 2000000000ULL;
+        const uint64_t dt = 8000000ULL;
+        for (int k = 0; k < 10; k++) {
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, st, 50.0, 20.0 + (double)k * 2.5, 0.6),
+                tpp_make_contact(2, st, 68.0, 20.0 + (double)k * 2.5, 0.6),
+            };
+            tpp_push_contacts(eng, t, t, cs, 2);
+            tick_vsync_at(eng, t + 4000000ULL);
+            t += dt;
+        }
+        tpp_push_contacts(eng, t, t, NULL, 0);
+        tpp_event_batch_t b_lift = tick_vsync_at(eng, t + 16000000ULL);
+        const tpp_event_scroll_stop_t *stop = batch_find_scroll_stop(&b_lift);
+        TPP_REQUIRE(stop != NULL);
+        TPP_CHECK_EQ_U64(stop->reason, TPP_SCROLL_STOP_CANCELLED);
+
+        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        for (uint32_t i = 0U; i < n; i++) {
+            TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_LAUNCH);
+            TPP_CHECK(recs[i].kind != TPP_LOG_SCROLL_MOMENTUM_CANCEL);
+        }
+
+        /* Resetting while CTRL is held must restore model.momentum_enabled to cfg.momentum_enabled. */
+        tpp_engine_reset(eng, NULL);
+        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        t = 2500000000ULL;
+        for (int k = 0; k < 10; k++) {
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, st, 50.0, 20.0 + (double)k * 2.5, 0.6),
+                tpp_make_contact(2, st, 68.0, 20.0 + (double)k * 2.5, 0.6),
+            };
+            tpp_push_contacts(eng, t, t, cs, 2);
+            tick_vsync_at(eng, t + 4000000ULL);
+            t += dt;
+        }
+        tpp_push_contacts(eng, t, t, NULL, 0);
+        tpp_event_batch_t b_after_reset = tick_vsync_at(eng, t + 16000000ULL);
+        TPP_CHECK(b_after_reset.need_vsync_tick);
+        TPP_CHECK(batch_find_scroll_stop(&b_after_reset) == NULL);
+        tpp_engine_destroy(eng);
+    }
+
+    /* 3. tpp_push_button preserves t_ns on pinch cancel and multifinger-drag cancel logs. */
+    {
+        tpp_config_t cfg;
+        tpp_config_default(&cfg);
+        cfg.multifinger_drag = TPP_MULTIFINGER_DRAG_3_FINGERS;
+        tpp_engine_t *eng = create_default_engine(true, &cfg);
+        TPP_REQUIRE(eng != NULL);
+        tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
+
+        uint64_t t = 3000000000ULL;
+        const uint64_t dt = 8000000ULL;
+        for (int k = 0; k < 6; k++) {
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[2] = {
+                tpp_make_contact(1, st, 45.0 - (double)k * 1.5, 40.0, 0.6),
+                tpp_make_contact(2, st, 65.0 + (double)k * 1.5, 40.0, 0.6),
+            };
+            tpp_push_contacts(eng, t, t, cs, 2);
+            tick_vsync_at(eng, t + 16000000ULL);
+            t += dt;
+        }
+        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+
+        uint64_t t_btn_pinch = t + 20000000ULL;
+        (void)push_btn_at(eng, t_btn_pinch, TPP_BTN_LEFT, true);
+        (void)push_btn_at(eng, t_btn_pinch + 10000000ULL, TPP_BTN_LEFT, false);
+
+        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        int pinch_mode_ok = 0;
+        for (uint32_t i = 0U; i < n; i++) {
+            if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
+                recs[i].data.state_change.from_state == TPP_LOG_MODE_TWO_FINGER &&
+                recs[i].data.state_change.to_state == TPP_LOG_MODE_IDLE) {
+                TPP_CHECK_EQ_U64(recs[i].t_ns, t_btn_pinch);
+                pinch_mode_ok++;
+            }
+        }
+        TPP_CHECK_EQ_I64(pinch_mode_ok, 1);
+
+        /* Lift, enter 3-finger drag, then cancel with physical button. */
+        t = t_btn_pinch + 40000000ULL;
+        tpp_push_contacts(eng, t, t, NULL, 0);
+        tick_vsync_at(eng, t + 16000000ULL);
+        t += 40000000ULL;
+        for (int k = 0; k < 6; k++) {
+            tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+            tpp_contact_t cs[3] = {
+                tpp_make_contact(10, st, 40.0 + (double)k * 1.0, 40.0, 0.6),
+                tpp_make_contact(11, st, 55.0 + (double)k * 1.0, 40.0, 0.6),
+                tpp_make_contact(12, st, 70.0 + (double)k * 1.0, 40.0, 0.6),
+            };
+            tpp_push_contacts(eng, t, t, cs, 3);
+            tick_vsync_at(eng, t + 16000000ULL);
+            t += dt;
+        }
+        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+
+        uint64_t t_btn_drag = t + 20000000ULL;
+        (void)push_btn_at(eng, t_btn_drag, TPP_BTN_LEFT, true);
+        (void)push_btn_at(eng, t_btn_drag + 10000000ULL, TPP_BTN_LEFT, false);
+
+        n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        int mf_cancel_ok = 0;
+        int mf_mode_ok = 0;
+        for (uint32_t i = 0U; i < n; i++) {
+            if (recs[i].kind == TPP_LOG_MULTIFINGER_DRAG_STATE &&
+                recs[i].data.state_change.from_state == TPP_LOG_MF_DRAG_ACTIVE) {
+                TPP_CHECK_EQ_U64(recs[i].t_ns, t_btn_drag);
+                mf_cancel_ok++;
+            } else if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
+                       recs[i].data.state_change.from_state == TPP_LOG_MODE_MULTIFINGER_DRAG &&
+                       recs[i].data.state_change.to_state == TPP_LOG_MODE_IDLE) {
+                TPP_CHECK_EQ_U64(recs[i].t_ns, t_btn_drag);
+                mf_mode_ok++;
+            }
+        }
+        TPP_CHECK_EQ_I64(mf_cancel_ok, 1);
+        TPP_CHECK_EQ_I64(mf_mode_ok, 1);
+        tpp_engine_destroy(eng);
+    }
+
+    /* 4. Batch overflow inside tpp_tick_vsync logs the overflowing sample's non-zero t_ns. */
+    {
+        tpp_engine_t *eng = create_default_engine(true, NULL);
+        TPP_REQUIRE(eng != NULL);
+        tpp_engine_set_log_filter(eng, TPP_LOG_WARN, TPP_LOG_SUBSYS_ENGINE);
+
+        const uint64_t t_ovf = 4000000000ULL;
+        tpp_contact_t cs3[3] = {
+            tpp_make_contact(1, TPP_CONTACT_TOUCHING, 30.0, 40.0, 0.6),
+            tpp_make_contact(2, TPP_CONTACT_TOUCHING, 48.0, 40.0, 0.6),
+            tpp_make_contact(3, TPP_CONTACT_TOUCHING, 66.0, 40.0, 0.6),
+        };
+        tpp_contact_t cs4[4] = {
+            tpp_make_contact(1, TPP_CONTACT_TOUCHING, 30.0, 40.0, 0.6),
+            tpp_make_contact(2, TPP_CONTACT_TOUCHING, 48.0, 40.0, 0.6),
+            tpp_make_contact(3, TPP_CONTACT_TOUCHING, 66.0, 40.0, 0.6),
+            tpp_make_contact(4, TPP_CONTACT_TOUCHING, 84.0, 40.0, 0.6),
+        };
+        for (int k = 0; k < 10; k++) {
+            uint64_t ts = t_ovf + (uint64_t)k * 1000000ULL;
+            if ((k % 2) == 0) tpp_push_contacts(eng, ts, ts, cs3, 3);
+            else tpp_push_contacts(eng, ts, ts, cs4, 4);
+        }
+        tpp_event_batch_t b_ovf;
+        tpp_tick_vsync(eng, t_ovf + 30000000ULL, t_ovf + 30000000ULL, &b_ovf);
+        TPP_CHECK(b_ovf.overflow);
+
+        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        TPP_REQUIRE(n == 1U);
+        TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_EVENT_BATCH_OVERFLOW);
+        TPP_CHECK(recs[0].t_ns >= t_ovf && recs[0].t_ns <= t_ovf + 9000000ULL);
+        tpp_engine_destroy(eng);
+    }
+
+    /* 5. TAP-only subsystem filter logs TAP events while suppressing model subsystems. */
+    {
+        tpp_config_t cfg;
+        tpp_config_default(&cfg);
+        cfg.tap_drag = false;
+        tpp_engine_t *eng = create_default_engine(true, &cfg);
+        TPP_REQUIRE(eng != NULL);
+        tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP);
+
+        uint64_t t = 5000000000ULL;
+        tpp_contact_t palm = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.5);
+        palm.flags = TPP_CONTACT_FW_PALM;
+        tpp_push_contacts(eng, t, t, &palm, 1);
+        tick_vsync_at(eng, t + 10000000ULL);
+        tpp_push_contacts(eng, t + 20000000ULL, t + 20000000ULL, NULL, 0);
+        tick_vsync_at(eng, t + 30000000ULL);
+
+        tpp_contact_t tap = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 0.5);
+        tpp_push_contacts(eng, t + 50000000ULL, t + 50000000ULL, &tap, 1);
+        tpp_push_contacts(eng, t + 65000000ULL, t + 65000000ULL, NULL, 0);
+        tick_vsync_at(eng, t + 80000000ULL);
+
+        uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        int tap_commits = 0;
+        for (uint32_t i = 0U; i < n; i++) {
+            TPP_CHECK_EQ_U64(recs[i].subsystem, TPP_LOG_SUBSYS_TAP);
+            if (recs[i].kind == TPP_LOG_TAP_COMMITTED) tap_commits++;
+        }
+        TPP_CHECK_EQ_I64(tap_commits, 1);
+        tpp_engine_destroy(eng);
+    }
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
@@ -4307,6 +4547,7 @@ int main(void) {
     TPP_RUN_TEST(test_core_fsm_structured_log_events);
     TPP_RUN_TEST(test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id);
     TPP_RUN_TEST(test_resampler_lookback_future_key_does_not_log_zero_dt);
+    TPP_RUN_TEST(test_momentum_gating_timestamps_and_subsystem_filter);
     TPP_RUN_TEST(test_scroll_friction_hot_reload);
     TPP_RUN_TEST(test_pinch_lifecycle_coalescing_and_cancellation);
     TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);

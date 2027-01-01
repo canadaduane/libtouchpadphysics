@@ -964,7 +964,7 @@ static void test_multifinger_drag_arbitration_and_handoff(void) {
      *    releases BTN_LEFT(false) while consuming the touching finger until lift.
      */
     tpp_tap_click_init(&tap);
-    int n = tpp_tap_click_begin_multifinger_drag(&tap, btns, 4);
+    int n = tpp_tap_click_begin_multifinger_drag(&tap, MS(50), btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(btns[0].pressed);
@@ -988,7 +988,7 @@ static void test_multifinger_drag_arbitration_and_handoff(void) {
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
     /* End without consume_touch returns directly to IDLE. */
-    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4) == 1);
+    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, MS(150), btns, 4) == 1);
     n = tpp_tap_click_end_multifinger_drag(&tap, false, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK(!btns[0].pressed);
@@ -997,20 +997,20 @@ static void test_multifinger_drag_arbitration_and_handoff(void) {
     /* 2. Physical BTN_LEFT hands off with zero duplicate press; physical BTN_RIGHT releases
      *    BTN_LEFT ahead of BTN_RIGHT(true).
      */
-    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4) == 1);
+    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, MS(180), btns, 4) == 1);
     n = tpp_tap_click_step_button(&tap, &cfg, MS(200), &pad_1f, TPP_BTN_LEFT, true, btns, 4, &notify);
     TPP_CHECK_EQ_I64(n, 0);
     TPP_CHECK_EQ_I64(notify, TPP_CLICK_NOTIFY_DOWN);
     TPP_CHECK(tpp_tap_click_has_held_physical_button(&tap));
     /* While physical button is held, begin_multifinger_drag is ignored. */
-    TPP_CHECK_EQ_I64(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_begin_multifinger_drag(&tap, MS(210), btns, 4), 0);
     n = tpp_tap_click_step_button(&tap, &cfg, MS(230), &pad_1f, TPP_BTN_LEFT, false, btns, 4, &notify);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
     TPP_CHECK(!btns[0].pressed);
     TPP_CHECK(!tpp_tap_click_has_held_physical_button(&tap));
 
-    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4) == 1);
+    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, MS(280), btns, 4) == 1);
     n = tpp_tap_click_step_button(&tap, &cfg, MS(300), &nonpad_1f, TPP_BTN_RIGHT, true, btns, 4, &notify);
     TPP_REQUIRE(n == 2);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
@@ -1018,11 +1018,11 @@ static void test_multifinger_drag_arbitration_and_handoff(void) {
     TPP_CHECK_EQ_U64(btns[1].code, TPP_BTN_RIGHT);
     TPP_CHECK(btns[1].pressed);
     TPP_CHECK(tpp_tap_click_has_held_physical_button(&tap));
-    TPP_CHECK_EQ_I64(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_begin_multifinger_drag(&tap, MS(310), btns, 4), 0);
     tpp_tap_click_step_button(&tap, &cfg, MS(320), &nonpad_1f, TPP_BTN_RIGHT, false, btns, 4, &notify);
 
     /* 3. Cancel-all releases held multifinger drag cleanly. */
-    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, btns, 4) == 1);
+    TPP_REQUIRE(tpp_tap_click_begin_multifinger_drag(&tap, MS(350), btns, 4) == 1);
     n = tpp_tap_click_cancel_all(&tap, btns, 4);
     TPP_REQUIRE(n == 1);
     TPP_CHECK_EQ_U64(btns[0].code, TPP_BTN_LEFT);
@@ -1258,14 +1258,27 @@ static void test_tap_verify_wait_early_release_cancel_and_fail_open(void) {
     TPP_CHECK_EQ_I64(tpp_tap_click_cancel_all(&tap, btns, 4), 0);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
 
-    /* 6. Multifinger drag begin flushes pending VERIFY_WAIT click ahead of drag BTN_LEFT press. */
+    /* 6. Multifinger drag begin flushes pending VERIFY_WAIT click ahead of drag BTN_LEFT press
+     *    and preserves the supplied t_ns on the flushed TAP_COMMITTED record.
+     */
+    tpp_log_ring_t mf_ring;
+    tpp_log_ring_init(&mf_ring);
+    tpp_log_ring_set_filter(&mf_ring, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP);
     tpp_tap_click_init(&tap);
+    tpp_tap_click_set_log(&tap, &mf_ring);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(800), &c1, 1, &ctx1, btns, 4), 0);
     TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(822), NULL, 0, &ctx0, btns, 4), 0);
-    n = tpp_tap_click_begin_multifinger_drag(&tap, btns, 4);
+    n = tpp_tap_click_begin_multifinger_drag(&tap, MS(840), btns, 4);
     TPP_REQUIRE(n == 3);
     TPP_CHECK(btns[0].pressed && !btns[1].pressed && btns[2].pressed);
     TPP_CHECK_EQ_I64(tap.state, TPP_TAP_MULTIFINGER_DRAG);
+    tpp_log_record_t mf_recs[8];
+    uint32_t mf_dropped = 0U;
+    uint32_t mf_n = tpp_log_ring_drain(&mf_ring, mf_recs, 8U, &mf_dropped);
+    TPP_REQUIRE(mf_n == 2U);
+    TPP_CHECK_EQ_U64(mf_recs[1].kind, TPP_LOG_TAP_COMMITTED);
+    TPP_CHECK_EQ_U64(mf_recs[1].t_ns, MS(840));
+    TPP_CHECK_EQ_U64(mf_recs[1].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_FLUSHED);
 }
 
 static void test_dead_state_clears_anchors_and_nonfinite_guards(void) {

@@ -517,6 +517,7 @@ void tpp_model_init(tpp_model_t *model,
     model->reversal_cushion_mm = TPP_DEFAULT_REVERSAL_CUSHION_MM;
     model->scroll_natural_sign = natural_scroll ? 1.0 : -1.0;
     model->pinch_enabled = true;
+    model->momentum_enabled = true;
     if (params && tpp_params_validate(params, sizeof(*params))) {
         model->params = *params;
     } else {
@@ -679,6 +680,11 @@ void tpp_model_set_scroll_method(tpp_model_t *model, tpp_scroll_method_t method)
 void tpp_model_set_pinch_enabled(tpp_model_t *model, bool enabled) {
     if (!model) return;
     model->pinch_enabled = enabled;
+}
+
+void tpp_model_set_momentum_enabled(tpp_model_t *model, bool enabled) {
+    if (!model) return;
+    model->momentum_enabled = enabled;
 }
 
 void tpp_model_set_bottom_button_areas(tpp_model_t *model, bool enabled) {
@@ -3197,7 +3203,7 @@ void tpp_model_feed_frame_hw_ex(tpp_model_t *model,
         bool can_launch = (model->mode == TPP_MODE_EDGE_SCROLL)
             ? (n_eligible == 0)
             : (n_eligible <= 1);
-        if (release.released && can_launch) {
+        if (model->momentum_enabled && release.released && can_launch) {
             scroll_fsm_launch_momentum(&model->params.momentum, &model->scroll, t_ns,
                                        release.raw_vel_mm_s, n_eligible == 0, model->log);
         } else if (!scroll_state_is_momentum(model->scroll.state)) {
@@ -3380,7 +3386,7 @@ void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_outp
     }
 }
 
-void tpp_model_cancel_scroll(tpp_model_t *model) {
+void tpp_model_cancel_scroll(tpp_model_t *model, uint64_t t_ns) {
     if (!model) return;
     switch (model->scroll.state) {
     case TPP_SCROLL_HOLD_TWO_FINGER_NORMAL:
@@ -3404,18 +3410,18 @@ void tpp_model_cancel_scroll(tpp_model_t *model) {
         return;
     }
     if (model->mode == TPP_MODE_TWO_FINGER || model->mode == TPP_MODE_EDGE_SCROLL) {
-        model_set_mode(model, 0ULL, TPP_MODE_IDLE, model->eligible_fingers);
+        model_set_mode(model, t_ns, TPP_MODE_IDLE, model->eligible_fingers);
     }
 }
 
-void tpp_model_cancel_pinch(tpp_model_t *model) {
+void tpp_model_cancel_pinch(tpp_model_t *model, uint64_t t_ns) {
     if (!model) return;
     switch (model->scroll.state) {
     case TPP_SCROLL_HOLD_TWO_FINGER_PINCH_ONLY:
     case TPP_SCROLL_ACTIVE_PINCH:
         scroll_fsm_reset_to_idle(&model->scroll);
         if (model->mode == TPP_MODE_TWO_FINGER) {
-            model_set_mode(model, 0ULL, TPP_MODE_IDLE, model->eligible_fingers);
+            model_set_mode(model, t_ns, TPP_MODE_IDLE, model->eligible_fingers);
         }
         break;
     case TPP_SCROLL_IDLE:
@@ -3478,22 +3484,22 @@ tpp_multifinger_drag_event_t tpp_model_step_multifinger_drag(tpp_model_t *model,
     return TPP_MULTIFINGER_DRAG_EVENT_NONE;
 }
 
-void tpp_model_cancel_multifinger_drag(tpp_model_t *model, bool has_contacts) {
+void tpp_model_cancel_multifinger_drag(tpp_model_t *model, uint64_t t_ns, bool has_contacts) {
     if (!model || model->multifinger_drag.state == TPP_MULTIFINGER_DRAG_STATE_IDLE) {
         return;
     }
     bool lock_out = has_contacts &&
                     (model->multifinger_drag_mode != TPP_MULTIFINGER_DRAG_NONE);
-    multifinger_drag_set_state(model, 0ULL, model->eligible_fingers,
+    multifinger_drag_set_state(model, t_ns, model->eligible_fingers,
                                lock_out ? TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT
                                         : TPP_MULTIFINGER_DRAG_STATE_IDLE);
 }
 
-void tpp_model_cancel_multifinger_drag_if_armed(tpp_model_t *model) {
+void tpp_model_cancel_multifinger_drag_if_armed(tpp_model_t *model, uint64_t t_ns) {
     if (!model || model->multifinger_drag.state != TPP_MULTIFINGER_DRAG_STATE_ARMED) {
         return;
     }
-    multifinger_drag_set_state(model, 0ULL, model->eligible_fingers,
+    multifinger_drag_set_state(model, t_ns, model->eligible_fingers,
                                TPP_MULTIFINGER_DRAG_STATE_LOCKED_OUT);
 }
 
@@ -3508,7 +3514,7 @@ tpp_multifinger_drag_event_t tpp_model_set_multifinger_drag(tpp_model_t *model,
     if (mode != model->multifinger_drag_mode) {
         bool was_holding = multifinger_drag_is_holding(model->multifinger_drag.state);
         model->multifinger_drag_mode = mode;
-        tpp_model_cancel_multifinger_drag(model, has_contacts);
+        tpp_model_cancel_multifinger_drag(model, 0ULL, has_contacts);
         return was_holding ? TPP_MULTIFINGER_DRAG_EVENT_END : TPP_MULTIFINGER_DRAG_EVENT_NONE;
     }
 
