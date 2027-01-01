@@ -413,7 +413,11 @@ pub struct LogRecord {
 impl LogRecord {
     /// Decodes a raw C [`sys::tpp_log_record_t`]. Returns `None` when `kind == 0` or level/subsystem
     /// metadata is unrecognized.
-    pub fn from_raw(raw: sys::tpp_log_record_t) -> Option<Self> {
+    ///
+    /// # Safety
+    /// The active union arm of `raw.data` matching `raw.kind` must be validly initialized (in
+    /// particular any `bool` field in that arm must hold `0` or `1`, as produced by the C library).
+    pub unsafe fn from_raw(raw: sys::tpp_log_record_t) -> Option<Self> {
         if raw.kind == 0 {
             return None;
         }
@@ -837,10 +841,15 @@ pub struct LogBatch {
 
 impl LogBatch {
     /// Builds a [`LogBatch`] from a raw C slice of drained records and overflow count.
-    pub fn from_raw_slice(raw: &[sys::tpp_log_record_t], dropped: u32) -> Self {
+    ///
+    /// # Safety
+    /// Every element `r` in `raw` must satisfy the safety contract of [`LogRecord::from_raw`] (the
+    /// active union arm of `r.data` matching `r.kind` must be validly initialized).
+    pub unsafe fn from_raw_slice(raw: &[sys::tpp_log_record_t], dropped: u32) -> Self {
         let mut records = InlineBuf::new();
         for r in raw {
-            if let Some(parsed) = LogRecord::from_raw(*r) {
+            // SAFETY: caller guarantees each element of `raw` has a validly initialized union arm.
+            if let Some(parsed) = unsafe { LogRecord::from_raw(*r) } {
                 records.push(parsed);
             }
         }
@@ -870,7 +879,8 @@ impl LogBatch {
         let initialized = unsafe {
             core::slice::from_raw_parts(raw.as_ptr() as *const sys::tpp_log_record_t, count)
         };
-        Self::from_raw_slice(initialized, dropped)
+        // SAFETY: `fill` initialized `initialized` with valid C `tpp_log_record_t` values.
+        unsafe { Self::from_raw_slice(initialized, dropped) }
     }
 }
 

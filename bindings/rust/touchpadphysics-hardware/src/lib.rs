@@ -493,7 +493,8 @@ impl HardwareAssist {
                 let result = unsafe { result.assume_init() };
                 Err(AssistProbeError::new(
                     AssistProbeErrorKind::from_raw(result.status),
-                    LogRecord::from_raw(result.detail),
+                    // SAFETY: `tpp_assist_probe_evdev` initialized `result.detail` (or left kind == 0).
+                    unsafe { LogRecord::from_raw(result.detail) },
                 ))
             }
         }
@@ -794,7 +795,8 @@ mod tests {
         };
         let detailed_err = AssistProbeError::new(
             AssistProbeErrorKind::IoError,
-            LogRecord::from_raw(sample_raw),
+            // SAFETY: `sample_raw.data.assist_probe` matches `TPP_LOG_ASSIST_PROBE_FAIL`.
+            unsafe { LogRecord::from_raw(sample_raw) },
         );
         assert!(detailed_err.detail.is_some());
         assert!(detailed_err.to_string().contains("step=flock"));
@@ -805,7 +807,8 @@ mod tests {
         alloc_raw.data.assist_probe.os_errno = 12;
         let alloc_err = AssistProbeError::new(
             AssistProbeErrorKind::IoError,
-            LogRecord::from_raw(alloc_raw),
+            // SAFETY: `alloc_raw.data.assist_probe` matches `TPP_LOG_ASSIST_PROBE_FAIL`.
+            unsafe { LogRecord::from_raw(alloc_raw) },
         );
         assert!(alloc_err.to_string().contains("step=alloc"));
         assert!(alloc_err.to_string().contains("errno=12"));

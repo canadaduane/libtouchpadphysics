@@ -919,8 +919,11 @@ pub enum Event {
 }
 
 impl Event {
-    fn from_raw(ev: &sys::tpp_event_t) -> Option<Self> {
-        // SAFETY: `ev.type_` identifies the initialized variant of `ev.data` set by C11 engine.c.
+    /// # Safety
+    /// The active union arm of `ev.data` matching `ev.type_` must be validly initialized (in
+    /// particular any `bool` field in that arm must hold `0` or `1`).
+    unsafe fn from_raw(ev: &sys::tpp_event_t) -> Option<Self> {
+        // SAFETY: caller guarantees `ev.data`'s active union arm matches `ev.type_`.
         unsafe {
             match ev.type_ {
                 sys::TPP_EVENT_POINTER_MOTION => {
@@ -1015,12 +1018,19 @@ impl_inline_batch!(
     "events"
 );
 
-impl From<sys::tpp_event_batch_t> for EventBatch {
-    fn from(raw: sys::tpp_event_batch_t) -> Self {
+impl EventBatch {
+    /// Decodes a raw C [`sys::tpp_event_batch_t`].
+    ///
+    /// # Safety
+    /// For each `ev` in `&raw.events[..min(raw.count, TPP_MAX_EVENTS)]`, the active union arm of
+    /// `ev.data` matching `ev.type_` must be validly initialized (in particular any `bool` field
+    /// must hold `0` or `1`, as produced by the C library).
+    pub unsafe fn from_raw(raw: sys::tpp_event_batch_t) -> Self {
         let count = (raw.count as usize).min(sys::TPP_MAX_EVENTS);
         let mut events = InlineBuf::new();
         for ev in &raw.events[..count] {
-            if let Some(parsed) = Event::from_raw(ev) {
+            // SAFETY: caller guarantees each event in `..count` has a valid active union arm.
+            if let Some(parsed) = unsafe { Event::from_raw(ev) } {
                 events.push(parsed);
             }
         }
@@ -1064,7 +1074,8 @@ impl Engine {
     unsafe fn collect_batch(fill: impl FnOnce(*mut sys::tpp_event_batch_t)) -> EventBatch {
         let mut raw = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
         fill(raw.as_mut_ptr());
-        unsafe { raw.assume_init() }.into()
+        // SAFETY: `fill` initialized a valid C `tpp_event_batch_t`.
+        unsafe { EventBatch::from_raw(raw.assume_init()) }
     }
 
     /// Updates runtime configuration without resetting active contacts.
@@ -1081,7 +1092,8 @@ impl Engine {
         if !applied {
             return None;
         }
-        Some(unsafe { raw.assume_init() }.into())
+        // SAFETY: `tpp_engine_set_config` initialized `raw` with valid C events.
+        Some(unsafe { EventBatch::from_raw(raw.assume_init()) })
     }
 
     /// Clears all active contacts, buffered frames, tap state, and momentum.
@@ -1701,7 +1713,8 @@ mod tests {
             },
         };
 
-        let batch = EventBatch::from(raw);
+        // SAFETY: all 5 populated events have validly initialized active union arms.
+        let batch = unsafe { EventBatch::from_raw(raw) };
         let copied = batch;
         assert_eq!(copied, batch);
         assert!(batch.overflow);
