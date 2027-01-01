@@ -438,6 +438,9 @@ impl AssistOptions {
 /// Active background hardware sensor assist driver bound to one touchpad device.
 pub struct HardwareAssist {
     ptr: NonNull<ffi::tpp_assist_t>,
+    /// Lazy full-capacity scratch buffer (kept at `len == 0`) allocated only while raw capture is
+    /// enabled so `drain_raw_frames` avoids both large stack arrays and partial-drain re-arming.
+    raw_scratch: Vec<ffi::tpp_assist_heatmap_frame_t>,
 }
 
 // The underlying C driver synchronizes internal worker state with a mutex.
@@ -482,7 +485,10 @@ impl HardwareAssist {
             )
         };
         match NonNull::new(ptr) {
-            Some(ptr) => Ok(Self { ptr }),
+            Some(ptr) => Ok(Self {
+                ptr,
+                raw_scratch: Vec::new(),
+            }),
             None => {
                 let result = unsafe { result.assume_init() };
                 Err(AssistProbeError::new(
@@ -606,46 +612,60 @@ impl HardwareAssist {
 
     /// Enables or disables opt-in raw heatmap frame capture on the assist worker (default: `false`).
     ///
-    /// Returns `false` if enabling failed to allocate the internal ring buffer.
+    /// Returns `false` if enabling failed to allocate the internal ring or scratch buffer.
+    #[must_use]
     pub fn set_raw_capture(&mut self, enabled: bool) -> bool {
-        unsafe { ffi::tpp_assist_set_raw_capture(self.ptr.as_ptr(), enabled) }
+        if enabled {
+            if self.raw_scratch.capacity() < ASSIST_RAW_RING_CAPACITY {
+                let mut buf = Vec::new();
+                if buf.try_reserve_exact(ASSIST_RAW_RING_CAPACITY).is_err() {
+                    return false;
+                }
+                self.raw_scratch = buf;
+            }
+            let ok = unsafe { ffi::tpp_assist_set_raw_capture(self.ptr.as_ptr(), true) };
+            if !ok {
+                self.raw_scratch = Vec::new();
+            }
+            ok
+        } else {
+            let ok = unsafe { ffi::tpp_assist_set_raw_capture(self.ptr.as_ptr(), false) };
+            self.raw_scratch = Vec::new();
+            ok
+        }
     }
 
     /// Drains buffered raw heatmap frames into `out` in FIFO order and returns the count of
     /// dropped frames since the previous drain.
     ///
-    /// Allocates zero heap memory when no frames are pending.
+    /// Performs a single full-capacity FFI drain so C never spuriously re-arms `notify_fd`,
+    /// allocates zero heap memory when no frames are pending, and avoids stack-allocating raw
+    /// heatmap frames.
     /// Canonical `notify_fd` wakeup order: [`Self::poll_into`], then [`Self::latency`], then
     /// [`Self::drain_logs`], then `drain_raw_frames`.
     pub fn drain_raw_frames(&mut self, out: &mut Vec<HeatmapFrame>) -> u32 {
-        const BATCH: usize = 4;
-        let mut raw = [const { MaybeUninit::<ffi::tpp_assist_heatmap_frame_t>::uninit() }; BATCH];
-        let mut total_dropped = 0u32;
-
-        loop {
-            let mut dropped = 0u32;
-            let count = unsafe {
-                ffi::tpp_assist_drain_raw_frames(
-                    self.ptr.as_ptr(),
-                    raw.as_mut_ptr() as *mut ffi::tpp_assist_heatmap_frame_t,
-                    BATCH as u32,
-                    &mut dropped,
-                )
-            } as usize;
-            total_dropped = total_dropped.saturating_add(dropped);
-            let count = count.min(BATCH);
-            for slot in &raw[..count] {
-                let frame = unsafe { slot.assume_init_ref() };
-                if let Some(decoded) = HeatmapFrame::from_raw(frame) {
-                    out.push(decoded);
-                }
-            }
-            if count < BATCH {
-                break;
+        debug_assert!(self.raw_scratch.is_empty());
+        if self.raw_scratch.capacity() < ASSIST_RAW_RING_CAPACITY {
+            return 0;
+        }
+        let spare = &mut self.raw_scratch.spare_capacity_mut()[..ASSIST_RAW_RING_CAPACITY];
+        let mut dropped = 0u32;
+        let count = unsafe {
+            ffi::tpp_assist_drain_raw_frames(
+                self.ptr.as_ptr(),
+                spare.as_mut_ptr() as *mut ffi::tpp_assist_heatmap_frame_t,
+                ASSIST_RAW_RING_CAPACITY as u32,
+                &mut dropped,
+            )
+        } as usize;
+        let count = count.min(ASSIST_RAW_RING_CAPACITY);
+        for slot in &spare[..count] {
+            let frame = unsafe { slot.assume_init_ref() };
+            if let Some(decoded) = HeatmapFrame::from_raw(frame) {
+                out.push(decoded);
             }
         }
-
-        total_dropped
+        dropped
     }
 }
 
