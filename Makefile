@@ -17,7 +17,6 @@ SRCS = \
 HEADERS = \
 	include/touchpadphysics.h \
 	include/touchpadphysics-log.h \
-	include/touchpadphysics-log-fmt.h \
 	include/touchpadphysics-tuning.h \
 	include/touchpadphysics-evdev.h \
 	src/tpp_internal.h \

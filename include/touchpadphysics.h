@@ -5,25 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "touchpadphysics-log.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#ifndef TPP_API
-#  if defined(_WIN32) || defined(__CYGWIN__)
-#    ifdef TPP_BUILDING_SHARED
-#      define TPP_API __declspec(dllexport)
-#    else
-#      define TPP_API
-#    endif
-#  elif defined(__GNUC__) && __GNUC__ >= 4
-#    define TPP_API __attribute__((visibility("default")))
-#  else
-#    define TPP_API
-#  endif
-#endif
-
-#include "touchpadphysics-log.h"
 
 #define TPP_VERSION_MAJOR 0
 #define TPP_VERSION_MINOR 1

@@ -3,8 +3,31 @@
 
 #include "../../abi_check_common.h"
 
+TPP_ABI_ASSERT_U32_ENUM(tpp_drag_lock_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_tap_button_map_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_click_method_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_accel_profile_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_scroll_method_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_multifinger_drag_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_contact_state_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_contact_flags_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_telemetry_reason_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_phase_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_event_type_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_scroll_stop_reason_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_modifier_t);
+
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_level_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_subsystem_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_kind_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_palm_reason_t);
 TPP_ABI_ASSERT_U32_ENUM(tpp_log_contact_promote_reason_t);
 TPP_ABI_ASSERT_U32_ENUM(tpp_log_tap_commit_path_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_tap_cancel_reason_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_mode_id_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_multifinger_drag_state_id_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_assist_probe_step_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_assist_err_reason_t);
 
 static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_device_info_t, width_mm),

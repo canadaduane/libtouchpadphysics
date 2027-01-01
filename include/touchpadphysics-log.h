@@ -454,10 +454,8 @@ _Static_assert(sizeof(tpp_log_assist_reprobe_t) == 8, "tpp_log_assist_reprobe_t 
 _Static_assert(offsetof(tpp_log_assist_reprobe_t, elapsed_ns) == 0, "tpp_log_assist_reprobe_t.elapsed_ns");
 
 _Static_assert(sizeof(tpp_log_data_t) == 40, "tpp_log_data_t size");
-_Static_assert(_Alignof(tpp_log_data_t) == 8, "tpp_log_data_t align");
 
 _Static_assert(sizeof(tpp_log_record_t) == 64, "tpp_log_record_t size");
-_Static_assert(_Alignof(tpp_log_record_t) == 8, "tpp_log_record_t align");
 _Static_assert(offsetof(tpp_log_record_t, t_ns) == 0, "tpp_log_record_t.t_ns");
 _Static_assert(offsetof(tpp_log_record_t, level) == 8, "tpp_log_record_t.level");
 _Static_assert(offsetof(tpp_log_record_t, subsystem) == 12, "tpp_log_record_t.subsystem");

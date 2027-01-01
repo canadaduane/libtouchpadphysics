@@ -7,6 +7,10 @@
 
 #include "touchpadphysics-log.h"
 
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(TPP_LOG_RING_CAPACITY > 0U, "TPP_LOG_RING_CAPACITY must be positive");
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -193,7 +193,7 @@ TPP_API uint32_t tpp_assist_drain_raw_frames(tpp_assist_t *assist,
                                              uint32_t max_frames,
                                              uint32_t *dropped_out);
 
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(tpp_assist_timing_params_t) == 48, "tpp_assist_timing_params_t size");
 _Static_assert(offsetof(tpp_assist_timing_params_t, initial_estimate_ns) == 0, "tpp_assist_timing_params_t.initial_estimate_ns");
 _Static_assert(offsetof(tpp_assist_timing_params_t, budget_margin_ns) == 8, "tpp_assist_timing_params_t.budget_margin_ns");

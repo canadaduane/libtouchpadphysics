@@ -79,7 +79,7 @@ TPP_API int tpp_heatmap_match_targets(const int16_t *cells,
                                       tpp_contact_telemetry_t *out_items,
                                       int max_items);
 
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(tpp_heatmap_geometry_t) == 32, "tpp_heatmap_geometry_t size");
 _Static_assert(offsetof(tpp_heatmap_geometry_t, rows) == 0, "tpp_heatmap_geometry_t.rows");
 _Static_assert(offsetof(tpp_heatmap_geometry_t, cols) == 4, "tpp_heatmap_geometry_t.cols");
