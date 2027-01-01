@@ -1,10 +1,12 @@
 CC ?= cc
 AR ?= ar
+CPPFLAGS ?=
 CFLAGS ?= -O2 -Wall -Wextra -Werror
 LDFLAGS ?=
 LDLIBS ?= -lm
 
-TPP_CFLAGS = -std=c11 -fPIC -fvisibility=hidden -Iinclude $(CFLAGS)
+TPP_CPPFLAGS = -Iinclude $(CPPFLAGS)
+TPP_CFLAGS = -std=c11 -fPIC -fvisibility=hidden $(CFLAGS)
 
 SRCS = \
 	src/physics_model.c \
@@ -32,7 +34,7 @@ all: libtouchpadphysics.so libtouchpadphysics.a
 $(OBJS): $(HEADERS)
 
 %.o: %.c
-	$(CC) $(TPP_CFLAGS) -DTPP_BUILDING_SHARED -c $< -o $@
+	$(CC) $(TPP_CPPFLAGS) $(TPP_CFLAGS) -DTPP_BUILDING_SHARED -c $< -o $@
 
 libtouchpadphysics.so: $(OBJS)
 	$(CC) -shared $(LDFLAGS) $(OBJS) -o $@ $(LDLIBS)
