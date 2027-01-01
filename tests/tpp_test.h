@@ -7,12 +7,17 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#define TPP_MS(x) ((uint64_t)(x) * 1000000ULL)
+
+#ifndef TPP_TEST_NO_CORE
 #include "touchpadphysics.h"
+#endif
 
 static int tpp_test_current_fails = 0;
 static int tpp_test_total_fails = 0;
 static int tpp_test_total_runs = 0;
 
+#ifndef TPP_TEST_NO_CORE
 static inline tpp_contact_t tpp_make_contact(int32_t id,
                                              tpp_contact_state_t state,
                                              double x_mm,
@@ -27,6 +32,7 @@ static inline tpp_contact_t tpp_make_contact(int32_t id,
     c.size = size;
     return c;
 }
+#endif
 
 #define TPP_CHECK(cond)                                                          \
     do {                                                                         \

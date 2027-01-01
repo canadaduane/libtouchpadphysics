@@ -4,73 +4,72 @@
 #include "assist_raw_ring.h"
 #include "tpp_test.h"
 
-#define MS(x) ((uint64_t)(x) * 1000000ULL)
 
 static void test_timing_p95_window_ignores_single_stall_and_reprobes(void) {
     tpp_assist_timing_t timing;
-    tpp_assist_timing_init(&timing, NULL, MS(52));
+    tpp_assist_timing_init(&timing, NULL, TPP_MS(52));
 
     /* Cold start returns driver default estimate and 0 min floor. */
-    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), MS(52));
+    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), TPP_MS(52));
     TPP_CHECK_EQ_U64(tpp_assist_timing_observed_min_ns(&timing), 0ULL);
 
     /* First-read 600 ms stall must not lock out launches (< 3 samples). */
-    tpp_assist_timing_observe_ok(&timing, MS(1000), MS(600));
+    tpp_assist_timing_observe_ok(&timing, TPP_MS(1000), TPP_MS(600));
     TPP_CHECK_EQ_U64(tpp_assist_timing_observed_min_ns(&timing), 0ULL);
-    TPP_CHECK(tpp_assist_timing_should_launch(&timing, MS(1100), MS(1300)));
+    TPP_CHECK(tpp_assist_timing_should_launch(&timing, TPP_MS(1100), TPP_MS(1300)));
 
     /* Feed 19 normal 51 ms reads + one 2000 ms freak stall: p95 stays 51 ms. */
-    uint64_t now = MS(2000);
+    uint64_t now = TPP_MS(2000);
     for (int i = 0; i < 19; i++) {
-        tpp_assist_timing_observe_ok(&timing, now, MS(51));
-        now += MS(100);
+        tpp_assist_timing_observe_ok(&timing, now, TPP_MS(51));
+        now += TPP_MS(100);
     }
-    tpp_assist_timing_observe_ok(&timing, now, MS(2000));
-    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), MS(51));
-    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_min_ns(&timing), MS(51));
+    tpp_assist_timing_observe_ok(&timing, now, TPP_MS(2000));
+    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), TPP_MS(51));
+    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_min_ns(&timing), TPP_MS(51));
 
     /* Deadline tighter than observed_min_ns (30 ms < 51 ms) is skipped right after an attempt... */
-    TPP_CHECK(!tpp_assist_timing_should_launch(&timing, now + MS(10), now + MS(40)));
+    TPP_CHECK(!tpp_assist_timing_should_launch(&timing, now + TPP_MS(10), now + TPP_MS(40)));
     /* ...but after reprobe_interval_ns (5000 ms), one measurement read is still permitted. */
-    TPP_CHECK(tpp_assist_timing_should_launch(&timing, now + MS(5000), now + MS(5030)));
+    TPP_CHECK(tpp_assist_timing_should_launch(&timing, now + TPP_MS(5000), now + TPP_MS(5030)));
 }
 
 static void test_timing_error_backoff_and_resume_reset(void) {
     tpp_assist_timing_t timing;
-    tpp_assist_timing_init(&timing, NULL, MS(52));
+    tpp_assist_timing_init(&timing, NULL, TPP_MS(52));
 
     for (int i = 0; i < 5; i++) {
-        tpp_assist_timing_observe_ok(&timing, MS(1000 + i * 100), MS(48));
+        tpp_assist_timing_observe_ok(&timing, TPP_MS(1000 + i * 100), TPP_MS(48));
     }
-    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), MS(48));
+    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), TPP_MS(48));
 
     /* Errors 1 and 2 do not trigger backoff yet (threshold = 3). */
     TPP_CHECK(!tpp_assist_timing_in_backoff(NULL));
     TPP_CHECK(!tpp_assist_timing_in_backoff(&timing));
-    tpp_assist_timing_observe_err(&timing, MS(2000));
-    tpp_assist_timing_observe_err(&timing, MS(2100));
+    tpp_assist_timing_observe_err(&timing, TPP_MS(2000));
+    tpp_assist_timing_observe_err(&timing, TPP_MS(2100));
     TPP_CHECK(!tpp_assist_timing_in_backoff(&timing));
-    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), MS(48));
-    TPP_CHECK(tpp_assist_timing_should_launch(&timing, MS(2150), MS(2400)));
+    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), TPP_MS(48));
+    TPP_CHECK(tpp_assist_timing_should_launch(&timing, TPP_MS(2150), TPP_MS(2400)));
 
     /* Error 3 triggers 500 ms backoff and reports 0 tail so engine disables grace waits. */
-    tpp_assist_timing_observe_err(&timing, MS(2200));
+    tpp_assist_timing_observe_err(&timing, TPP_MS(2200));
     TPP_CHECK(tpp_assist_timing_in_backoff(&timing));
     TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), 0ULL);
-    TPP_CHECK(!tpp_assist_timing_should_launch(&timing, MS(2500), MS(3000)));
-    TPP_CHECK(tpp_assist_timing_should_launch(&timing, MS(2700), MS(3000)));
+    TPP_CHECK(!tpp_assist_timing_should_launch(&timing, TPP_MS(2500), TPP_MS(3000)));
+    TPP_CHECK(tpp_assist_timing_should_launch(&timing, TPP_MS(2700), TPP_MS(3000)));
 
     /* Error 4 doubles backoff to 1000 ms. */
-    tpp_assist_timing_observe_err(&timing, MS(2700));
+    tpp_assist_timing_observe_err(&timing, TPP_MS(2700));
     TPP_CHECK(tpp_assist_timing_in_backoff(&timing));
-    TPP_CHECK(!tpp_assist_timing_should_launch(&timing, MS(3500), MS(4000)));
-    TPP_CHECK(tpp_assist_timing_should_launch(&timing, MS(3700), MS(4000)));
+    TPP_CHECK(!tpp_assist_timing_should_launch(&timing, TPP_MS(3500), TPP_MS(4000)));
+    TPP_CHECK(tpp_assist_timing_should_launch(&timing, TPP_MS(3700), TPP_MS(4000)));
 
     /* Reset (e.g. suspend/resume) clears backoff while preserving learned 48 ms latency. */
     tpp_assist_timing_reset(&timing);
     TPP_CHECK(!tpp_assist_timing_in_backoff(&timing));
-    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), MS(48));
-    TPP_CHECK(tpp_assist_timing_should_launch(&timing, MS(3710), MS(4000)));
+    TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), TPP_MS(48));
+    TPP_CHECK(tpp_assist_timing_should_launch(&timing, TPP_MS(3710), TPP_MS(4000)));
 
     /* Options validation size_t guard check. */
     tpp_assist_options_t opts;
@@ -96,7 +95,7 @@ static void test_backoff_edge_cases_ring_bounds_and_probe_invalid_args(void) {
     TPP_CHECK(tpp_assist_timing_params_validate(&odd_params));
 
     tpp_assist_timing_t timing;
-    tpp_assist_timing_init(&timing, &odd_params, MS(50));
+    tpp_assist_timing_init(&timing, &odd_params, TPP_MS(50));
     tpp_assist_timing_observe_err(&timing, 100ULL);
     TPP_CHECK_EQ_U64(timing.backoff_until_ns, 101ULL);
     tpp_assist_timing_observe_err(&timing, 200ULL);
@@ -108,7 +107,7 @@ static void test_backoff_edge_cases_ring_bounds_and_probe_invalid_args(void) {
     tpp_assist_timing_params_t wide_params = odd_params;
     wide_params.backoff_base_ns = 1ULL;
     wide_params.backoff_max_ns = (1ULL << 25);
-    tpp_assist_timing_init(&timing, &wide_params, MS(50));
+    tpp_assist_timing_init(&timing, &wide_params, TPP_MS(50));
     for (int i = 0; i < 26; i++) {
         tpp_assist_timing_observe_err(&timing, 1000ULL);
     }
@@ -119,12 +118,12 @@ static void test_backoff_edge_cases_ring_bounds_and_probe_invalid_args(void) {
     TPP_CHECK_EQ_U64(timing.backoff_until_ns, UINT64_MAX);
 
     /* 4. Corrupted out-of-range sample_head / sample_count stay memory-safe and self-heal. */
-    tpp_assist_timing_init(&timing, NULL, MS(50));
+    tpp_assist_timing_init(&timing, NULL, TPP_MS(50));
     timing.sample_head = 999U;
     timing.sample_count = 999U;
     TPP_CHECK_EQ_U64(tpp_assist_timing_observed_tail_ns(&timing), 0ULL);
     TPP_CHECK_EQ_U64(tpp_assist_timing_observed_min_ns(&timing), 0ULL);
-    tpp_assist_timing_observe_ok(&timing, MS(100), MS(42));
+    tpp_assist_timing_observe_ok(&timing, TPP_MS(100), TPP_MS(42));
     TPP_CHECK_EQ_U64(timing.sample_count, TPP_ASSIST_TIMING_WINDOW);
     TPP_CHECK(timing.sample_head < TPP_ASSIST_TIMING_WINDOW);
 
@@ -197,8 +196,8 @@ static void test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup(void) {
 
     tpp_assist_heatmap_frame_t in_frame;
     memset(&in_frame, 0, sizeof(in_frame));
-    in_frame.t_start_ns = MS(10);
-    in_frame.t_end_ns = MS(20);
+    in_frame.t_start_ns = TPP_MS(10);
+    in_frame.t_end_ns = TPP_MS(20);
     in_frame.geom.rows = 19U;
     in_frame.geom.cols = 29U;
     in_frame.geom.width_mm = 111.4;
@@ -222,8 +221,8 @@ static void test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup(void) {
     TPP_CHECK(ring.frames != NULL);
 
     for (uint32_t i = 0U; i < 3U; i++) {
-        in_frame.t_start_ns = MS(100 + i);
-        in_frame.t_end_ns = MS(105 + i);
+        in_frame.t_start_ns = TPP_MS(100 + i);
+        in_frame.t_end_ns = TPP_MS(105 + i);
         in_frame.cells[0] = (int16_t)(100 + (int)i);
         TPP_CHECK(tpp_assist_raw_ring_push(&ring, &in_frame));
     }
@@ -231,21 +230,21 @@ static void test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup(void) {
     TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, out, 2U, &dropped, &more), 2U);
     TPP_CHECK_EQ_U64(dropped, 0U);
     TPP_CHECK(more);
-    TPP_CHECK_EQ_U64(out[0].t_start_ns, MS(100));
+    TPP_CHECK_EQ_U64(out[0].t_start_ns, TPP_MS(100));
     TPP_CHECK_EQ_I64(out[0].cells[0], 100);
-    TPP_CHECK_EQ_U64(out[1].t_start_ns, MS(101));
+    TPP_CHECK_EQ_U64(out[1].t_start_ns, TPP_MS(101));
     TPP_CHECK_EQ_I64(out[1].cells[0], 101);
 
     TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, out, 4U, &dropped, &more), 1U);
     TPP_CHECK_EQ_U64(dropped, 0U);
     TPP_CHECK(!more);
-    TPP_CHECK_EQ_U64(out[0].t_start_ns, MS(102));
+    TPP_CHECK_EQ_U64(out[0].t_start_ns, TPP_MS(102));
     TPP_CHECK_EQ_I64(out[0].cells[0], 102);
 
     /* Push TPP_ASSIST_RAW_RING_CAPACITY + 5 frames: oldest 5 dropped, newest 16 preserved FIFO. */
     uint32_t total = TPP_ASSIST_RAW_RING_CAPACITY + 5U;
     for (uint32_t i = 0U; i < total; i++) {
-        in_frame.t_start_ns = MS(1000 + i);
+        in_frame.t_start_ns = TPP_MS(1000 + i);
         in_frame.cells[0] = (int16_t)(1000 + (int)i);
         TPP_CHECK(tpp_assist_raw_ring_push(&ring, &in_frame));
     }
@@ -257,7 +256,7 @@ static void test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup(void) {
     TPP_CHECK_EQ_U64(dropped, 5U);
     TPP_CHECK(!more);
     for (uint32_t i = 0U; i < TPP_ASSIST_RAW_RING_CAPACITY; i++) {
-        TPP_CHECK_EQ_U64(drained[i].t_start_ns, MS(1005 + i));
+        TPP_CHECK_EQ_U64(drained[i].t_start_ns, TPP_MS(1005 + i));
         TPP_CHECK_EQ_I64(drained[i].cells[0], (int64_t)(1005 + i));
     }
 

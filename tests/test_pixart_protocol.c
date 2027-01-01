@@ -4,7 +4,6 @@
 #include "pixart_protocol.h"
 #include "tpp_test.h"
 
-#define MS(x) ((uint64_t)(x) * 1000000ULL)
 
 static void test_pixart_frame_codec_and_hid_uevent_parsing(void) {
     /* 1. Report 0x42/0x43 register encoding and Part ID validation. */
@@ -72,7 +71,7 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     tpp_assist_timing_t timing;
     tpp_assist_timing_init(&timing, &opts.timing, TPP_PIXART_DEFAULT_EST_NS);
     for (int i = 0; i < 5; i++) {
-        tpp_assist_timing_observe_ok(&timing, MS(100 + i * 100), MS(50));
+        tpp_assist_timing_observe_ok(&timing, TPP_MS(100 + i * 100), TPP_MS(50));
     }
 
     /* 1. Upper-pad contact (y = 66 mm -> row 1 + margin 3 = 5 rows = 290B -> 2 chunks = 512B = 8 complete rows). */
@@ -82,15 +81,15 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     demand.targets[0].contact_id = 10;
     demand.targets[0].x_mm = 50.0;
     demand.targets[0].y_mm = 66.0;
-    demand.targets[0].deadline_ns = MS(1000);
+    demand.targets[0].deadline_ns = TPP_MS(1000);
     demand.targets[1].contact_id = 11;
     demand.targets[1].x_mm = 60.0;
     demand.targets[1].y_mm = 10.0; /* Bottom edge, but already fulfilled */
-    demand.targets[1].deadline_ns = MS(1000);
+    demand.targets[1].deadline_ns = TPP_MS(1000);
 
     int32_t fulfilled[1] = { 11 };
     tpp_pixart_read_plan_t plan;
-    tpp_pixart_plan_read(&demand, fulfilled, 1, &timing, MS(600), &geom, &opts, &plan);
+    tpp_pixart_plan_read(&demand, fulfilled, 1, &timing, TPP_MS(600), &geom, &opts, &plan);
     TPP_CHECK(plan.should_read);
     TPP_CHECK(!plan.is_reprobe);
     TPP_CHECK_EQ_U64(plan.reprobe_elapsed_ns, 0ULL);
@@ -101,7 +100,7 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     TPP_CHECK_EQ_U64(plan.total_bytes, 512U);
 
     /* 2. Bottom-edge palm reads all 5 chunks (1102 bytes). */
-    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, TPP_MS(600), &geom, &opts, &plan);
     TPP_CHECK(plan.should_read);
     TPP_CHECK(!plan.is_reprobe);
     TPP_CHECK_EQ_U64(plan.n_targets, 2U);
@@ -112,7 +111,7 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     /* 3. Disabling allow_partial_reads forces all 5 chunks even for upper-pad targets. */
     tpp_assist_options_t full_opts = opts;
     full_opts.allow_partial_reads = false;
-    tpp_pixart_plan_read(&demand, fulfilled, 1, &timing, MS(600), &geom, &full_opts, &plan);
+    tpp_pixart_plan_read(&demand, fulfilled, 1, &timing, TPP_MS(600), &geom, &full_opts, &plan);
     TPP_CHECK(plan.should_read);
     TPP_CHECK_EQ_U64(plan.rows_read, 19U);
     TPP_CHECK_EQ_U64(plan.n_chunks, 5U);
@@ -122,32 +121,32 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
      *    then launches as a periodic re-probe once reprobe_interval_ns (5000 ms) has elapsed.
      */
     demand.count = 1;
-    demand.targets[0].deadline_ns = MS(540);
-    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(510), &geom, &opts, &plan);
+    demand.targets[0].deadline_ns = TPP_MS(540);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, TPP_MS(510), &geom, &opts, &plan);
     TPP_CHECK(!plan.should_read);
     TPP_CHECK(!plan.is_reprobe);
     TPP_CHECK_EQ_U64(plan.n_targets, 0U);
 
-    demand.targets[0].deadline_ns = MS(5530);
-    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(5500), &geom, &opts, &plan);
+    demand.targets[0].deadline_ns = TPP_MS(5530);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, TPP_MS(5500), &geom, &opts, &plan);
     TPP_CHECK(plan.should_read);
     TPP_CHECK(plan.is_reprobe);
-    TPP_CHECK_EQ_U64(plan.reprobe_elapsed_ns, MS(5000));
+    TPP_CHECK_EQ_U64(plan.reprobe_elapsed_ns, TPP_MS(5000));
 
     /* 5. Invalid geometry (non-positive / NaN height, oversized grid) produces no read plan. */
-    demand.targets[0].deadline_ns = MS(1000);
+    demand.targets[0].deadline_ns = TPP_MS(1000);
     tpp_heatmap_geometry_t bad_geom = geom;
     bad_geom.height_mm = 0.0;
-    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &bad_geom, &opts, &plan);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, TPP_MS(600), &bad_geom, &opts, &plan);
     TPP_CHECK(!plan.should_read);
     bad_geom = geom;
     bad_geom.height_mm = NAN;
-    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &bad_geom, &opts, &plan);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, TPP_MS(600), &bad_geom, &opts, &plan);
     TPP_CHECK(!plan.should_read);
     bad_geom = geom;
     bad_geom.rows = 64U;
     bad_geom.cols = 64U;
-    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &bad_geom, &opts, &plan);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, TPP_MS(600), &bad_geom, &opts, &plan);
     TPP_CHECK(!plan.should_read);
 
     /* 6. Non-finite target coordinates are skipped instead of triggering I2C reads. */
@@ -155,17 +154,17 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     demand.targets[0].contact_id = 20;
     demand.targets[0].x_mm = NAN;
     demand.targets[0].y_mm = 40.0;
-    demand.targets[0].deadline_ns = MS(1000);
+    demand.targets[0].deadline_ns = TPP_MS(1000);
     demand.targets[1].contact_id = 21;
     demand.targets[1].x_mm = 50.0;
     demand.targets[1].y_mm = INFINITY;
-    demand.targets[1].deadline_ns = MS(1000);
-    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
+    demand.targets[1].deadline_ns = TPP_MS(1000);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, TPP_MS(600), &geom, &opts, &plan);
     TPP_CHECK(!plan.should_read);
     TPP_CHECK_EQ_U64(plan.n_targets, 0U);
 
     demand.targets[1].y_mm = 66.0; /* Make target 21 valid */
-    tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
+    tpp_pixart_plan_read(&demand, NULL, 0, &timing, TPP_MS(600), &geom, &opts, &plan);
     TPP_CHECK(plan.should_read);
     TPP_CHECK_EQ_U64(plan.n_targets, 1U);
     TPP_CHECK_EQ_I64(plan.targets[0].contact_id, 21);
@@ -262,7 +261,7 @@ static void test_pixart_blob_match_counting_and_debug_promotion(void) {
     TPP_REQUIRE(tpp_pixart_unpack_sram(raw, sizeof(raw), geom.rows, geom.cols, cells, &decoded) == 551U);
     int n_blobs = tpp_heatmap_segment(cells, &geom, &params, blobs, TPP_HEATMAP_MAX_BLOBS);
     int n_items = tpp_heatmap_match_targets(cells, &geom, &params, blobs, n_blobs,
-                                            targets, 1, MS(100), items, TPP_MAX_CONTACTS);
+                                            targets, 1, TPP_MS(100), items, TPP_MAX_CONTACTS);
     TPP_CHECK_EQ_I64(n_blobs, 0);
     TPP_CHECK_EQ_I64(n_items, 1);
     TPP_CHECK_EQ_U64(items[0].flags, TPP_CONTACT_HAS_PRESSURE);
@@ -276,7 +275,7 @@ static void test_pixart_blob_match_counting_and_debug_promotion(void) {
     TPP_REQUIRE(tpp_pixart_unpack_sram(raw, sizeof(raw), geom.rows, geom.cols, cells, &decoded) == 551U);
     n_blobs = tpp_heatmap_segment(cells, &geom, &params, blobs, TPP_HEATMAP_MAX_BLOBS);
     n_items = tpp_heatmap_match_targets(cells, &geom, &params, blobs, n_blobs,
-                                        targets, 2, MS(200), items, TPP_MAX_CONTACTS);
+                                        targets, 2, TPP_MS(200), items, TPP_MAX_CONTACTS);
     TPP_CHECK_EQ_I64(n_blobs, 1);
     TPP_CHECK_EQ_I64(n_items, 2);
     matched = tpp_pixart_count_blob_matches(items, n_items);
@@ -288,7 +287,7 @@ static void test_pixart_blob_match_counting_and_debug_promotion(void) {
     TPP_REQUIRE(tpp_pixart_unpack_sram(raw, sizeof(raw), geom.rows, geom.cols, cells, &decoded) == 551U);
     n_blobs = tpp_heatmap_segment(cells, &geom, &params, blobs, TPP_HEATMAP_MAX_BLOBS);
     n_items = tpp_heatmap_match_targets(cells, &geom, &params, blobs, n_blobs,
-                                        targets, 2, MS(300), items, TPP_MAX_CONTACTS);
+                                        targets, 2, TPP_MS(300), items, TPP_MAX_CONTACTS);
     TPP_CHECK_EQ_I64(n_blobs, 2);
     TPP_CHECK_EQ_I64(n_items, 2);
     matched = tpp_pixart_count_blob_matches(items, n_items);
