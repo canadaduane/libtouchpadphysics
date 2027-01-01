@@ -129,11 +129,17 @@ static inline void tpp_log_fmt_advance(char **tail, size_t *rem, int written) {
     *rem -= adv;
 }
 
-/* Format a structured log record into buf[0..cap-1].
- * Returns the snprintf-style length (number of chars excluding NUL that would have been written),
- * or -1 on invalid arguments.
- */
-static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, size_t cap) {
+static inline const char *tpp_log_fmt_bool(bool value, bool numeric) {
+    if (numeric) {
+        return value ? "1" : "0";
+    }
+    return value ? "true" : "false";
+}
+
+static inline int tpp_log_record_format_impl(const tpp_log_record_t *rec,
+                                             char *buf,
+                                             size_t cap,
+                                             bool with_header) {
     if (!rec || !buf || cap == 0U) return -1;
 
     const char *lvl = tpp_log_level_name(rec->level);
@@ -141,11 +147,19 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
     const char *knd = tpp_log_kind_name(rec->kind);
 
     int prefix_len;
-    if (rec->contact_id != TPP_LOG_CONTACT_ID_NONE) {
-        prefix_len = snprintf(buf, cap, "[%s][%s] %s cid=%" PRId32,
-                              lvl, sub, knd, rec->contact_id);
+    if (with_header) {
+        if (rec->contact_id != TPP_LOG_CONTACT_ID_NONE) {
+            prefix_len = snprintf(buf, cap, "[%s][%s] %s cid=%" PRId32,
+                                  lvl, sub, knd, rec->contact_id);
+        } else {
+            prefix_len = snprintf(buf, cap, "[%s][%s] %s", lvl, sub, knd);
+        }
     } else {
-        prefix_len = snprintf(buf, cap, "[%s][%s] %s", lvl, sub, knd);
+        if (rec->contact_id != TPP_LOG_CONTACT_ID_NONE) {
+            prefix_len = snprintf(buf, cap, "cid=%" PRId32 " %s", rec->contact_id, knd);
+        } else {
+            prefix_len = snprintf(buf, cap, "%s", knd);
+        }
     }
     if (prefix_len < 0) return -1;
 
@@ -166,18 +180,18 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
     case TPP_LOG_TELEMETRY_WINDOW_CHANGED:
         extra = snprintf(tail, rem,
                          " tail_ns=%" PRIu64 " margin_ns=%" PRIu64
-                         " window_ns=%" PRIu64 " ceiling_ns=%" PRIu64 " failed_open=%u",
+                         " window_ns=%" PRIu64 " ceiling_ns=%" PRIu64 " failed_open=%s",
                          rec->data.telemetry_window.observed_tail_ns,
                          rec->data.telemetry_window.margin_ns,
                          rec->data.telemetry_window.verify_window_ns,
                          rec->data.telemetry_window.ceiling_ns,
-                         rec->data.telemetry_window.failed_open ? 1U : 0U);
+                         tpp_log_fmt_bool(rec->data.telemetry_window.failed_open, with_header));
         break;
     case TPP_LOG_PALM_LOCKED:
         extra = snprintf(tail, rem,
-                         " reason=%s async=%u x=%.2f y=%.2f major=%.2f pressure=%.3f flags=0x%" PRIx32,
+                         " reason=%s async=%s x=%.2f y=%.2f major=%.2f pressure=%.3f flags=0x%" PRIx32,
                          tpp_log_palm_reason_name(rec->data.palm.reason),
-                         rec->data.palm.from_async_telemetry ? 1U : 0U,
+                         tpp_log_fmt_bool(rec->data.palm.from_async_telemetry, with_header),
                          rec->data.palm.x_mm,
                          rec->data.palm.y_mm,
                          rec->data.palm.major_mm,
@@ -205,7 +219,7 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
     case TPP_LOG_TELEMETRY_CLEARED:
         extra = snprintf(tail, rem,
                          " major=%.2f minor=%.2f pressure=%.3f x=%.2f y=%.2f flags=0x%" PRIx32
-                         " age_ns=%" PRIu64 " anchor=%u",
+                         " age_ns=%" PRIu64 " anchor=%s",
                          (double)rec->data.telemetry_cleared.major_mm,
                          (double)rec->data.telemetry_cleared.minor_mm,
                          (double)rec->data.telemetry_cleared.pressure,
@@ -213,7 +227,7 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
                          (double)rec->data.telemetry_cleared.y_mm,
                          rec->data.telemetry_cleared.flags,
                          rec->data.telemetry_cleared.age_ns,
-                         rec->data.telemetry_cleared.has_tap_anchor ? 1U : 0U);
+                         tpp_log_fmt_bool(rec->data.telemetry_cleared.has_tap_anchor, with_header));
         break;
     case TPP_LOG_CONTACT_PROMOTED:
         extra = snprintf(tail, rem,
@@ -238,12 +252,12 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
         break;
     case TPP_LOG_TAP_COMMITTED: {
         int part1 = snprintf(tail, rem,
-                             " path=%s btn=0x%" PRIx32 " fingers=%u verified=%u x=%.2f y=%.2f"
+                             " path=%s btn=0x%" PRIx32 " fingers=%u verified=%s x=%.2f y=%.2f"
                              " major=%.2f pressure=%.3f travel=%.2f duration=%.3fs",
                              tpp_log_tap_commit_path_name(rec->data.tap_commit.commit_path),
                              rec->data.tap_commit.button_code,
                              (unsigned)rec->data.tap_commit.fingers,
-                             rec->data.tap_commit.verified ? 1U : 0U,
+                             tpp_log_fmt_bool(rec->data.tap_commit.verified, with_header),
                              (double)rec->data.tap_commit.x_mm,
                              (double)rec->data.tap_commit.y_mm,
                              (double)rec->data.tap_commit.major_mm,
@@ -288,8 +302,8 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
         break;
     case TPP_LOG_PINCH_CLASSIFIED:
         extra = snprintf(tail, rem,
-                         " is_pinch=%u span_delta=%.2f angle=%.2f centroid=%.2f rel=%.2f",
-                         rec->data.pinch.is_pinch ? 1U : 0U,
+                         " is_pinch=%s span_delta=%.2f angle=%.2f centroid=%.2f rel=%.2f",
+                         tpp_log_fmt_bool(rec->data.pinch.is_pinch, with_header),
                          rec->data.pinch.span_delta_mm,
                          rec->data.pinch.angle_deg,
                          rec->data.pinch.centroid_mm,
@@ -332,8 +346,8 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
         break;
     case TPP_LOG_ASSIST_BACKOFF_CHANGED:
         extra = snprintf(tail, rem,
-                         " in_backoff=%u errors=%" PRIu32 " backoff_ns=%" PRIu64,
-                         rec->data.assist_backoff.in_backoff ? 1U : 0U,
+                         " in_backoff=%s errors=%" PRIu32 " backoff_ns=%" PRIu64,
+                         tpp_log_fmt_bool(rec->data.assist_backoff.in_backoff, with_header),
                          rec->data.assist_backoff.consecutive_errors,
                          rec->data.assist_backoff.backoff_ns);
         break;
@@ -348,6 +362,21 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
 
     if (extra < 0) return -1;
     return prefix_len + extra;
+}
+
+/* Format a structured log record into buf[0..cap-1] with `[LEVEL][subsystem]` prefix.
+ * Returns the snprintf-style length (number of chars excluding NUL that would have been written),
+ * or -1 on invalid arguments.
+ */
+static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, size_t cap) {
+    return tpp_log_record_format_impl(rec, buf, cap, true);
+}
+
+/* Format only the structured log message body (`cid=<id> <kind> ...`, with `true`/`false`
+ * booleans matching Rust `LogRecord::Display` and `.jsonl` `tpp_log.message`).
+ */
+static inline int tpp_log_record_format_body(const tpp_log_record_t *rec, char *buf, size_t cap) {
+    return tpp_log_record_format_impl(rec, buf, cap, false);
 }
 
 #ifdef __cplusplus

@@ -636,6 +636,386 @@ impl LogRecord {
             payload,
         })
     }
+
+    /// Encodes this log record into a raw C [`sys::tpp_log_record_t`].
+    pub fn to_raw(&self) -> sys::tpp_log_record_t {
+        let mut raw = sys::tpp_log_record_t {
+            t_ns: self.t_ns,
+            level: self.level as u32,
+            subsystem: self.subsystem as u32,
+            kind: 0,
+            contact_id: self.contact_id.unwrap_or(sys::TPP_LOG_CONTACT_ID_NONE),
+            data: sys::tpp_log_data_t { raw: [0; 40] },
+        };
+        match self.payload {
+            LogPayload::ConfigRejected => {
+                raw.kind = sys::TPP_LOG_CONFIG_REJECTED;
+            }
+            LogPayload::EventBatchOverflow { dropped_event_type } => {
+                raw.kind = sys::TPP_LOG_EVENT_BATCH_OVERFLOW;
+                raw.data = sys::tpp_log_data_t {
+                    overflow: sys::tpp_log_engine_overflow_t {
+                        dropped_event_type,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::TelemetryWindowChanged {
+                observed_tail_ns,
+                margin_ns,
+                verify_window_ns,
+                ceiling_ns,
+                failed_open,
+            } => {
+                raw.kind = sys::TPP_LOG_TELEMETRY_WINDOW_CHANGED;
+                raw.data = sys::tpp_log_data_t {
+                    telemetry_window: sys::tpp_log_telemetry_window_t {
+                        observed_tail_ns,
+                        margin_ns,
+                        verify_window_ns,
+                        ceiling_ns,
+                        failed_open,
+                        reserved: [0; 7],
+                    },
+                };
+            }
+            LogPayload::EngineReset => {
+                raw.kind = sys::TPP_LOG_ENGINE_RESET;
+            }
+            LogPayload::PalmLocked {
+                reason,
+                from_async_telemetry,
+                x_mm,
+                y_mm,
+                major_mm,
+                pressure,
+                flags,
+            } => {
+                raw.kind = sys::TPP_LOG_PALM_LOCKED;
+                raw.data = sys::tpp_log_data_t {
+                    palm: sys::tpp_log_palm_t {
+                        x_mm,
+                        y_mm,
+                        major_mm,
+                        pressure,
+                        flags: flags.bits(),
+                        reason: reason.map_or(0, |r| r as u16),
+                        from_async_telemetry,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::ThumbSuppressed {
+                reason,
+                x_mm,
+                y_mm,
+                major_mm,
+                pressure,
+                flags,
+            } => {
+                raw.kind = sys::TPP_LOG_THUMB_SUPPRESSED;
+                raw.data = sys::tpp_log_data_t {
+                    palm: sys::tpp_log_palm_t {
+                        x_mm,
+                        y_mm,
+                        major_mm,
+                        pressure,
+                        flags: flags.bits(),
+                        reason: reason.map_or(0, |r| r as u16),
+                        from_async_telemetry: false,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::PairSpanDropped {
+                span_mm,
+                max_span_mm,
+                dropped_contact_id,
+                kept_contact_id,
+            } => {
+                raw.kind = sys::TPP_LOG_PAIR_SPAN_DROPPED;
+                raw.data = sys::tpp_log_data_t {
+                    pair_span: sys::tpp_log_pair_span_t {
+                        span_mm,
+                        max_span_mm,
+                        dropped_contact_id,
+                        kept_contact_id,
+                    },
+                };
+            }
+            LogPayload::TelemetryCleared {
+                age_ns,
+                major_mm,
+                minor_mm,
+                pressure,
+                x_mm,
+                y_mm,
+                flags,
+                has_tap_anchor,
+            } => {
+                raw.kind = sys::TPP_LOG_TELEMETRY_CLEARED;
+                raw.data = sys::tpp_log_data_t {
+                    telemetry_cleared: sys::tpp_log_telemetry_cleared_t {
+                        age_ns,
+                        major_mm,
+                        minor_mm,
+                        pressure,
+                        x_mm,
+                        y_mm,
+                        flags: flags.bits(),
+                        has_tap_anchor,
+                        reserved: [0; 7],
+                    },
+                };
+            }
+            LogPayload::ContactPromoted {
+                reason,
+                x_mm,
+                y_mm,
+                flags,
+            } => {
+                raw.kind = sys::TPP_LOG_CONTACT_PROMOTED;
+                raw.data = sys::tpp_log_data_t {
+                    contact_promoted: sys::tpp_log_contact_promoted_t {
+                        x_mm,
+                        y_mm,
+                        reason: reason.map_or(0, |r| r as u32),
+                        flags: flags.bits(),
+                    },
+                };
+            }
+            LogPayload::TapCancelled {
+                reason,
+                travel_mm,
+                duration_s,
+                fingers,
+            } => {
+                raw.kind = sys::TPP_LOG_TAP_CANCELLED;
+                raw.data = sys::tpp_log_data_t {
+                    tap_cancel: sys::tpp_log_tap_cancel_t {
+                        travel_mm,
+                        duration_s,
+                        reason: reason.map_or(0, |r| r as u32),
+                        fingers,
+                    },
+                };
+            }
+            LogPayload::TapVerifyWait {
+                deadline_ns,
+                button_code,
+            } => {
+                raw.kind = sys::TPP_LOG_TAP_VERIFY_WAIT;
+                raw.data = sys::tpp_log_data_t {
+                    tap_verify: sys::tpp_log_tap_verify_t {
+                        deadline_ns,
+                        button_code,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::TapCommitted {
+                commit_path,
+                button_code,
+                fingers,
+                verified,
+                x_mm,
+                y_mm,
+                major_mm,
+                pressure,
+                travel_mm,
+                duration_s,
+                dt_since_key_s,
+                flags,
+            } => {
+                raw.kind = sys::TPP_LOG_TAP_COMMITTED;
+                raw.data = sys::tpp_log_data_t {
+                    tap_commit: sys::tpp_log_tap_commit_t {
+                        x_mm,
+                        y_mm,
+                        major_mm,
+                        pressure,
+                        travel_mm,
+                        duration_s,
+                        dt_since_key_s: dt_since_key_s.unwrap_or(0.0),
+                        flags: flags.bits(),
+                        button_code,
+                        commit_path: commit_path.map_or(0, |p| p as u8),
+                        fingers,
+                        verified,
+                        has_last_key: dt_since_key_s.is_some(),
+                    },
+                };
+            }
+            LogPayload::DwtSuppressed { dt_since_key_s } => {
+                raw.kind = sys::TPP_LOG_DWT_SUPPRESSED;
+                raw.data = sys::tpp_log_data_t {
+                    dwt: sys::tpp_log_dwt_t { dt_since_key_s },
+                };
+            }
+            LogPayload::ModeChanged { from, to, fingers } => {
+                raw.kind = sys::TPP_LOG_MODE_CHANGED;
+                raw.data = sys::tpp_log_data_t {
+                    state_change: sys::tpp_log_state_change_t {
+                        from_state: from.map_or(0, |m| m as u32),
+                        to_state: to.map_or(0, |m| m as u32),
+                        fingers,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::ScrollMomentumLaunch {
+                vx_pt_s,
+                vy_pt_s,
+                speed_pt_s,
+            } => {
+                raw.kind = sys::TPP_LOG_SCROLL_MOMENTUM_LAUNCH;
+                raw.data = sys::tpp_log_data_t {
+                    momentum: sys::tpp_log_momentum_t {
+                        vx_pt_s,
+                        vy_pt_s,
+                        speed_pt_s,
+                        reason: 0,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::ScrollMomentumCancel {
+                reason,
+                vx_pt_s,
+                vy_pt_s,
+                speed_pt_s,
+            } => {
+                raw.kind = sys::TPP_LOG_SCROLL_MOMENTUM_CANCEL;
+                raw.data = sys::tpp_log_data_t {
+                    momentum: sys::tpp_log_momentum_t {
+                        vx_pt_s,
+                        vy_pt_s,
+                        speed_pt_s,
+                        reason: reason.map_or(u32::MAX, |r| r as u32),
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::PinchClassified {
+                is_pinch,
+                span_delta_mm,
+                angle_deg,
+                centroid_mm,
+                rel_mm,
+            } => {
+                raw.kind = sys::TPP_LOG_PINCH_CLASSIFIED;
+                raw.data = sys::tpp_log_data_t {
+                    pinch: sys::tpp_log_pinch_t {
+                        span_delta_mm,
+                        angle_deg,
+                        centroid_mm,
+                        rel_mm,
+                        is_pinch,
+                        reserved: [0; 7],
+                    },
+                };
+            }
+            LogPayload::MultifingerDragState { from, to, fingers } => {
+                raw.kind = sys::TPP_LOG_MULTIFINGER_DRAG_STATE;
+                raw.data = sys::tpp_log_data_t {
+                    state_change: sys::tpp_log_state_change_t {
+                        from_state: from.map_or(0, |s| s as u32),
+                        to_state: to.map_or(0, |s| s as u32),
+                        fingers,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::AssistProbeFail {
+                step,
+                os_errno,
+                part_id,
+                rows,
+                cols,
+            } => {
+                raw.kind = sys::TPP_LOG_ASSIST_PROBE_FAIL;
+                raw.data = sys::tpp_log_data_t {
+                    assist_probe: sys::tpp_log_assist_probe_t {
+                        step: step.map_or(0, |s| s as u32),
+                        os_errno,
+                        part_id,
+                        rows,
+                        cols,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::AssistReadOk {
+                duration_ns,
+                rows_read,
+                n_targets,
+                n_blobs,
+                n_matched,
+            } => {
+                raw.kind = sys::TPP_LOG_ASSIST_READ_OK;
+                raw.data = sys::tpp_log_data_t {
+                    assist_read: sys::tpp_log_assist_read_t {
+                        duration_ns,
+                        reason: 0,
+                        os_errno: 0,
+                        rows_read,
+                        n_blobs,
+                        n_matched,
+                        consecutive_errors: 0,
+                        n_targets,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::AssistReadErr {
+                reason,
+                os_errno,
+                duration_ns,
+                n_targets,
+                consecutive_errors,
+            } => {
+                raw.kind = sys::TPP_LOG_ASSIST_READ_ERR;
+                raw.data = sys::tpp_log_data_t {
+                    assist_read: sys::tpp_log_assist_read_t {
+                        duration_ns,
+                        reason: reason.map_or(0, |r| r as u32),
+                        os_errno,
+                        rows_read: 0,
+                        n_blobs: 0,
+                        n_matched: 0,
+                        consecutive_errors,
+                        n_targets,
+                        reserved: 0,
+                    },
+                };
+            }
+            LogPayload::AssistBackoffChanged {
+                in_backoff,
+                consecutive_errors,
+                backoff_ns,
+            } => {
+                raw.kind = sys::TPP_LOG_ASSIST_BACKOFF_CHANGED;
+                raw.data = sys::tpp_log_data_t {
+                    assist_backoff: sys::tpp_log_assist_backoff_t {
+                        backoff_ns,
+                        consecutive_errors,
+                        in_backoff,
+                        reserved: [0; 3],
+                    },
+                };
+            }
+            LogPayload::AssistReprobe { elapsed_ns } => {
+                raw.kind = sys::TPP_LOG_ASSIST_REPROBE;
+                raw.data = sys::tpp_log_data_t {
+                    assist_reprobe: sys::tpp_log_assist_reprobe_t { elapsed_ns },
+                };
+            }
+            LogPayload::Unknown { kind } => {
+                raw.kind = kind;
+            }
+        }
+        raw
+    }
 }
 
 impl fmt::Display for LogRecord {
@@ -1936,5 +2316,77 @@ mod tests {
         assert!(iter.next().is_some());
         assert!(iter.next().is_none());
         assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn log_record_to_raw_roundtrip() {
+        let samples = [
+            LogRecord {
+                t_ns: 123_456,
+                level: LogLevel::Debug,
+                subsystem: LogSubsystem::Tap,
+                contact_id: Some(14),
+                payload: LogPayload::TapCommitted {
+                    commit_path: Some(TapCommitPath::EarlyRelease),
+                    button_code: sys::TPP_BTN_LEFT,
+                    fingers: 1,
+                    verified: true,
+                    x_mm: 55.5,
+                    y_mm: 33.25,
+                    major_mm: 9.5,
+                    pressure: 0.75,
+                    travel_mm: 0.12,
+                    duration_s: 0.08,
+                    dt_since_key_s: Some(1.5),
+                    flags: ContactFlags::HAS_ELLIPSE | ContactFlags::HAS_PRESSURE,
+                },
+            },
+            LogRecord {
+                t_ns: 200_000,
+                level: LogLevel::Warn,
+                subsystem: LogSubsystem::Assist,
+                contact_id: None,
+                payload: LogPayload::AssistProbeFail {
+                    step: Some(AssistProbeStep::Open),
+                    os_errno: 13,
+                    part_id: 0x0274,
+                    rows: 19,
+                    cols: 29,
+                },
+            },
+            LogRecord {
+                t_ns: 300_000,
+                level: LogLevel::Info,
+                subsystem: LogSubsystem::Scroll,
+                contact_id: None,
+                payload: LogPayload::ScrollMomentumCancel {
+                    reason: Some(ScrollStopReason::Cancelled),
+                    vx_pt_s: 12.0,
+                    vy_pt_s: -24.0,
+                    speed_pt_s: 26.8,
+                },
+            },
+            LogRecord {
+                t_ns: 400_000,
+                level: LogLevel::Debug,
+                subsystem: LogSubsystem::Contacts,
+                contact_id: Some(3),
+                payload: LogPayload::PalmLocked {
+                    reason: Some(PalmLogReason::Ellipse),
+                    from_async_telemetry: true,
+                    x_mm: 12.0,
+                    y_mm: 24.0,
+                    major_mm: 26.5,
+                    pressure: 0.42,
+                    flags: ContactFlags::HAS_ELLIPSE,
+                },
+            },
+        ];
+
+        for rec in samples {
+            let raw = rec.to_raw();
+            let decoded = unsafe { LogRecord::from_raw(raw) }.expect("valid round-trip record");
+            assert_eq!(decoded, rec);
+        }
     }
 }

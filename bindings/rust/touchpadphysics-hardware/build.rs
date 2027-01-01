@@ -39,6 +39,7 @@ fn main() {
         core_inc.join("touchpadphysics.h"),
         core_inc.join("touchpadphysics-log.h"),
         core_src.join("log_internal.h"),
+        core_src.join("lazy_ring_internal.h"),
         hw_inc.join("touchpadphysics-heatmap.h"),
         hw_inc.join("touchpadphysics-assist.h"),
         hw_src.join("assist_internal.h"),

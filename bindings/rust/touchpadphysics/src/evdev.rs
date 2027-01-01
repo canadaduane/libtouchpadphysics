@@ -201,6 +201,28 @@ pub struct EvdevFrame {
 }
 
 impl EvdevFrame {
+    /// Decodes a raw C [`sys::tpp_evdev_frame_t`].
+    pub fn from_raw(frame: sys::tpp_evdev_frame_t) -> Self {
+        let n_contacts = (frame.n_contacts.max(0) as usize).min(sys::TPP_MAX_CONTACTS);
+        let n_buttons = (frame.n_buttons.max(0) as usize).min(sys::TPP_EVDEV_MAX_BUTTON_EVENTS);
+
+        let mut contacts = InlineBuf::new();
+        for &c in &frame.contacts[..n_contacts] {
+            contacts.push(Contact::from_raw(c));
+        }
+        let mut buttons = InlineBuf::new();
+        for &b in &frame.buttons[..n_buttons] {
+            buttons.push(EvdevButton::from(b));
+        }
+
+        Self {
+            ev_time_ns: frame.ev_time_ns,
+            syn_dropped: frame.syn_dropped,
+            contacts,
+            buttons,
+        }
+    }
+
     /// Returns the decoded contacts for this frame.
     pub fn contacts(&self) -> &[Contact] {
         self.contacts.as_slice()
@@ -290,24 +312,7 @@ impl EvdevDecoder {
             return None;
         }
         let frame = unsafe { raw.assume_init() };
-        let n_contacts = (frame.n_contacts.max(0) as usize).min(sys::TPP_MAX_CONTACTS);
-        let n_buttons = (frame.n_buttons.max(0) as usize).min(sys::TPP_EVDEV_MAX_BUTTON_EVENTS);
-
-        let mut contacts = InlineBuf::new();
-        for &c in &frame.contacts[..n_contacts] {
-            contacts.push(Contact::from_raw(c));
-        }
-        let mut buttons = InlineBuf::new();
-        for &b in &frame.buttons[..n_buttons] {
-            buttons.push(EvdevButton::from(b));
-        }
-
-        Some(EvdevFrame {
-            ev_time_ns: frame.ev_time_ns,
-            syn_dropped: frame.syn_dropped,
-            contacts,
-            buttons,
-        })
+        Some(EvdevFrame::from_raw(frame))
     }
 }
 

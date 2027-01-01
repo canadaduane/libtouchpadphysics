@@ -4378,6 +4378,23 @@ static void test_log_ring_filter_overflow_reset_and_formatter(void) {
         TPP_CHECK(strstr(fmt_buf, "async=") == NULL);
         TPP_CHECK(strstr(fmt_buf, "major=14.00 pressure=0.420") != NULL);
 
+        /* Body formatter matches Rust LogRecord::Display (`cid=<id> <kind> ... true/false`). */
+        int body_len = tpp_log_record_format_body(&thumb, fmt_buf, sizeof(fmt_buf));
+        TPP_CHECK(body_len > 0);
+        TPP_CHECK(strncmp(fmt_buf, "cid=4 thumb_suppressed ", 23U) == 0);
+        TPP_CHECK(strstr(fmt_buf, "[DEBUG]") == NULL);
+
+        tpp_log_record_t palm_async = thumb;
+        palm_async.kind = TPP_LOG_PALM_LOCKED;
+        palm_async.data.palm.from_async_telemetry = true;
+        body_len = tpp_log_record_format_body(&palm_async, fmt_buf, sizeof(fmt_buf));
+        TPP_CHECK(body_len > 0);
+        TPP_CHECK(strstr(fmt_buf, "async=true") != NULL);
+        len = tpp_log_record_format(&palm_async, fmt_buf, sizeof(fmt_buf));
+        TPP_CHECK(len > 0);
+        TPP_CHECK(strstr(fmt_buf, "[DEBUG][contacts] palm_locked cid=4") != NULL);
+        TPP_CHECK(strstr(fmt_buf, "async=1") != NULL);
+
         const uint32_t stop_reasons[4] = {
             TPP_SCROLL_STOP_NATURAL,
             TPP_SCROLL_STOP_TOUCH_CAUGHT,

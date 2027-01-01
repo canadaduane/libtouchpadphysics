@@ -504,6 +504,11 @@ impl Contact {
         Self(raw)
     }
 
+    /// Returns the underlying raw C [`sys::tpp_contact_t`].
+    pub const fn to_raw(self) -> sys::tpp_contact_t {
+        self.0
+    }
+
     /// Creates a contact with no optional geometry or pressure metadata populated.
     pub fn new(id: i32, state: ContactState, x_mm: f64, y_mm: f64) -> Self {
         Self(sys::tpp_contact_t {
@@ -1030,6 +1035,112 @@ impl Event {
             }
         }
     }
+    fn to_raw(self) -> sys::tpp_event_t {
+        let mut raw: sys::tpp_event_t = unsafe { core::mem::zeroed() };
+        match self {
+            Self::PointerMotion { dx, dy } => {
+                raw.type_ = sys::TPP_EVENT_POINTER_MOTION;
+                raw.data = sys::tpp_event_data_t {
+                    pointer_motion: sys::tpp_event_pointer_motion_t { dx, dy },
+                };
+            }
+            Self::Button { code, pressed } => {
+                raw.type_ = sys::TPP_EVENT_BUTTON;
+                raw.data = sys::tpp_event_data_t {
+                    button: sys::tpp_event_button_t { code, pressed },
+                };
+            }
+            Self::Scroll {
+                dx,
+                dy,
+                scroll_phase,
+                momentum_phase,
+            } => {
+                raw.type_ = sys::TPP_EVENT_SCROLL;
+                raw.data = sys::tpp_event_data_t {
+                    scroll: sys::tpp_event_scroll_t {
+                        dx,
+                        dy,
+                        scroll_phase: scroll_phase as u32,
+                        momentum_phase: momentum_phase as u32,
+                    },
+                };
+            }
+            Self::ScrollStop {
+                reason,
+                horizontal,
+                vertical,
+            } => {
+                raw.type_ = sys::TPP_EVENT_SCROLL_STOP;
+                raw.data = sys::tpp_event_data_t {
+                    scroll_stop: sys::tpp_event_scroll_stop_t {
+                        reason: reason as u32,
+                        horizontal,
+                        vertical,
+                    },
+                };
+            }
+            Self::GestureSwipeBegin { fingers } => {
+                raw.type_ = sys::TPP_EVENT_GESTURE_SWIPE_BEGIN;
+                raw.data = sys::tpp_event_data_t {
+                    gesture_swipe_begin: sys::tpp_event_gesture_swipe_begin_t { fingers },
+                };
+            }
+            Self::GestureSwipeUpdate {
+                dx_mm,
+                dy_mm,
+                fingers,
+            } => {
+                raw.type_ = sys::TPP_EVENT_GESTURE_SWIPE_UPDATE;
+                raw.data = sys::tpp_event_data_t {
+                    gesture_swipe_update: sys::tpp_event_gesture_swipe_update_t {
+                        dx_mm,
+                        dy_mm,
+                        fingers,
+                        reserved: 0,
+                    },
+                };
+            }
+            Self::GestureSwipeEnd { fingers, cancelled } => {
+                raw.type_ = sys::TPP_EVENT_GESTURE_SWIPE_END;
+                raw.data = sys::tpp_event_data_t {
+                    gesture_swipe_end: sys::tpp_event_gesture_swipe_end_t { fingers, cancelled },
+                };
+            }
+            Self::GesturePinchBegin { fingers } => {
+                raw.type_ = sys::TPP_EVENT_GESTURE_PINCH_BEGIN;
+                raw.data = sys::tpp_event_data_t {
+                    gesture_pinch_begin: sys::tpp_event_gesture_pinch_begin_t { fingers },
+                };
+            }
+            Self::GesturePinchUpdate {
+                dx_mm,
+                dy_mm,
+                scale,
+                rotation_deg,
+                fingers,
+            } => {
+                raw.type_ = sys::TPP_EVENT_GESTURE_PINCH_UPDATE;
+                raw.data = sys::tpp_event_data_t {
+                    gesture_pinch_update: sys::tpp_event_gesture_pinch_update_t {
+                        dx_mm,
+                        dy_mm,
+                        scale,
+                        rotation_deg,
+                        fingers,
+                        reserved: 0,
+                    },
+                };
+            }
+            Self::GesturePinchEnd { fingers, cancelled } => {
+                raw.type_ = sys::TPP_EVENT_GESTURE_PINCH_END;
+                raw.data = sys::tpp_event_data_t {
+                    gesture_pinch_end: sys::tpp_event_gesture_pinch_end_t { fingers, cancelled },
+                };
+            }
+        }
+        raw
+    }
 }
 
 /// Zero-allocation ordered batch of up to 16 events returned by mutating [`Engine`] methods.
@@ -1071,6 +1182,19 @@ impl EventBatch {
             overflow: raw.overflow,
             need_vsync_tick: raw.need_vsync_tick,
         }
+    }
+
+    /// Encodes this batch into a raw C [`sys::tpp_event_batch_t`].
+    pub fn to_raw(&self) -> sys::tpp_event_batch_t {
+        let mut raw: sys::tpp_event_batch_t = unsafe { core::mem::zeroed() };
+        let slice = self.events.as_slice();
+        raw.count = slice.len() as u32;
+        raw.overflow = self.overflow;
+        raw.need_vsync_tick = self.need_vsync_tick;
+        for (dst, &ev) in raw.events.iter_mut().zip(slice.iter()) {
+            *dst = ev.to_raw();
+        }
+        raw
     }
 }
 
@@ -2328,5 +2452,81 @@ mod tests {
             }
         ));
         assert!(cleared.to_string().contains("telemetry_cleared major=7.00"));
+    }
+
+    #[test]
+    fn event_batch_and_evdev_frame_raw_roundtrip() {
+        let mut raw_batch: sys::tpp_event_batch_t = unsafe { core::mem::zeroed() };
+        raw_batch.count = 4;
+        raw_batch.overflow = true;
+        raw_batch.need_vsync_tick = true;
+        raw_batch.events[0] = sys::tpp_event_t {
+            type_: sys::TPP_EVENT_POINTER_MOTION,
+            reserved: 0,
+            data: sys::tpp_event_data_t {
+                pointer_motion: sys::tpp_event_pointer_motion_t { dx: 1.5, dy: -2.25 },
+            },
+        };
+        raw_batch.events[1] = sys::tpp_event_t {
+            type_: sys::TPP_EVENT_BUTTON,
+            reserved: 0,
+            data: sys::tpp_event_data_t {
+                button: sys::tpp_event_button_t {
+                    code: BTN_LEFT,
+                    pressed: true,
+                },
+            },
+        };
+        raw_batch.events[2] = sys::tpp_event_t {
+            type_: sys::TPP_EVENT_SCROLL,
+            reserved: 0,
+            data: sys::tpp_event_data_t {
+                scroll: sys::tpp_event_scroll_t {
+                    dx: 0.5,
+                    dy: -3.0,
+                    scroll_phase: Phase::Changed as u32,
+                    momentum_phase: Phase::None as u32,
+                },
+            },
+        };
+        raw_batch.events[3] = sys::tpp_event_t {
+            type_: sys::TPP_EVENT_GESTURE_PINCH_UPDATE,
+            reserved: 0,
+            data: sys::tpp_event_data_t {
+                gesture_pinch_update: sys::tpp_event_gesture_pinch_update_t {
+                    dx_mm: 0.1,
+                    dy_mm: 0.2,
+                    scale: 1.25,
+                    rotation_deg: -5.5,
+                    fingers: 2,
+                    reserved: 0,
+                },
+            },
+        };
+
+        let decoded = unsafe { EventBatch::from_raw(raw_batch) };
+        let reencoded = decoded.to_raw();
+        let roundtripped = unsafe { EventBatch::from_raw(reencoded) };
+        assert_eq!(roundtripped, decoded);
+
+        let mut raw_frame: sys::tpp_evdev_frame_t = unsafe { core::mem::zeroed() };
+        raw_frame.ev_time_ns = 99_000_000;
+        raw_frame.syn_dropped = true;
+        raw_frame.n_contacts = 1;
+        raw_frame.contacts[0] = Contact::new(7, ContactState::MakeTouch, 40.0, 30.0).to_raw();
+        raw_frame.n_buttons = 1;
+        raw_frame.buttons[0] = sys::tpp_evdev_button_t {
+            t_ns: 99_000_000,
+            code: BTN_LEFT,
+            pressed: true,
+            reserved: [0; 3],
+        };
+        let frame = EvdevFrame::from_raw(raw_frame);
+        assert_eq!(frame.ev_time_ns, 99_000_000);
+        assert!(frame.syn_dropped);
+        assert_eq!(frame.contacts().len(), 1);
+        assert_eq!(frame.contacts()[0].id(), 7);
+        assert_eq!(frame.buttons().len(), 1);
+        assert_eq!(frame.buttons()[0].code, BTN_LEFT);
     }
 }
