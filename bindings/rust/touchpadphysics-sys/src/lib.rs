@@ -68,6 +68,7 @@ pub const TPP_LOG_SUBSYS_ALL: u32 = TPP_LOG_SUBSYS_ENGINE
     | TPP_LOG_SUBSYS_TAP
     | TPP_LOG_SUBSYS_GESTURE
     | TPP_LOG_SUBSYS_ASSIST;
+pub const TPP_LOG_SUBSYS_COUNT: usize = 6;
 
 pub const TPP_LOG_CONFIG_REJECTED: u32 = 1;
 pub const TPP_LOG_EVENT_BATCH_OVERFLOW: u32 = 2;
@@ -702,6 +703,13 @@ pub struct tpp_log_record_t {
     pub data: tpp_log_data_t,
 }
 
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_log_filter_t {
+    pub levels: [u8; TPP_LOG_SUBSYS_COUNT],
+    pub reserved: [u8; 2],
+}
+
 extern "C" {
     pub fn tpp_device_info_validate(dev: *const tpp_device_info_t) -> bool;
     pub fn tpp_config_default(cfg: *mut tpp_config_t);
@@ -791,6 +799,22 @@ extern "C" {
     pub fn tpp_log_level_name(level: u32) -> *const c_char;
     pub fn tpp_log_subsystem_name(subsystem: u32) -> *const c_char;
     pub fn tpp_log_kind_name(kind: u32) -> *const c_char;
+
+    pub fn tpp_log_filter_default(out: *mut tpp_log_filter_t);
+    pub fn tpp_log_filter_uniform(level: u32, out: *mut tpp_log_filter_t);
+    pub fn tpp_log_filter_parse(spec: *const c_char, out: *mut tpp_log_filter_t);
+    pub fn tpp_log_filter_level_for(filter: *const tpp_log_filter_t, subsystem: u32) -> u32;
+    pub fn tpp_log_filter_effective(
+        filter: *const tpp_log_filter_t,
+        min_level: u32,
+        out_level: *mut u32,
+        out_subsys_mask: *mut u32,
+    );
+    pub fn tpp_log_filter_allows(
+        filter: *const tpp_log_filter_t,
+        level: u32,
+        subsystem: u32,
+    ) -> bool;
 
     pub fn tpp_evdev_caps_to_device_info(
         caps: *const tpp_evdev_caps_t,
@@ -1095,6 +1119,8 @@ mod tests {
             rust_abi_field!(tpp_log_record_t, kind),
             rust_abi_field!(tpp_log_record_t, contact_id),
             rust_abi_field!(tpp_log_record_t, data),
+            rust_abi_field!(tpp_log_filter_t, levels),
+            rust_abi_field!(tpp_log_filter_t, reserved),
         ];
 
         let mut c_len = 0usize;
@@ -1190,6 +1216,7 @@ mod tests {
             rust_abi_u64!(TPP_LOG_SUBSYS_TAP),
             rust_abi_u64!(TPP_LOG_SUBSYS_GESTURE),
             rust_abi_u64!(TPP_LOG_SUBSYS_ASSIST),
+            rust_abi_u64!(TPP_LOG_SUBSYS_COUNT),
             rust_abi_u64!(TPP_LOG_SUBSYS_ALL),
             rust_abi_u64!(TPP_LOG_CONFIG_REJECTED),
             rust_abi_u64!(TPP_LOG_EVENT_BATCH_OVERFLOW),

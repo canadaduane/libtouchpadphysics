@@ -307,6 +307,9 @@ static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_log_record_t, kind),
     TPP_ABI_FIELD(tpp_log_record_t, contact_id),
     TPP_ABI_FIELD(tpp_log_record_t, data),
+
+    TPP_ABI_FIELD(tpp_log_filter_t, levels),
+    TPP_ABI_FIELD(tpp_log_filter_t, reserved),
 };
 
 static const tpp_abi_u64_const_t k_sys_abi_u64_consts[] = {
@@ -418,6 +421,7 @@ static const tpp_abi_u64_const_t k_sys_abi_u64_consts[] = {
     TPP_ABI_U64(TPP_LOG_SUBSYS_TAP),
     TPP_ABI_U64(TPP_LOG_SUBSYS_GESTURE),
     TPP_ABI_U64(TPP_LOG_SUBSYS_ASSIST),
+    TPP_ABI_U64(TPP_LOG_SUBSYS_COUNT),
     TPP_ABI_U64(TPP_LOG_SUBSYS_ALL),
 
     TPP_ABI_U64(TPP_LOG_CONFIG_REJECTED),

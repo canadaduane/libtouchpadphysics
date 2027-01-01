@@ -464,6 +464,61 @@ size_t tpp_trace_sanitize_note(const char *raw, char *out, size_t out_cap) {
     return len;
 }
 
+static unsigned char trace_ascii_tolower(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static bool trace_slice_eq_ci(const char *start, const char *end, const char *lit) {
+    const char *p = start;
+    while (p < end && *lit != '\0') {
+        if (trace_ascii_tolower((unsigned char)*p) != trace_ascii_tolower((unsigned char)*lit)) {
+            return false;
+        }
+        p++;
+        lit++;
+    }
+    return p == end && *lit == '\0';
+}
+
+uint64_t tpp_trace_parse_window_secs(const char *spec) {
+    if (!spec) return 0ULL;
+
+    const char *start = spec;
+    const char *end = spec;
+    while (*end != '\0') end++;
+    while (start < end && is_ascii_space((unsigned char)*start)) start++;
+    while (end > start && is_ascii_space((unsigned char)end[-1])) end--;
+    if (start >= end) return 0ULL;
+
+    if (trace_slice_eq_ci(start, end, "0") || trace_slice_eq_ci(start, end, "false") ||
+        trace_slice_eq_ci(start, end, "off") || trace_slice_eq_ci(start, end, "none")) {
+        return 0ULL;
+    }
+    if (trace_slice_eq_ci(start, end, "1") || trace_slice_eq_ci(start, end, "true") ||
+        trace_slice_eq_ci(start, end, "on")) {
+        return TPP_TRACE_DEFAULT_WINDOW_SECS;
+    }
+
+    uint64_t val = 0ULL;
+    for (const char *p = start; p < end; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c < '0' || c > '9') {
+            return 0ULL;
+        }
+        uint64_t digit = (uint64_t)(c - '0');
+        if (val > (UINT64_MAX - digit) / 10ULL) {
+            val = UINT64_MAX;
+        } else {
+            val = val * 10ULL + digit;
+        }
+    }
+
+    if (val == 0ULL) return 0ULL;
+    if (val < TPP_TRACE_MIN_WINDOW_SECS) return TPP_TRACE_MIN_WINDOW_SECS;
+    if (val > TPP_TRACE_MAX_WINDOW_SECS) return TPP_TRACE_MAX_WINDOW_SECS;
+    return val;
+}
+
 /* Chunked JSON writer calling user write_fn. */
 typedef struct {
     tpp_trace_write_fn write_fn;

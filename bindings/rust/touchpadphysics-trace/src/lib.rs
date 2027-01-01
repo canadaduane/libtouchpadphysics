@@ -163,6 +163,8 @@ mod ffi {
             out_cap: usize,
         ) -> usize;
 
+        pub fn tpp_trace_parse_window_secs(spec: *const c_char) -> u64;
+
         pub fn tpp_trace_dump_jsonl(
             rec: *const tpp_trace_recorder_t,
             devices: *const tpp_trace_device_meta_t,
@@ -241,6 +243,16 @@ pub fn sanitize_note(raw: &str) -> Option<String> {
     } else {
         String::from_utf8(buf[..n].to_vec()).ok()
     }
+}
+
+/// Parses a trace window specification string (for example `"300"`, `"true"`, `"off"`).
+///
+/// Returns `None` when disabled, invalid, or containing an interior NUL byte.
+pub fn parse_window_secs(raw: Option<&str>) -> Option<u64> {
+    let spec = raw?;
+    let c_spec = CString::new(spec).ok()?;
+    let secs = unsafe { ffi::tpp_trace_parse_window_secs(c_spec.as_ptr()) };
+    (secs > 0).then_some(secs)
 }
 
 fn cstring_lossy(s: &str) -> CString {
@@ -696,5 +708,13 @@ mod tests {
         assert!(text.contains("\"note\":\"thumb graze\""));
         assert_eq!(sanitize_note("  a\tb! "), Some("a b".to_string()));
         assert_eq!(sanitize_note("!!!"), None);
+        assert_eq!(parse_window_secs(None), None);
+        assert_eq!(parse_window_secs(Some("off")), None);
+        assert_eq!(parse_window_secs(Some("300\0extra")), None);
+        assert_eq!(parse_window_secs(Some("true")), Some(DEFAULT_WINDOW_SECS));
+        assert_eq!(parse_window_secs(Some("5")), Some(MIN_WINDOW_SECS));
+        assert_eq!(parse_window_secs(Some("180")), Some(180));
+        assert_eq!(parse_window_secs(Some("99999")), Some(MAX_WINDOW_SECS));
+        assert_eq!(parse_window_secs(Some("+300")), None);
     }
 }

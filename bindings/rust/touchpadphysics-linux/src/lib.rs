@@ -16,7 +16,8 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 pub use touchpadphysics::{
     AccelProfile, ClickMethod, Config, Contact, ContactFlags, ContactState, ContactTelemetry,
     DeviceInfo, DragLock, EvdevButton, EvdevCaps, EvdevFrame, Event, EventBatch, LogBatch,
-    LogLevel, LogPayload, LogRecord, LogSubsystem, LogSubsystems, MultifingerDrag, Phase,
+    LogFilter, LogLevel, LogPayload, LogRecord, LogSubsystem, LogSubsystems, MultifingerDrag,
+    Phase,
     PhysicsFlags, ScrollMethod, ScrollStopReason, TapButtonMap, TelemetryReason, TelemetryTarget,
     BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, DEFAULT_FRICTION_SMOOTH_TAU_S, MAX_FINE_SCALE,
     MAX_FRICTION_SMOOTH_TAU_S, MAX_REVERSAL_CUSHION_MM, MAX_TOUCHDOWN_MM, MIN_FINE_SCALE,

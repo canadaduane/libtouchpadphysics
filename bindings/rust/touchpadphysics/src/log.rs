@@ -1,5 +1,6 @@
 use core::fmt;
 use core::mem::MaybeUninit;
+use std::ffi::CString;
 
 use touchpadphysics_sys as sys;
 
@@ -107,6 +108,96 @@ bitflags_u32! {
         pub const TAP = sys::TPP_LOG_SUBSYS_TAP;
         pub const GESTURE = sys::TPP_LOG_SUBSYS_GESTURE;
         pub const ASSIST = sys::TPP_LOG_SUBSYS_ASSIST;
+    }
+}
+
+/// Per-subsystem diagnostic log severity filter backed by C11 `tpp_log_filter_t`.
+///
+/// Defaults to [`LogLevel::Warn`] across all subsystems.
+#[repr(transparent)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct LogFilter(sys::tpp_log_filter_t);
+
+impl Default for LogFilter {
+    fn default() -> Self {
+        let mut raw = MaybeUninit::<sys::tpp_log_filter_t>::uninit();
+        unsafe {
+            sys::tpp_log_filter_default(raw.as_mut_ptr());
+            Self(raw.assume_init())
+        }
+    }
+}
+
+impl LogFilter {
+    pub fn uniform(level: LogLevel) -> Self {
+        let mut raw = MaybeUninit::<sys::tpp_log_filter_t>::uninit();
+        unsafe {
+            sys::tpp_log_filter_uniform(level as u32, raw.as_mut_ptr());
+            Self(raw.assume_init())
+        }
+    }
+
+    /// Parses a per-subsystem filter specification such as `"warn,tap=debug,assist=off"`.
+    ///
+    /// Returns [`LogFilter::default`] (`Warn`) when `raw` is `None`, empty, unparseable, or
+    /// contains an interior NUL byte.
+    pub fn parse(raw: Option<&str>) -> Self {
+        let Some(spec) = raw else {
+            return Self::default();
+        };
+        let Ok(c_spec) = CString::new(spec) else {
+            return Self::default();
+        };
+        let mut out = MaybeUninit::<sys::tpp_log_filter_t>::uninit();
+        unsafe {
+            sys::tpp_log_filter_parse(c_spec.as_ptr(), out.as_mut_ptr());
+            Self(out.assume_init())
+        }
+    }
+
+    pub fn level_for(&self, subsystem: LogSubsystem) -> LogLevel {
+        let raw = unsafe { sys::tpp_log_filter_level_for(&self.0, subsystem as u32) };
+        LogLevel::from_raw(raw).unwrap_or(LogLevel::Off)
+    }
+
+    /// Returns `(max_level, enabled_subsystems)` to configure the C engine or Linux device.
+    pub fn c_filter(&self) -> (LogLevel, LogSubsystems) {
+        self.effective_with_floor(LogLevel::Off)
+    }
+
+    /// Returns the effective C filter combining this filter with an optional trace floor.
+    /// When `trace_enabled` is true, raises the C filter to at least `(Debug, ALL)`.
+    pub fn effective_c_filter(&self, trace_enabled: bool) -> (LogLevel, LogSubsystems) {
+        self.effective_with_floor(if trace_enabled {
+            LogLevel::Debug
+        } else {
+            LogLevel::Off
+        })
+    }
+
+    fn effective_with_floor(&self, min_level: LogLevel) -> (LogLevel, LogSubsystems) {
+        let mut level_raw = 0u32;
+        let mut mask_raw = 0u32;
+        unsafe {
+            sys::tpp_log_filter_effective(
+                &self.0,
+                min_level as u32,
+                &mut level_raw,
+                &mut mask_raw,
+            );
+        }
+        (
+            LogLevel::from_raw(level_raw).unwrap_or(LogLevel::Off),
+            LogSubsystems::from_bits(mask_raw),
+        )
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.c_filter().0 != LogLevel::Off
+    }
+
+    pub fn allows(&self, rec: &LogRecord) -> bool {
+        unsafe { sys::tpp_log_filter_allows(&self.0, rec.level as u32, rec.subsystem as u32) }
     }
 }
 
@@ -2388,5 +2479,65 @@ mod tests {
             let decoded = unsafe { LogRecord::from_raw(raw) }.expect("valid round-trip record");
             assert_eq!(decoded, rec);
         }
+    }
+
+    #[test]
+    fn log_filter_parse_effective_and_allows() {
+        let def = LogFilter::parse(None);
+        assert_eq!(def, LogFilter::uniform(LogLevel::Warn));
+        assert_eq!(def.c_filter(), (LogLevel::Warn, LogSubsystems::ALL));
+        assert!(def.is_enabled());
+        assert_eq!(LogFilter::parse(Some("   ")), def);
+        assert_eq!(LogFilter::parse(Some("debug\0tap=off")), def);
+        assert_eq!(LogFilter::parse(Some("nonsense=bogus")), def);
+
+        let off = LogFilter::parse(Some("off"));
+        assert!(!off.is_enabled());
+        assert_eq!(off.c_filter(), (LogLevel::Off, LogSubsystems::NONE));
+        assert_eq!(
+            off.effective_c_filter(true),
+            (LogLevel::Debug, LogSubsystems::ALL)
+        );
+
+        let spec = LogFilter::parse(Some("contacts=debug, tap=debug, assist=trace"));
+        assert_eq!(spec.level_for(LogSubsystem::Contacts), LogLevel::Debug);
+        assert_eq!(spec.level_for(LogSubsystem::Tap), LogLevel::Debug);
+        assert_eq!(spec.level_for(LogSubsystem::Assist), LogLevel::Trace);
+        assert_eq!(spec.level_for(LogSubsystem::Engine), LogLevel::Off);
+        assert_eq!(
+            spec.c_filter(),
+            (
+                LogLevel::Trace,
+                LogSubsystems::CONTACTS | LogSubsystems::TAP | LogSubsystems::ASSIST,
+            )
+        );
+
+        let mixed = LogFilter::parse(Some("warn,tap=debug,assist=off"));
+        assert_eq!(mixed.level_for(LogSubsystem::Engine), LogLevel::Warn);
+        assert_eq!(mixed.level_for(LogSubsystem::Tap), LogLevel::Debug);
+        assert_eq!(mixed.level_for(LogSubsystem::Assist), LogLevel::Off);
+        assert_eq!(
+            mixed.c_filter(),
+            (LogLevel::Debug, LogSubsystems::ALL & !LogSubsystems::ASSIST)
+        );
+
+        let tap_dbg = LogRecord {
+            t_ns: 1,
+            level: LogLevel::Debug,
+            subsystem: LogSubsystem::Tap,
+            contact_id: None,
+            payload: LogPayload::ConfigRejected,
+        };
+        let eng_dbg = LogRecord {
+            subsystem: LogSubsystem::Engine,
+            ..tap_dbg
+        };
+        let eng_warn = LogRecord {
+            level: LogLevel::Warn,
+            ..eng_dbg
+        };
+        assert!(mixed.allows(&tap_dbg));
+        assert!(!mixed.allows(&eng_dbg));
+        assert!(mixed.allows(&eng_warn));
     }
 }

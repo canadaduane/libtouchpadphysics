@@ -257,9 +257,34 @@ static void test_zero_timestamp_anchors_to_latest_t_ns(void) {
     tpp_trace_recorder_destroy(rec);
 }
 
+static void test_parse_window_secs(void) {
+    TPP_CHECK(tpp_trace_parse_window_secs(NULL) == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("   \t ") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("0") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("0000") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("off") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("FALSE") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs(" none ") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("1") == TPP_TRACE_DEFAULT_WINDOW_SECS);
+    TPP_CHECK(tpp_trace_parse_window_secs("true") == TPP_TRACE_DEFAULT_WINDOW_SECS);
+    TPP_CHECK(tpp_trace_parse_window_secs(" ON ") == TPP_TRACE_DEFAULT_WINDOW_SECS);
+    TPP_CHECK(tpp_trace_parse_window_secs("5") == TPP_TRACE_MIN_WINDOW_SECS);
+    TPP_CHECK(tpp_trace_parse_window_secs("000010") == 10ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("180") == 180ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("99999") == TPP_TRACE_MAX_WINDOW_SECS);
+    TPP_CHECK(tpp_trace_parse_window_secs("99999999999999999999999999999") ==
+              TPP_TRACE_MAX_WINDOW_SECS);
+    TPP_CHECK(tpp_trace_parse_window_secs("+300") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("-5") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("10s") == 0ULL);
+    TPP_CHECK(tpp_trace_parse_window_secs("bogus") == 0ULL);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_sanitize_note_and_eviction);
     TPP_RUN_TEST(test_all_entry_types_jsonl_dump_and_failure);
     TPP_RUN_TEST(test_zero_timestamp_anchors_to_latest_t_ns);
+    TPP_RUN_TEST(test_parse_window_secs);
     return tpp_test_finish();
 }

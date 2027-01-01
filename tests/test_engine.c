@@ -5152,10 +5152,90 @@ static void test_momentum_gating_timestamps_and_subsystem_filter(void) {
     }
 }
 
+static void test_log_filter_parse_effective_and_allows(void) {
+    tpp_log_filter_t def;
+    tpp_log_filter_default(&def);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&def, TPP_LOG_SUBSYS_ENGINE), TPP_LOG_WARN);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&def, TPP_LOG_SUBSYS_ASSIST), TPP_LOG_WARN);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&def, 0U), TPP_LOG_OFF);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(NULL, TPP_LOG_SUBSYS_TAP), TPP_LOG_OFF);
+
+    /* NULL, empty, whitespace, and bogus strings all fall back to default WARN. */
+    tpp_log_filter_t f;
+    const char *fallback_inputs[] = {NULL, "", "   \t\n ", "nonsense=bogus", "foo=debug"};
+    for (size_t i = 0U; i < sizeof(fallback_inputs) / sizeof(fallback_inputs[0]); i++) {
+        tpp_log_filter_parse(fallback_inputs[i], &f);
+        TPP_CHECK(memcmp(&f, &def, sizeof(f)) == 0);
+    }
+
+    /* Uniform levels and out-of-range clamping. */
+    tpp_log_filter_uniform(99U, &f);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_TAP), TPP_LOG_OFF);
+
+    tpp_log_filter_parse("off", &f);
+    uint32_t lvl = 99U;
+    uint32_t mask = 99U;
+    tpp_log_filter_effective(&f, TPP_LOG_OFF, &lvl, &mask);
+    TPP_CHECK_EQ_U64(lvl, TPP_LOG_OFF);
+    TPP_CHECK_EQ_U64(mask, 0U);
+    tpp_log_filter_effective(&f, TPP_LOG_DEBUG, &lvl, &mask);
+    TPP_CHECK_EQ_U64(lvl, TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(mask, TPP_LOG_SUBSYS_ALL);
+    tpp_log_filter_effective(&f, 99U, &lvl, &mask);
+    TPP_CHECK_EQ_U64(lvl, TPP_LOG_OFF);
+    TPP_CHECK_EQ_U64(mask, 0U);
+
+    tpp_log_filter_parse("  DEBUG ", &f);
+    tpp_log_filter_effective(&f, TPP_LOG_OFF, &lvl, &mask);
+    TPP_CHECK_EQ_U64(lvl, TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(mask, TPP_LOG_SUBSYS_ALL);
+
+    /* Per-subsystem spec leaves unspecified subsystems OFF. */
+    tpp_log_filter_parse("contacts=debug, tap=debug, assist=trace", &f);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_CONTACTS), TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_TAP), TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_ASSIST), TPP_LOG_TRACE);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_ENGINE), TPP_LOG_OFF);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_SCROLL), TPP_LOG_OFF);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_GESTURE), TPP_LOG_OFF);
+    tpp_log_filter_effective(&f, TPP_LOG_OFF, &lvl, &mask);
+    TPP_CHECK_EQ_U64(lvl, TPP_LOG_TRACE);
+    TPP_CHECK_EQ_U64(mask, TPP_LOG_SUBSYS_CONTACTS | TPP_LOG_SUBSYS_TAP | TPP_LOG_SUBSYS_ASSIST);
+
+    /* Mixed default + overrides + wildcard/all. */
+    tpp_log_filter_parse("warn,tap=debug,assist=off", &f);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_ENGINE), TPP_LOG_WARN);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_TAP), TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_ASSIST), TPP_LOG_OFF);
+    tpp_log_filter_effective(&f, TPP_LOG_OFF, &lvl, &mask);
+    TPP_CHECK_EQ_U64(lvl, TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(mask, TPP_LOG_SUBSYS_ALL & ~TPP_LOG_SUBSYS_ASSIST);
+
+    tpp_log_filter_parse("*=error,scroll=info", &f);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_ENGINE), TPP_LOG_ERROR);
+    TPP_CHECK_EQ_U64(tpp_log_filter_level_for(&f, TPP_LOG_SUBSYS_SCROLL), TPP_LOG_INFO);
+    tpp_log_filter_effective(&f, TPP_LOG_DEBUG, &lvl, NULL);
+    TPP_CHECK_EQ_U64(lvl, TPP_LOG_DEBUG);
+    tpp_log_filter_effective(NULL, TPP_LOG_OFF, &lvl, &mask);
+    TPP_CHECK_EQ_U64(lvl, TPP_LOG_OFF);
+    TPP_CHECK_EQ_U64(mask, 0U);
+
+    /* allows() checks bounds, OFF, unknown subsystems, and per-subsystem thresholds. */
+    TPP_CHECK(tpp_log_filter_allows(&f, TPP_LOG_ERROR, TPP_LOG_SUBSYS_ENGINE));
+    TPP_CHECK(!tpp_log_filter_allows(&f, TPP_LOG_WARN, TPP_LOG_SUBSYS_ENGINE));
+    TPP_CHECK(tpp_log_filter_allows(&f, TPP_LOG_INFO, TPP_LOG_SUBSYS_SCROLL));
+    TPP_CHECK(!tpp_log_filter_allows(&f, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL));
+    TPP_CHECK(!tpp_log_filter_allows(&f, TPP_LOG_OFF, TPP_LOG_SUBSYS_SCROLL));
+    TPP_CHECK(!tpp_log_filter_allows(&f, 99U, TPP_LOG_SUBSYS_SCROLL));
+    TPP_CHECK(!tpp_log_filter_allows(&f, TPP_LOG_ERROR, 0U));
+    TPP_CHECK(!tpp_log_filter_allows(NULL, TPP_LOG_ERROR, TPP_LOG_SUBSYS_ENGINE));
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
     TPP_RUN_TEST(test_log_ring_filter_overflow_reset_and_formatter);
+    TPP_RUN_TEST(test_log_filter_parse_effective_and_allows);
     TPP_RUN_TEST(test_core_fsm_structured_log_events);
     TPP_RUN_TEST(test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id);
     TPP_RUN_TEST(test_resampler_lookback_future_key_does_not_log_zero_dt);

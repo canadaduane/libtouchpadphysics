@@ -120,6 +120,15 @@ TPP_API void tpp_trace_record_log(tpp_trace_recorder_t *rec,
  */
 TPP_API size_t tpp_trace_sanitize_note(const char *raw, char *out, size_t out_cap);
 
+/* Parse a trace window specification string (for example from an environment variable):
+ * - NULL, empty, whitespace-only, "0", "off", "false", "none" -> 0 (disabled).
+ * - "1", "true", "on" -> TPP_TRACE_DEFAULT_WINDOW_SECS (300).
+ * - Positive ASCII decimal integer ('0'..'9' only) -> clamped to
+ *   [TPP_TRACE_MIN_WINDOW_SECS, TPP_TRACE_MAX_WINDOW_SECS].
+ * - Any other string (including signs or trailing characters) -> 0 (disabled).
+ */
+TPP_API uint64_t tpp_trace_parse_window_secs(const char *spec);
+
 /* Stream schema_version 1 JSONL (session_meta, buffered entries, incident_dump marker) to write_fn.
  * Returns true on success, false on invalid arguments or if write_fn returns false.
  */

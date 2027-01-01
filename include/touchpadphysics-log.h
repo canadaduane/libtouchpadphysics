@@ -44,6 +44,7 @@ typedef enum {
     TPP_LOG_SUBSYS_ASSIST   = 1U << 5
 } tpp_log_subsystem_t;
 
+#define TPP_LOG_SUBSYS_COUNT    6U
 #define TPP_LOG_SUBSYS_ALL \
     (TPP_LOG_SUBSYS_ENGINE | TPP_LOG_SUBSYS_CONTACTS | TPP_LOG_SUBSYS_SCROLL | \
      TPP_LOG_SUBSYS_TAP | TPP_LOG_SUBSYS_GESTURE | TPP_LOG_SUBSYS_ASSIST)
@@ -324,10 +325,31 @@ typedef struct {
     tpp_log_data_t data;         /* 40-byte typed payload union */
 } tpp_log_record_t;
 
+/* Per-subsystem diagnostic log severity filter (zero-syscall, stack value type).
+ * Zero-initialized memory defaults to TPP_LOG_OFF across all subsystems.
+ */
+typedef struct {
+    uint8_t levels[TPP_LOG_SUBSYS_COUNT]; /* indexed by subsystem bit position (0..5) */
+    uint8_t reserved[2];                  /* always 0 */
+} tpp_log_filter_t;
+
 /* Pure zero-syscall static string lookups for log enums. Never return NULL. */
 TPP_API const char *tpp_log_level_name(uint32_t level);
 TPP_API const char *tpp_log_subsystem_name(uint32_t subsystem);
 TPP_API const char *tpp_log_kind_name(uint32_t kind);
+
+/* Pure zero-syscall per-subsystem log filter helpers. */
+TPP_API void tpp_log_filter_default(tpp_log_filter_t *out);
+TPP_API void tpp_log_filter_uniform(uint32_t level, tpp_log_filter_t *out);
+TPP_API void tpp_log_filter_parse(const char *spec, tpp_log_filter_t *out);
+TPP_API uint32_t tpp_log_filter_level_for(const tpp_log_filter_t *filter, uint32_t subsystem);
+TPP_API void tpp_log_filter_effective(const tpp_log_filter_t *filter,
+                                      uint32_t min_level,
+                                      uint32_t *out_level,
+                                      uint32_t *out_subsys_mask);
+TPP_API bool tpp_log_filter_allows(const tpp_log_filter_t *filter,
+                                   uint32_t level,
+                                   uint32_t subsystem);
 
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(tpp_log_engine_overflow_t) == 8, "tpp_log_engine_overflow_t size");
@@ -462,6 +484,10 @@ _Static_assert(offsetof(tpp_log_record_t, subsystem) == 12, "tpp_log_record_t.su
 _Static_assert(offsetof(tpp_log_record_t, kind) == 16, "tpp_log_record_t.kind");
 _Static_assert(offsetof(tpp_log_record_t, contact_id) == 20, "tpp_log_record_t.contact_id");
 _Static_assert(offsetof(tpp_log_record_t, data) == 24, "tpp_log_record_t.data");
+
+_Static_assert(sizeof(tpp_log_filter_t) == 8, "tpp_log_filter_t size");
+_Static_assert(offsetof(tpp_log_filter_t, levels) == 0, "tpp_log_filter_t.levels");
+_Static_assert(offsetof(tpp_log_filter_t, reserved) == 6, "tpp_log_filter_t.reserved");
 #endif
 
 #ifdef __cplusplus

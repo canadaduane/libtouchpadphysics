@@ -213,23 +213,27 @@ Each `heatmap_frame` stores the exact `targets` list the worker matched against 
 
 ### 3.2 Rust compositor example (`touchpadphysics-linux` + `touchpadphysics-trace`)
 
-Configure filters on attach, enable capture rings only when tracing is active, and drain logs plus capture rings inside your single `LinuxDevice::dispatch()` loop:
+Parse per-subsystem log filters with `LogFilter::parse()` and trace window settings with `parse_window_secs()`, configure filters on attach, enable capture rings only when tracing is active, and drain logs plus capture rings inside your single `LinuxDevice::dispatch()` loop:
 
 ```rust
 use touchpadphysics_linux::{
     AppliedTelemetryRecord, EvdevFrame, HeatmapFrame, LinuxDevice, LinuxDispatchStatus,
-    LogLevel, LogSubsystems,
+    LogFilter,
 };
-use touchpadphysics_trace::{DEFAULT_MAX_BYTES, TraceRecorder};
+use touchpadphysics_trace::{DEFAULT_MAX_BYTES, TraceRecorder, parse_window_secs};
 
 // 1. On touchpad attach:
-dev.set_log_filter(LogLevel::Debug, LogSubsystems::ALL);
+let log_filter = LogFilter::parse(std::env::var("COSMIC_TOUCHPAD_LOG").ok().as_deref());
+let window_secs = parse_window_secs(std::env::var("COSMIC_TOUCHPAD_TRACE").ok().as_deref());
+let trace_enabled = window_secs.is_some();
+let (c_level, c_mask) = log_filter.effective_c_filter(trace_enabled);
+dev.set_log_filter(c_level, c_mask);
 if trace_enabled {
     let _ = dev.set_evdev_capture(true);
     let _ = dev.set_telemetry_capture(true);
     let _ = dev.set_assist_raw_capture(true);
 }
-let mut recorder = TraceRecorder::new(300, DEFAULT_MAX_BYTES).expect("trace recorder");
+let mut recorder = window_secs.and_then(|s| TraceRecorder::new(s, DEFAULT_MAX_BYTES));
 
 // 2. When dev.as_fd() is readable:
 let mut evdev_frames: Vec<EvdevFrame> = Vec::new();
@@ -237,7 +241,7 @@ let mut applied_telem: Vec<AppliedTelemetryRecord> = Vec::new();
 let mut raw_frames: Vec<HeatmapFrame> = Vec::new();
 loop {
     let (res, batch) = dev.dispatch();
-    if trace_enabled {
+    if let Some(recorder) = recorder.as_mut() {
         evdev_frames.clear();
         let _ = dev.drain_evdev_frames(&mut evdev_frames);
         for f in &evdev_frames {
@@ -258,8 +262,10 @@ loop {
     }
     dev.drain_logs_all(|log_batch| {
         for rec in &log_batch {
-            eprintln!("{rec}");
-            if trace_enabled {
+            if log_filter.allows(rec) {
+                eprintln!("{rec}");
+            }
+            if let Some(recorder) = recorder.as_mut() {
                 recorder.record_log("event6", rec, res.event_time_ns);
             }
         }
@@ -275,14 +281,34 @@ loop {
 
 ### 3.3 C11 compositor example (`libtouchpadphysics-linux` + `libtouchpadphysics-trace`)
 
-Include `touchpadphysics-log-fmt.h` in your C/C++ compositor shell (never inside `libtouchpadphysics.so`) to format drained records, and use `tpp_trace_recorder_t` to buffer and stream `schema_version: 1` `.jsonl` dumps:
+Parse per-subsystem log filters with `tpp_log_filter_parse()` and trace windows with `tpp_trace_parse_window_secs()`, include `touchpadphysics-log-fmt.h` in your C/C++ compositor shell (never inside `libtouchpadphysics.so`) to format drained records, and use `tpp_trace_recorder_t` to buffer and stream `schema_version: 1` `.jsonl` dumps:
 
 ```c
 #include "touchpadphysics-linux.h"
 #include "touchpadphysics-log-fmt.h"
 #include "touchpadphysics-trace.h"
 
+static void configure_diagnostics(tpp_linux_device_t *dev,
+                                  const char *log_spec,
+                                  const char *trace_spec,
+                                  tpp_log_filter_t *filter_out,
+                                  tpp_trace_recorder_t **trace_out) {
+    tpp_log_filter_parse(log_spec, filter_out);
+    uint64_t window_secs = tpp_trace_parse_window_secs(trace_spec);
+    *trace_out = (window_secs > 0ULL)
+        ? tpp_trace_recorder_create(window_secs, TPP_TRACE_DEFAULT_MAX_BYTES)
+        : NULL;
+
+    uint32_t level = TPP_LOG_OFF;
+    uint32_t mask = 0U;
+    tpp_log_filter_effective(filter_out,
+                             (*trace_out != NULL) ? TPP_LOG_DEBUG : TPP_LOG_OFF,
+                             &level, &mask);
+    tpp_linux_device_set_log_filter(dev, level, mask);
+}
+
 static void flush_logs(tpp_linux_device_t *dev,
+                       const tpp_log_filter_t *filter,
                        tpp_trace_recorder_t *trace,
                        uint64_t fallback_t_ns) {
     tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
@@ -294,7 +320,8 @@ static void flush_logs(tpp_linux_device_t *dev,
         uint32_t n = tpp_linux_device_drain_logs(
             dev, recs, TPP_LOG_RING_CAPACITY, &dropped, &more);
         for (uint32_t i = 0U; i < n; i++) {
-            if (tpp_log_record_format(&recs[i], line, sizeof(line)) > 0) {
+            if (tpp_log_filter_allows(filter, recs[i].level, recs[i].subsystem) &&
+                tpp_log_record_format(&recs[i], line, sizeof(line)) > 0) {
                 fprintf(stderr, "%s\n", line);
             }
             if (trace) {
