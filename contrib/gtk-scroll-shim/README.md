@@ -63,6 +63,6 @@ Quit any running instance (`flatpak kill io.github.hkdb.Aerion`) before relaunch
 
 ## Environment variables
 
-- `TPP_GTK_SCROLL_PROFILE=<name>`: Explicitly select a policy (`webkit2gtk-4`, `webkitgtk-6`, `gtk3`, `gecko`, or `off` to disable the shim).
-- `TPP_GTK_SCROLL_SCALE=<float>`: Override the GTK 3 touchpad scroll multiplier (must be finite and `> 0.0`, default `0.25` for `webkit2gtk-4`). Never overrides Gecko.
+- `TPP_GTK_SCROLL_PROFILE=<name>`: Explicitly select a policy (`webkit2gtk-4`, `webkitgtk-6`, `gtk3`, `gecko`, or `off` to disable the shim). Gecko processes (`libxul.so` / `XRE_main`) always stay pass-through even when this variable is set.
+- `TPP_GTK_SCROLL_SCALE=<float>`: Override the GTK 3 touchpad scroll multiplier using a plain dot-decimal number in `(0.0, 100.0]` (locale-independent, default `0.25` for `webkit2gtk-4`). Never overrides Gecko.
 - `TPP_GTK_SCROLL_KEEP_STOP=1`: Keep `gdk_event_is_scroll_stop_event` and `gdk_scroll_event_is_stop` enabled. Useful if a WebKitGTK browser relies on two-finger horizontal history swipe gestures, which also inspect scroll-stop events.

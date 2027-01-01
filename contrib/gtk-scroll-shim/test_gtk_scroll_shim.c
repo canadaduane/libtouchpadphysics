@@ -16,6 +16,8 @@
 
 #ifdef TPP_SHIM_UNIT_TEST
 
+#include <locale.h>
+
 #include "tpp_gtk_scroll_shim.c"
 
 static void test_classify_soname(void) {
@@ -24,7 +26,9 @@ static void test_classify_soname(void) {
     tpp_classify_soname(NULL, &tk);
     tpp_classify_soname("", &tk);
     tpp_classify_soname("/usr/lib/x86_64-linux-gnu/libc.so.6", &tk);
-    TPP_CHECK(!tk.gecko && !tk.webkit2gtk_4 && !tk.webkitgtk_6 && !tk.gtk3 && !tk.gtk4);
+    tpp_classify_soname("/usr/lib/libgdk-3.so.0", &tk);
+    tpp_classify_soname("/usr/lib/libgtk-4.so.1", &tk);
+    TPP_CHECK(!tk.gecko && !tk.webkit2gtk_4 && !tk.webkitgtk_6);
 
     tpp_classify_soname("/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0.24.7", &tk);
     TPP_CHECK(tk.webkit2gtk_4 && !tk.webkitgtk_6);
@@ -40,11 +44,6 @@ static void test_classify_soname(void) {
     tpp_loaded_toolkits_t tk_gecko = {0};
     tpp_classify_soname("/app/lib/zen/libxul.so", &tk_gecko);
     TPP_CHECK(tk_gecko.gecko);
-
-    tpp_loaded_toolkits_t tk_gtk = {0};
-    tpp_classify_soname("/usr/lib/libgdk-3.so.0", &tk_gtk);
-    tpp_classify_soname("/usr/lib/libgtk-4.so.1", &tk_gtk);
-    TPP_CHECK(tk_gtk.gtk3 && tk_gtk.gtk4);
 }
 
 static void test_parse_positive_scale(void) {
@@ -52,74 +51,122 @@ static void test_parse_positive_scale(void) {
     TPP_CHECK(!tpp_parse_positive_scale(NULL, &out));
     TPP_CHECK(!tpp_parse_positive_scale("", &out));
     TPP_CHECK(!tpp_parse_positive_scale(" 0.5", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("\t0.5", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("\v0.5", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("\f0.5", &out));
     TPP_CHECK(!tpp_parse_positive_scale("0.5 ", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("+0.5", &out));
     TPP_CHECK(!tpp_parse_positive_scale("0", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("0.0", &out));
+    TPP_CHECK(!tpp_parse_positive_scale(".", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("0..5", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("0,25", &out));
     TPP_CHECK(!tpp_parse_positive_scale("-0.25", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("1e2", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("1e308", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("0x1p0", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("100.01", &out));
+    TPP_CHECK(!tpp_parse_positive_scale("100.0000000000000000001", &out));
     TPP_CHECK(!tpp_parse_positive_scale("nan", &out));
     TPP_CHECK(!tpp_parse_positive_scale("inf", &out));
     TPP_CHECK(!tpp_parse_positive_scale("abc", &out));
+
+    char huge_digits[402];
+    memset(huge_digits, '9', 400);
+    huge_digits[400] = '\0';
+    TPP_CHECK(!tpp_parse_positive_scale(huge_digits, &out));
     TPP_CHECK_NEAR(out, 99.0, 1e-12);
 
     TPP_CHECK(tpp_parse_positive_scale("0.25", &out));
     TPP_CHECK_NEAR(out, 0.25, 1e-12);
-    TPP_CHECK(tpp_parse_positive_scale("0.5", &out));
+    TPP_CHECK(tpp_parse_positive_scale("0.3", &out));
+    TPP_CHECK_NEAR(out, 0.3, 1e-12);
+    TPP_CHECK(tpp_parse_positive_scale(".5", &out));
     TPP_CHECK_NEAR(out, 0.5, 1e-12);
+    TPP_CHECK(tpp_parse_positive_scale("2.", &out));
+    TPP_CHECK_NEAR(out, 2.0, 1e-12);
+    TPP_CHECK(tpp_parse_positive_scale("100", &out));
+    TPP_CHECK_NEAR(out, 100.0, 1e-12);
+    TPP_CHECK(tpp_parse_positive_scale("100.000", &out));
+    TPP_CHECK_NEAR(out, 100.0, 1e-12);
+
+    /* Parsing stays dot-decimal under comma-decimal LC_NUMERIC locales. */
+    const char *comma_locales[] = {
+        "de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", NULL
+    };
+    for (int i = 0; comma_locales[i] != NULL; i++) {
+        if (setlocale(LC_NUMERIC, comma_locales[i]) != NULL) {
+            out = 77.0;
+            TPP_CHECK(tpp_parse_positive_scale("0.25", &out));
+            TPP_CHECK_NEAR(out, 0.25, 1e-12);
+            TPP_CHECK(!tpp_parse_positive_scale("0,25", &out));
+            setlocale(LC_NUMERIC, "C");
+            break;
+        }
+    }
 }
 
 static void test_policy_selection_and_priority(void) {
     tpp_env_config_t empty_env = {0};
 
     /* WebKit2GTK 4.x activates 0.25x scale and GTK 3 stop suppression. */
-    tpp_loaded_toolkits_t webkit4 = { .gtk3 = true, .webkit2gtk_4 = true };
+    tpp_loaded_toolkits_t webkit4 = { .webkit2gtk_4 = true };
     tpp_active_policy_t p = tpp_select_policy(&webkit4, &empty_env);
     TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 0.25, 1e-12);
     TPP_CHECK(p.gtk3_suppress_stop);
     TPP_CHECK(!p.gtk4_suppress_stop);
     TPP_CHECK(p.terminal);
 
-    /* Gecko always wins over GTK 3 and WebKit to protect Firefox/Zen/Betterbird. */
-    tpp_loaded_toolkits_t gecko = { .gtk3 = true, .webkit2gtk_4 = true, .gecko = true };
-    tpp_env_config_t scale_env = { .scale_raw = "0.5" };
-    p = tpp_select_policy(&gecko, &scale_env);
+    /* Gecko always wins over WebKit and env profile/scale overrides. */
+    tpp_loaded_toolkits_t gecko = { .webkit2gtk_4 = true, .gecko = true };
+    tpp_env_config_t gecko_override = { .profile = "webkit2gtk-4", .scale_raw = "0.5" };
+    p = tpp_select_policy(&gecko, &gecko_override);
+    TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 1.0, 1e-12);
+    TPP_CHECK(!p.gtk3_suppress_stop);
+    TPP_CHECK(!p.gtk4_suppress_stop);
+    TPP_CHECK(p.terminal);
+
+    tpp_env_config_t gecko_gtk3 = { .profile = "gtk3" };
+    p = tpp_select_policy(&gecko, &gecko_gtk3);
     TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 1.0, 1e-12);
     TPP_CHECK(!p.gtk3_suppress_stop);
     TPP_CHECK(!p.gtk4_suppress_stop);
     TPP_CHECK(p.terminal);
 
     /* WebKitGTK 6.0 keeps 1:1 scaling and suppresses GTK 4 stop events. */
-    tpp_loaded_toolkits_t webkit6 = { .gtk4 = true, .webkitgtk_6 = true };
+    tpp_loaded_toolkits_t webkit6 = { .webkitgtk_6 = true };
     p = tpp_select_policy(&webkit6, &empty_env);
     TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 1.0, 1e-12);
     TPP_CHECK(!p.gtk3_suppress_stop);
     TPP_CHECK(p.gtk4_suppress_stop);
     TPP_CHECK(p.terminal);
 
-    /* Plain GTK 3 is opt-in by default and non-terminal so lazy WebKit load can upgrade. */
-    tpp_loaded_toolkits_t gtk3_only = { .gtk3 = true };
-    p = tpp_select_policy(&gtk3_only, &empty_env);
+    /* Unmatched toolkits (plain GTK 3 or GTK 4) stay non-terminal pass-through. */
+    tpp_loaded_toolkits_t none = {0};
+    p = tpp_select_policy(&none, &empty_env);
     TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 1.0, 1e-12);
     TPP_CHECK(!p.gtk3_suppress_stop);
-    TPP_CHECK(!p.terminal);
-
-    /* Plain GTK 4 is untouched. */
-    tpp_loaded_toolkits_t gtk4_only = { .gtk4 = true };
-    p = tpp_select_policy(&gtk4_only, &empty_env);
-    TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 1.0, 1e-12);
     TPP_CHECK(!p.gtk4_suppress_stop);
     TPP_CHECK(!p.terminal);
 }
 
 static void test_env_overrides(void) {
-    tpp_loaded_toolkits_t gtk3_only = { .gtk3 = true };
+    tpp_loaded_toolkits_t plain = {0};
     tpp_env_config_t gtk3_profile = { .profile = "gtk3" };
-    tpp_active_policy_t p = tpp_select_policy(&gtk3_only, &gtk3_profile);
+    tpp_active_policy_t p = tpp_select_policy(&plain, &gtk3_profile);
     TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 1.0, 1e-12);
     TPP_CHECK(p.gtk3_suppress_stop);
     TPP_CHECK(p.terminal);
 
-    tpp_loaded_toolkits_t webkit4 = { .gtk3 = true, .webkit2gtk_4 = true };
+    tpp_loaded_toolkits_t webkit4 = { .webkit2gtk_4 = true };
     tpp_env_config_t off_profile = { .profile = "off", .scale_raw = "0.5" };
     p = tpp_select_policy(&webkit4, &off_profile);
+    TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 1.0, 1e-12);
+    TPP_CHECK(!p.gtk3_suppress_stop);
+    TPP_CHECK(p.terminal);
+
+    tpp_env_config_t gecko_profile = { .profile = "gecko", .scale_raw = "0.5" };
+    p = tpp_select_policy(&webkit4, &gecko_profile);
     TPP_CHECK_NEAR(p.gtk3_touchpad_scale, 1.0, 1e-12);
     TPP_CHECK(!p.gtk3_suppress_stop);
     TPP_CHECK(p.terminal);
@@ -282,6 +329,11 @@ static void scenario_gecko(void) {
     run_gtk3_checks(1.0, 1, RTLD_LAZY | RTLD_GLOBAL, NULL);
 }
 
+static void scenario_gecko_profile_override(void) {
+    must_dlopen("libxul.so", RTLD_LAZY | RTLD_LOCAL);
+    run_gtk3_checks(1.0, 1, RTLD_LAZY | RTLD_GLOBAL, NULL);
+}
+
 static void scenario_gtk3_default(void) {
     run_gtk3_checks(1.0, 1, RTLD_LAZY | RTLD_GLOBAL, NULL);
 }
@@ -325,6 +377,8 @@ int main(int argc, char **argv) {
         TPP_RUN_TEST(scenario_webkit4_off);
     } else if (strcmp(scenario, "gecko") == 0) {
         TPP_RUN_TEST(scenario_gecko);
+    } else if (strcmp(scenario, "gecko-profile-override") == 0) {
+        TPP_RUN_TEST(scenario_gecko_profile_override);
     } else if (strcmp(scenario, "gtk3-default") == 0) {
         TPP_RUN_TEST(scenario_gtk3_default);
     } else if (strcmp(scenario, "gtk3-opt-in") == 0) {

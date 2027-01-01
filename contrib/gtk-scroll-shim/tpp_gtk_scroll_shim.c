@@ -11,15 +11,18 @@
 
 #define _GNU_SOURCE
 
-#include <dlfcn.h>
-#include <link.h>
 #include <math.h>
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
+
+#ifndef TPP_SHIM_UNIT_TEST
+#include <dlfcn.h>
+#include <link.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#endif
 
 #if !defined(TPP_SHIM_UNIT_TEST) && defined(__GLIBC__)
 /* Pin dlopen/dlsym to baseline glibc versions so a host-built binary loads
@@ -39,6 +42,7 @@ __asm__(".symver dlsym,dlsym@GLIBC_2.17");
 #define TPP_GDK4_SOURCE_TOUCHPAD 4
 
 #define TPP_WEBKIT4_DEFAULT_SCALE 0.25
+#define TPP_MAX_SCROLL_SCALE 100.0
 
 #define TPP_POLICY_FLAG_GTK3_SUPPRESS_STOP (1U << 0)
 #define TPP_POLICY_FLAG_GTK4_SUPPRESS_STOP (1U << 1)
@@ -50,8 +54,6 @@ typedef struct {
     bool gecko;
     bool webkit2gtk_4;
     bool webkitgtk_6;
-    bool gtk3;
-    bool gtk4;
 } tpp_loaded_toolkits_t;
 
 typedef struct {
@@ -63,9 +65,7 @@ typedef struct {
 typedef struct {
     const char *name;
     int priority;
-    bool default_enabled;
-    bool terminal;
-    bool (*matches)(const tpp_loaded_toolkits_t *toolkits);
+    bool (*matches)(const tpp_loaded_toolkits_t *toolkits); /* NULL = opt-in only */
     double gtk3_touchpad_scale;
     bool gtk3_suppress_stop;
     bool gtk4_suppress_stop;
@@ -78,13 +78,23 @@ typedef struct {
     bool terminal;
 } tpp_active_policy_t;
 
+static const tpp_active_policy_t TPP_NOOP_POLICY = {
+    .gtk3_touchpad_scale = 1.0,
+    .gtk3_suppress_stop = false,
+    .gtk4_suppress_stop = false,
+    .terminal = false,
+};
+
+static const tpp_active_policy_t TPP_TERMINAL_NOOP_POLICY = {
+    .gtk3_touchpad_scale = 1.0,
+    .gtk3_suppress_stop = false,
+    .gtk4_suppress_stop = false,
+    .terminal = true,
+};
+
 /* -------------------------------------------------------------------------
  * Pure functional core (soname classification, env parsing, policy table)
  * ------------------------------------------------------------------------- */
-
-static bool tpp_match_gecko(const tpp_loaded_toolkits_t *toolkits) {
-    return toolkits->gecko;
-}
 
 static bool tpp_match_webkit2gtk_4(const tpp_loaded_toolkits_t *toolkits) {
     return toolkits->webkit2gtk_4;
@@ -94,26 +104,10 @@ static bool tpp_match_webkitgtk_6(const tpp_loaded_toolkits_t *toolkits) {
     return toolkits->webkitgtk_6;
 }
 
-static bool tpp_match_gtk3(const tpp_loaded_toolkits_t *toolkits) {
-    return toolkits->gtk3;
-}
-
 static const tpp_toolkit_policy_t TPP_TOOLKIT_POLICIES[] = {
-    {
-        .name = "gecko",
-        .priority = 100,
-        .default_enabled = true,
-        .terminal = true,
-        .matches = tpp_match_gecko,
-        .gtk3_touchpad_scale = 1.0,
-        .gtk3_suppress_stop = false,
-        .gtk4_suppress_stop = false,
-    },
     {
         .name = "webkit2gtk-4",
         .priority = 50,
-        .default_enabled = true,
-        .terminal = true,
         .matches = tpp_match_webkit2gtk_4,
         .gtk3_touchpad_scale = TPP_WEBKIT4_DEFAULT_SCALE,
         .gtk3_suppress_stop = true,
@@ -122,8 +116,6 @@ static const tpp_toolkit_policy_t TPP_TOOLKIT_POLICIES[] = {
     {
         .name = "webkitgtk-6",
         .priority = 40,
-        .default_enabled = true,
-        .terminal = true,
         .matches = tpp_match_webkitgtk_6,
         .gtk3_touchpad_scale = 1.0,
         .gtk3_suppress_stop = false,
@@ -131,10 +123,8 @@ static const tpp_toolkit_policy_t TPP_TOOLKIT_POLICIES[] = {
     },
     {
         .name = "gtk3",
-        .priority = 20,
-        .default_enabled = false,
-        .terminal = false,
-        .matches = tpp_match_gtk3,
+        .priority = 0,
+        .matches = NULL,
         .gtk3_touchpad_scale = 1.0,
         .gtk3_suppress_stop = true,
         .gtk4_suppress_stop = false,
@@ -161,27 +151,58 @@ static void tpp_classify_soname(const char *path, tpp_loaded_toolkits_t *out) {
         out->webkit2gtk_4 = true;
     } else if (tpp_has_prefix(base, "libwebkitgtk-6.0")) {
         out->webkitgtk_6 = true;
-    } else if (tpp_has_prefix(base, "libgtk-3.so") || tpp_has_prefix(base, "libgdk-3.so")) {
-        out->gtk3 = true;
-    } else if (tpp_has_prefix(base, "libgtk-4.so")) {
-        out->gtk4 = true;
     }
 }
 
+/* Locale-independent ASCII decimal parser accepting [0-9]+(\.[0-9]*)? or \.[0-9]+
+ * strictly within (0.0, TPP_MAX_SCROLL_SCALE]. Rejects all whitespace, signs,
+ * commas, hex floats, and scientific notation with zero libm calls.
+ */
 static bool tpp_parse_positive_scale(const char *raw, double *out) {
     if (raw == NULL || raw[0] == '\0' || out == NULL) {
         return false;
     }
-    /* Reject leading whitespace so malformed env strings fail closed. */
-    if (raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\n' || raw[0] == '\r') {
+
+    double value = 0.0;
+    uint64_t frac_num = 0;
+    double frac_div = 1.0;
+    unsigned int frac_digits = 0;
+    bool saw_digit = false;
+    bool saw_dot = false;
+
+    for (const unsigned char *p = (const unsigned char *)raw; *p != '\0'; p++) {
+        if (*p >= '0' && *p <= '9') {
+            unsigned int digit = (unsigned int)(*p - '0');
+            saw_digit = true;
+            if (!saw_dot) {
+                value = value * 10.0 + (double)digit;
+                if (value > TPP_MAX_SCROLL_SCALE) {
+                    return false;
+                }
+            } else {
+                if (value == TPP_MAX_SCROLL_SCALE && digit > 0U) {
+                    return false;
+                }
+                if (frac_digits < 18U) {
+                    frac_num = frac_num * 10ULL + (uint64_t)digit;
+                    frac_div *= 10.0;
+                    frac_digits++;
+                }
+            }
+        } else if (*p == '.' && !saw_dot) {
+            saw_dot = true;
+        } else {
+            return false;
+        }
+    }
+
+    if (!saw_digit) {
         return false;
     }
-    char *end = NULL;
-    double value = strtod(raw, &end);
-    if (end == raw || end == NULL || *end != '\0') {
-        return false;
+    if (frac_digits > 0U) {
+        value += (double)frac_num / frac_div;
     }
-    if (!isfinite(value) || value <= 0.0) {
+    if (!isfinite(value) || value <= 0.0 || value > TPP_MAX_SCROLL_SCALE) {
         return false;
     }
     *out = value;
@@ -199,48 +220,47 @@ static const tpp_toolkit_policy_t *tpp_find_policy_by_name(const char *name) {
 
 static tpp_active_policy_t tpp_select_policy(const tpp_loaded_toolkits_t *toolkits,
                                              const tpp_env_config_t *env) {
-    tpp_active_policy_t active = {
-        .gtk3_touchpad_scale = 1.0,
-        .gtk3_suppress_stop = false,
-        .gtk4_suppress_stop = false,
-        .terminal = false,
-    };
+    /* Gecko (Firefox/Zen/Betterbird) is unconditionally pass-through even if a
+     * session environment sets TPP_GTK_SCROLL_PROFILE or TPP_GTK_SCROLL_SCALE.
+     */
+    if (toolkits != NULL && toolkits->gecko) {
+        return TPP_TERMINAL_NOOP_POLICY;
+    }
 
     const tpp_toolkit_policy_t *selected = NULL;
 
     if (env != NULL && env->profile != NULL && env->profile[0] != '\0') {
-        if (strcmp(env->profile, "off") == 0) {
-            active.terminal = true;
-            return active;
+        if (strcmp(env->profile, "off") == 0 || strcmp(env->profile, "gecko") == 0) {
+            return TPP_TERMINAL_NOOP_POLICY;
         }
         selected = tpp_find_policy_by_name(env->profile);
         if (selected == NULL) {
-            active.terminal = true;
-            return active;
+            return TPP_TERMINAL_NOOP_POLICY;
         }
-        active.gtk3_touchpad_scale = selected->gtk3_touchpad_scale;
-        active.gtk3_suppress_stop = selected->gtk3_suppress_stop;
-        active.gtk4_suppress_stop = selected->gtk4_suppress_stop;
-        active.terminal = true;
     } else if (toolkits != NULL) {
         for (size_t i = 0; i < TPP_TOOLKIT_POLICY_COUNT; i++) {
             const tpp_toolkit_policy_t *cand = &TPP_TOOLKIT_POLICIES[i];
-            if (!cand->default_enabled || !cand->matches(toolkits)) {
+            if (cand->matches == NULL || !cand->matches(toolkits)) {
                 continue;
             }
             if (selected == NULL || cand->priority > selected->priority) {
                 selected = cand;
             }
         }
-        if (selected != NULL) {
-            active.gtk3_touchpad_scale = selected->gtk3_touchpad_scale;
-            active.gtk3_suppress_stop = selected->gtk3_suppress_stop;
-            active.gtk4_suppress_stop = selected->gtk4_suppress_stop;
-            active.terminal = selected->terminal;
-        }
     }
 
-    if (env != NULL && selected != NULL && strcmp(selected->name, "gecko") != 0) {
+    if (selected == NULL) {
+        return TPP_NOOP_POLICY;
+    }
+
+    tpp_active_policy_t active = {
+        .gtk3_touchpad_scale = selected->gtk3_touchpad_scale,
+        .gtk3_suppress_stop = selected->gtk3_suppress_stop,
+        .gtk4_suppress_stop = selected->gtk4_suppress_stop,
+        .terminal = true,
+    };
+
+    if (env != NULL) {
         if (env->keep_stop) {
             active.gtk3_suppress_stop = false;
             active.gtk4_suppress_stop = false;
@@ -448,6 +468,9 @@ TPP_EXPORT int gdk_event_get_scroll_deltas(const GdkEvent *event,
         return ok;
     }
 
+    /* Keep delta queries off dl_iterate_phdr() at 60 to 240 Hz; scroll-stop events
+     * (~1 Hz) reprobe for lazily loaded WebKit libraries without intercepting dlopen.
+     */
     tpp_active_policy_t policy = tpp_get_active_policy(false);
     if (policy.gtk3_touchpad_scale != 1.0 && tpp_is_gdk3_touchpad_event(event)) {
         if (delta_x != NULL) {
