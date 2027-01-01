@@ -219,6 +219,7 @@ static void test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup(void) {
     TPP_REQUIRE(tpp_assist_raw_ring_set_enabled(&ring, true));
     TPP_CHECK(ring.enabled);
     TPP_CHECK(ring.frames != NULL);
+    tpp_assist_heatmap_frame_t *orig_frames = ring.frames;
 
     for (uint32_t i = 0U; i < 3U; i++) {
         in_frame.t_start_ns = TPP_MS(100 + i);
@@ -226,6 +227,30 @@ static void test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup(void) {
         in_frame.cells[0] = (int16_t)(100 + (int)i);
         TPP_CHECK(tpp_assist_raw_ring_push(&ring, &in_frame));
     }
+
+    /* Idempotent double-enable preserves existing storage and queued frames. */
+    TPP_CHECK(tpp_assist_raw_ring_set_enabled(&ring, true));
+    TPP_CHECK(ring.enabled);
+    TPP_CHECK(ring.frames == orig_frames);
+    TPP_CHECK_EQ_U64(ring.count, 3U);
+
+    /* NULL / zero-capacity drains leave queued frames untouched and clear out params. */
+    dropped = 77U;
+    more = true;
+    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(NULL, out, 4U, &dropped, &more), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    TPP_CHECK(!more);
+    dropped = 77U;
+    more = true;
+    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, NULL, 4U, &dropped, &more), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    TPP_CHECK(!more);
+    dropped = 77U;
+    more = true;
+    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, out, 0U, &dropped, &more), 0U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    TPP_CHECK(!more);
+    TPP_CHECK_EQ_U64(ring.count, 3U);
 
     TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, out, 2U, &dropped, &more), 2U);
     TPP_CHECK_EQ_U64(dropped, 0U);
@@ -241,7 +266,7 @@ static void test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup(void) {
     TPP_CHECK_EQ_U64(out[0].t_start_ns, TPP_MS(102));
     TPP_CHECK_EQ_I64(out[0].cells[0], 102);
 
-    /* Push TPP_ASSIST_RAW_RING_CAPACITY + 5 frames: oldest 5 dropped, newest 16 preserved FIFO. */
+    /* Push TPP_ASSIST_RAW_RING_CAPACITY + 5 frames: oldest 5 dropped, partial drains stay FIFO. */
     uint32_t total = TPP_ASSIST_RAW_RING_CAPACITY + 5U;
     for (uint32_t i = 0U; i < total; i++) {
         in_frame.t_start_ns = TPP_MS(1000 + i);
@@ -250,12 +275,23 @@ static void test_raw_heatmap_ring_lazy_fifo_overflow_and_cleanup(void) {
     }
 
     tpp_assist_heatmap_frame_t drained[TPP_ASSIST_RAW_RING_CAPACITY];
-    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, drained, TPP_ASSIST_RAW_RING_CAPACITY,
-                                               &dropped, &more),
-                     TPP_ASSIST_RAW_RING_CAPACITY);
+    const uint32_t first_chunk = 4U;
+    const uint32_t rest_chunk = TPP_ASSIST_RAW_RING_CAPACITY - first_chunk;
+    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, drained, first_chunk, &dropped, &more),
+                     first_chunk);
     TPP_CHECK_EQ_U64(dropped, 5U);
+    TPP_CHECK(more);
+    for (uint32_t i = 0U; i < first_chunk; i++) {
+        TPP_CHECK_EQ_U64(drained[i].t_start_ns, TPP_MS(1005 + i));
+        TPP_CHECK_EQ_I64(drained[i].cells[0], (int64_t)(1005 + i));
+    }
+
+    TPP_CHECK_EQ_U64(tpp_assist_raw_ring_drain(&ring, &drained[first_chunk],
+                                               TPP_ASSIST_RAW_RING_CAPACITY, &dropped, &more),
+                     rest_chunk);
+    TPP_CHECK_EQ_U64(dropped, 0U);
     TPP_CHECK(!more);
-    for (uint32_t i = 0U; i < TPP_ASSIST_RAW_RING_CAPACITY; i++) {
+    for (uint32_t i = first_chunk; i < TPP_ASSIST_RAW_RING_CAPACITY; i++) {
         TPP_CHECK_EQ_U64(drained[i].t_start_ns, TPP_MS(1005 + i));
         TPP_CHECK_EQ_I64(drained[i].cells[0], (int64_t)(1005 + i));
     }
