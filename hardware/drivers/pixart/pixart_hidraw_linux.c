@@ -411,13 +411,6 @@ static void record_fulfilled_locked(pixart_linux_t *px, int32_t contact_id) {
     }
 }
 
-static void signal_notify_fd(int notify_fd) {
-    if (notify_fd < 0) return;
-    uint64_t one = 1ULL;
-    while (write(notify_fd, &one, sizeof(one)) < 0 && errno == EINTR) {
-    }
-}
-
 static void drain_notify_fd(int notify_fd) {
     if (notify_fd < 0) return;
     uint64_t val = 0ULL;
@@ -425,12 +418,14 @@ static void drain_notify_fd(int notify_fd) {
     }
 }
 
+/* Clear telemetry session state only. Never disarm notify_fd here so unread logs and raw
+ * heatmap frames in px->sinks stay awake for the sole disarmer (pixart_poll).
+ */
 static void clear_session_state_locked(pixart_linux_t *px) {
     px->session_gen++;
     px->fulfilled_count = 0;
     px->fulfilled_head = 0;
     px->result_count = 0;
-    drain_notify_fd(px->notify_fd);
 }
 
 static void *pixart_worker_main(void *arg) {
@@ -466,7 +461,8 @@ static void *pixart_worker_main(void *arg) {
         px->in_flight = true;
         pthread_mutex_unlock(&px->mu);
 
-        if (plan.is_reprobe) {
+        if (plan.is_reprobe &&
+            tpp_assist_log_accepts(px->sinks, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ASSIST)) {
             tpp_log_record_t rec = tpp_assist_make_log(now_ns, TPP_LOG_DEBUG, TPP_LOG_ASSIST_REPROBE);
             rec.data.assist_reprobe.elapsed_ns = plan.reprobe_elapsed_ns;
             tpp_assist_log_push(px->sinks, &rec);
@@ -535,6 +531,7 @@ static void *pixart_worker_main(void *arg) {
         tpp_log_record_t pending_logs[2];
         uint32_t n_pending_logs = 0U;
         bool should_push_raw = false;
+        bool need_notify = false;
         pthread_mutex_lock(&px->mu);
         if (px->state == PIXART_STATE_RUNNING && px->session_gen == gen) {
             should_push_raw = raw_ready;
@@ -549,25 +546,27 @@ static void *pixart_worker_main(void *arg) {
                         enqueued++;
                     }
                 }
-                if (enqueued > 0) {
-                    signal_notify_fd(px->notify_fd);
+                if (enqueued > 0 || was_in_backoff) {
+                    need_notify = true;
                 }
-                if (was_in_backoff) {
+                if (was_in_backoff &&
+                    tpp_assist_log_accepts(px->sinks, TPP_LOG_INFO, TPP_LOG_SUBSYS_ASSIST)) {
                     tpp_log_record_t brec = tpp_assist_make_log(
                         t_end, TPP_LOG_INFO, TPP_LOG_ASSIST_BACKOFF_CHANGED);
                     brec.data.assist_backoff.in_backoff = false;
                     pending_logs[n_pending_logs++] = brec;
                 }
-                tpp_log_record_t rrec = tpp_assist_make_log(
-                    t_end,
-                    tpp_pixart_read_ok_log_level(plan.n_targets, matched_u32),
-                    TPP_LOG_ASSIST_READ_OK);
-                rrec.data.assist_read.duration_ns = dur_ns;
-                rrec.data.assist_read.rows_read = plan.rows_read;
-                rrec.data.assist_read.n_blobs = blobs_u32;
-                rrec.data.assist_read.n_matched = matched_u32;
-                rrec.data.assist_read.n_targets = plan.n_targets;
-                pending_logs[n_pending_logs++] = rrec;
+                uint32_t read_ok_level = tpp_pixart_read_ok_log_level(plan.n_targets, matched_u32);
+                if (tpp_assist_log_accepts(px->sinks, read_ok_level, TPP_LOG_SUBSYS_ASSIST)) {
+                    tpp_log_record_t rrec = tpp_assist_make_log(
+                        t_end, read_ok_level, TPP_LOG_ASSIST_READ_OK);
+                    rrec.data.assist_read.duration_ns = dur_ns;
+                    rrec.data.assist_read.rows_read = plan.rows_read;
+                    rrec.data.assist_read.n_blobs = blobs_u32;
+                    rrec.data.assist_read.n_matched = matched_u32;
+                    rrec.data.assist_read.n_targets = plan.n_targets;
+                    pending_logs[n_pending_logs++] = rrec;
+                }
             } else {
                 tpp_assist_timing_observe_err(&px->timing, t_end);
                 bool now_in_backoff = tpp_assist_timing_in_backoff(&px->timing);
@@ -575,35 +574,46 @@ static void *pixart_worker_main(void *arg) {
                 uint64_t backoff_ns = (now_in_backoff && px->timing.backoff_until_ns > t_end)
                     ? (px->timing.backoff_until_ns - t_end) : 0ULL;
 
-                tpp_log_record_t erec = tpp_assist_make_log(
-                    t_end, TPP_LOG_WARN, TPP_LOG_ASSIST_READ_ERR);
-                erec.data.assist_read.duration_ns = dur_ns;
-                erec.data.assist_read.reason = err_reason;
-                erec.data.assist_read.os_errno = (int32_t)err_no;
-                erec.data.assist_read.consecutive_errors = errs;
-                erec.data.assist_read.n_targets = plan.n_targets;
-                pending_logs[n_pending_logs++] = erec;
+                if (tpp_assist_log_accepts(px->sinks, TPP_LOG_WARN, TPP_LOG_SUBSYS_ASSIST)) {
+                    tpp_log_record_t erec = tpp_assist_make_log(
+                        t_end, TPP_LOG_WARN, TPP_LOG_ASSIST_READ_ERR);
+                    erec.data.assist_read.duration_ns = dur_ns;
+                    erec.data.assist_read.reason = err_reason;
+                    erec.data.assist_read.os_errno = (int32_t)err_no;
+                    erec.data.assist_read.consecutive_errors = errs;
+                    erec.data.assist_read.n_targets = plan.n_targets;
+                    pending_logs[n_pending_logs++] = erec;
+                }
 
                 if (!was_in_backoff && now_in_backoff) {
                     /* Always wake compositor on backoff entry so it syncs latency -> 0. */
-                    signal_notify_fd(px->notify_fd);
-                    tpp_log_record_t brec = tpp_assist_make_log(
-                        t_end, TPP_LOG_WARN, TPP_LOG_ASSIST_BACKOFF_CHANGED);
-                    brec.data.assist_backoff.backoff_ns = backoff_ns;
-                    brec.data.assist_backoff.consecutive_errors = errs;
-                    brec.data.assist_backoff.in_backoff = true;
-                    pending_logs[n_pending_logs++] = brec;
+                    need_notify = true;
+                    if (tpp_assist_log_accepts(px->sinks, TPP_LOG_WARN, TPP_LOG_SUBSYS_ASSIST)) {
+                        tpp_log_record_t brec = tpp_assist_make_log(
+                            t_end, TPP_LOG_WARN, TPP_LOG_ASSIST_BACKOFF_CHANGED);
+                        brec.data.assist_backoff.backoff_ns = backoff_ns;
+                        brec.data.assist_backoff.consecutive_errors = errs;
+                        brec.data.assist_backoff.in_backoff = true;
+                        pending_logs[n_pending_logs++] = brec;
+                    }
                 }
             }
         }
-        /* Keep in_flight true across the unlocked sink push so pause() waits for quiescence
-         * and never races with notify_fd writes, while avoiding nested px->mu -> sinks->mu locks.
+        /* Keep in_flight true across the unlocked sink push and notify_fd signal so pause()
+         * waits for quiescence, while avoiding nested px->mu -> sinks->mu locks and waking
+         * the compositor at most once per read.
          */
         if (n_pending_logs > 0U || should_push_raw) {
             pthread_mutex_unlock(&px->mu);
-            tpp_assist_sinks_push(px->sinks, pending_logs, n_pending_logs,
-                                  should_push_raw ? &raw_frame : NULL);
+            bool sinks_pushed = tpp_assist_sinks_push_no_notify(
+                px->sinks, pending_logs, n_pending_logs,
+                should_push_raw ? &raw_frame : NULL);
+            if (need_notify || sinks_pushed) {
+                tpp_assist_notify_signal(px->notify_fd);
+            }
             pthread_mutex_lock(&px->mu);
+        } else if (need_notify) {
+            tpp_assist_notify_signal(px->notify_fd);
         }
         px->in_flight = false;
         /* Wake pause()/destroy() if they are waiting for in_flight to clear. */
@@ -781,7 +791,7 @@ static int pixart_poll(void *impl, tpp_contact_telemetry_t *out_items, int max_i
         memmove(&px->results[0], &px->results[take],
                 (size_t)(px->result_count - take) * sizeof(tpp_contact_telemetry_t));
         px->result_count -= take;
-        signal_notify_fd(px->notify_fd);
+        tpp_assist_notify_signal(px->notify_fd);
     } else {
         px->result_count = 0;
     }

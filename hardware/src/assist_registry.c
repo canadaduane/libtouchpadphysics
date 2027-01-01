@@ -20,7 +20,7 @@ static const tpp_assist_driver_ops_t *const k_registered_drivers[] = {
     NULL
 };
 
-static void signal_assist_notify_fd(int notify_fd) {
+void tpp_assist_notify_signal(int notify_fd) {
 #ifdef __linux__
     if (notify_fd < 0) return;
     uint64_t one = 1ULL;
@@ -37,6 +37,11 @@ int tpp_assist_sinks_init(tpp_assist_sinks_t *sinks) {
     sinks->notify_fd = -1;
     sinks->log_level = TPP_LOG_OFF;
     sinks->log_subsystem_mask = TPP_LOG_SUBSYS_ALL;
+#ifdef TPP_ASSIST_HAVE_ATOMICS
+    atomic_init(&sinks->fast_log_level, TPP_LOG_OFF);
+    atomic_init(&sinks->fast_log_subsys_mask, TPP_LOG_SUBSYS_ALL);
+    atomic_init(&sinks->fast_raw_enabled, false);
+#endif
     tpp_assist_raw_ring_init(&sinks->raw_ring);
 #ifndef _WIN32
     int rc = pthread_mutex_init(&sinks->mu, NULL);
@@ -50,6 +55,10 @@ int tpp_assist_sinks_init(tpp_assist_sinks_t *sinks) {
 
 void tpp_assist_sinks_destroy(tpp_assist_sinks_t *sinks) {
     if (!sinks) return;
+#ifdef TPP_ASSIST_HAVE_ATOMICS
+    atomic_store_explicit(&sinks->fast_log_level, TPP_LOG_OFF, memory_order_relaxed);
+    atomic_store_explicit(&sinks->fast_raw_enabled, false, memory_order_relaxed);
+#endif
     tpp_assist_raw_ring_destroy(&sinks->raw_ring);
 #ifndef _WIN32
     if (sinks->mu_init) {
@@ -72,6 +81,9 @@ void tpp_assist_sinks_set_notify_fd(tpp_assist_sinks_t *sinks, int notify_fd) {
 
 bool tpp_assist_raw_is_enabled(tpp_assist_sinks_t *sinks) {
     if (!sinks) return false;
+#ifdef TPP_ASSIST_HAVE_ATOMICS
+    return atomic_load_explicit(&sinks->fast_raw_enabled, memory_order_relaxed);
+#else
 #ifndef _WIN32
     pthread_mutex_lock(&sinks->mu);
 #endif
@@ -80,14 +92,35 @@ bool tpp_assist_raw_is_enabled(tpp_assist_sinks_t *sinks) {
     pthread_mutex_unlock(&sinks->mu);
 #endif
     return enabled;
+#endif
 }
 
-void tpp_assist_sinks_push(tpp_assist_sinks_t *sinks,
-                           const tpp_log_record_t *logs,
-                           uint32_t n_logs,
-                           const tpp_assist_heatmap_frame_t *raw_frame) {
-    if (!sinks || ((!logs || n_logs == 0U) && !raw_frame)) return;
-    int notify_fd = -1;
+bool tpp_assist_log_accepts(tpp_assist_sinks_t *sinks, uint32_t level, uint32_t subsystem) {
+    if (!sinks || level == TPP_LOG_OFF) return false;
+#ifdef TPP_ASSIST_HAVE_ATOMICS
+    uint32_t max_level = atomic_load_explicit(&sinks->fast_log_level, memory_order_relaxed);
+    if (level > max_level) return false;
+    uint32_t mask = atomic_load_explicit(&sinks->fast_log_subsys_mask, memory_order_relaxed);
+    return (mask & subsystem) != 0U;
+#else
+#ifndef _WIN32
+    pthread_mutex_lock(&sinks->mu);
+#endif
+    bool ok = (level <= sinks->log_level) && ((sinks->log_subsystem_mask & subsystem) != 0U);
+#ifndef _WIN32
+    pthread_mutex_unlock(&sinks->mu);
+#endif
+    return ok;
+#endif
+}
+
+static bool sinks_push_impl(tpp_assist_sinks_t *sinks,
+                            const tpp_log_record_t *logs,
+                            uint32_t n_logs,
+                            const tpp_assist_heatmap_frame_t *raw_frame,
+                            int *notify_fd_out) {
+    if (notify_fd_out) *notify_fd_out = -1;
+    if (!sinks || ((!logs || n_logs == 0U) && !raw_frame)) return false;
     bool pushed = false;
 
 #ifndef _WIN32
@@ -117,15 +150,29 @@ void tpp_assist_sinks_push(tpp_assist_sinks_t *sinks,
     if (raw_frame && tpp_assist_raw_ring_push(&sinks->raw_ring, raw_frame)) {
         pushed = true;
     }
-    if (pushed) {
-        notify_fd = sinks->notify_fd;
+    if (pushed && notify_fd_out) {
+        *notify_fd_out = sinks->notify_fd;
     }
 #ifndef _WIN32
     pthread_mutex_unlock(&sinks->mu);
 #endif
+    return pushed;
+}
 
-    if (pushed && notify_fd >= 0) {
-        signal_assist_notify_fd(notify_fd);
+bool tpp_assist_sinks_push_no_notify(tpp_assist_sinks_t *sinks,
+                                     const tpp_log_record_t *logs,
+                                     uint32_t n_logs,
+                                     const tpp_assist_heatmap_frame_t *raw_frame) {
+    return sinks_push_impl(sinks, logs, n_logs, raw_frame, NULL);
+}
+
+void tpp_assist_sinks_push(tpp_assist_sinks_t *sinks,
+                           const tpp_log_record_t *logs,
+                           uint32_t n_logs,
+                           const tpp_assist_heatmap_frame_t *raw_frame) {
+    int notify_fd = -1;
+    if (sinks_push_impl(sinks, logs, n_logs, raw_frame, &notify_fd) && notify_fd >= 0) {
+        tpp_assist_notify_signal(notify_fd);
     }
 }
 
@@ -337,11 +384,17 @@ void tpp_assist_set_log_filter(tpp_assist_t *assist,
                                uint32_t level,
                                uint32_t subsystem_mask) {
     if (!assist) return;
+    uint32_t clamped_level = (level <= TPP_LOG_TRACE) ? level : TPP_LOG_OFF;
+    uint32_t clamped_mask = subsystem_mask & TPP_LOG_SUBSYS_ALL;
 #ifndef _WIN32
     pthread_mutex_lock(&assist->sinks.mu);
 #endif
-    assist->sinks.log_level = (level <= TPP_LOG_TRACE) ? level : TPP_LOG_OFF;
-    assist->sinks.log_subsystem_mask = subsystem_mask & TPP_LOG_SUBSYS_ALL;
+    assist->sinks.log_level = clamped_level;
+    assist->sinks.log_subsystem_mask = clamped_mask;
+#ifdef TPP_ASSIST_HAVE_ATOMICS
+    atomic_store_explicit(&assist->sinks.fast_log_level, clamped_level, memory_order_release);
+    atomic_store_explicit(&assist->sinks.fast_log_subsys_mask, clamped_mask, memory_order_release);
+#endif
 #ifndef _WIN32
     pthread_mutex_unlock(&assist->sinks.mu);
 #endif
@@ -383,7 +436,7 @@ uint32_t tpp_assist_drain_logs(tpp_assist_t *assist,
         *dropped_out = dropped;
     }
     if (more_remaining && notify_fd >= 0) {
-        signal_assist_notify_fd(notify_fd);
+        tpp_assist_notify_signal(notify_fd);
     }
     return take;
 }
@@ -394,6 +447,11 @@ bool tpp_assist_set_raw_capture(tpp_assist_t *assist, bool enabled) {
     pthread_mutex_lock(&assist->sinks.mu);
 #endif
     bool ok = tpp_assist_raw_ring_set_enabled(&assist->sinks.raw_ring, enabled);
+#ifdef TPP_ASSIST_HAVE_ATOMICS
+    atomic_store_explicit(&assist->sinks.fast_raw_enabled,
+                          assist->sinks.raw_ring.enabled,
+                          memory_order_release);
+#endif
 #ifndef _WIN32
     pthread_mutex_unlock(&assist->sinks.mu);
 #endif
@@ -405,7 +463,8 @@ uint32_t tpp_assist_drain_raw_frames(tpp_assist_t *assist,
                                      uint32_t max_frames,
                                      uint32_t *dropped_out) {
     if (dropped_out) *dropped_out = 0U;
-    if (!assist || !out_frames || max_frames == 0U) {
+    if (!assist || !out_frames || max_frames == 0U ||
+        !tpp_assist_raw_is_enabled(&assist->sinks)) {
         return 0U;
     }
 
@@ -427,7 +486,7 @@ uint32_t tpp_assist_drain_raw_frames(tpp_assist_t *assist,
         *dropped_out = dropped;
     }
     if (more_remaining && notify_fd >= 0) {
-        signal_assist_notify_fd(notify_fd);
+        tpp_assist_notify_signal(notify_fd);
     }
     return take;
 }

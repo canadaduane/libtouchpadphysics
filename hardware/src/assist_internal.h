@@ -7,6 +7,10 @@
 
 #ifndef _WIN32
 #include <pthread.h>
+#if !defined(__STDC_NO_ATOMICS__)
+#include <stdatomic.h>
+#define TPP_ASSIST_HAVE_ATOMICS 1
+#endif
 #endif
 
 #include "touchpadphysics-assist.h"
@@ -22,6 +26,11 @@ typedef struct {
 #ifndef _WIN32
     pthread_mutex_t mu;
     bool mu_init;
+#endif
+#ifdef TPP_ASSIST_HAVE_ATOMICS
+    _Atomic(uint32_t) fast_log_level;
+    _Atomic(uint32_t) fast_log_subsys_mask;
+    _Atomic(bool) fast_raw_enabled;
 #endif
     int notify_fd;
     uint32_t log_level;
@@ -62,7 +71,13 @@ static inline void tpp_assist_fill_probe_fail(tpp_log_record_t *diag_out,
 int tpp_assist_sinks_init(tpp_assist_sinks_t *sinks);
 void tpp_assist_sinks_destroy(tpp_assist_sinks_t *sinks);
 void tpp_assist_sinks_set_notify_fd(tpp_assist_sinks_t *sinks, int notify_fd);
+void tpp_assist_notify_signal(int notify_fd);
 bool tpp_assist_raw_is_enabled(tpp_assist_sinks_t *sinks);
+bool tpp_assist_log_accepts(tpp_assist_sinks_t *sinks, uint32_t level, uint32_t subsystem);
+bool tpp_assist_sinks_push_no_notify(tpp_assist_sinks_t *sinks,
+                                     const tpp_log_record_t *logs,
+                                     uint32_t n_logs,
+                                     const tpp_assist_heatmap_frame_t *raw_frame);
 void tpp_assist_sinks_push(tpp_assist_sinks_t *sinks,
                            const tpp_log_record_t *logs,
                            uint32_t n_logs,

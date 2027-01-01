@@ -1,6 +1,11 @@
 #include <errno.h>
 #include <string.h>
 
+#ifdef __linux__
+#include <sys/eventfd.h>
+#include <unistd.h>
+#endif
+
 #include "assist_internal.h"
 #include "touchpadphysics-log-fmt.h"
 #include "tpp_test.h"
@@ -104,8 +109,90 @@ static void test_timing_plan_launch_reports_reprobe_and_elapsed(void) {
     TPP_CHECK_EQ_U64(elapsed_ns, 5000ULL * ms);
 }
 
+static void test_sinks_fast_path_and_eventfd_single_signal(void) {
+    struct tpp_assist assist;
+    memset(&assist, 0, sizeof(assist));
+    TPP_REQUIRE(tpp_assist_sinks_init(&assist.sinks) == 0);
+
+    /* Defaults: logging OFF, raw capture false. */
+    TPP_CHECK(!tpp_assist_raw_is_enabled(&assist.sinks));
+    TPP_CHECK(!tpp_assist_log_accepts(&assist.sinks, TPP_LOG_WARN, TPP_LOG_SUBSYS_ASSIST));
+    TPP_CHECK(!tpp_assist_log_accepts(&assist.sinks, TPP_LOG_OFF, TPP_LOG_SUBSYS_ASSIST));
+
+    /* Public filter / raw capture setters update atomic fast paths immediately. */
+    tpp_assist_set_log_filter(&assist, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ASSIST);
+    TPP_CHECK(tpp_assist_log_accepts(&assist.sinks, TPP_LOG_WARN, TPP_LOG_SUBSYS_ASSIST));
+    TPP_CHECK(tpp_assist_log_accepts(&assist.sinks, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ASSIST));
+    TPP_CHECK(!tpp_assist_log_accepts(&assist.sinks, TPP_LOG_TRACE, TPP_LOG_SUBSYS_ASSIST));
+    TPP_CHECK(!tpp_assist_log_accepts(&assist.sinks, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ENGINE));
+
+    TPP_REQUIRE(tpp_assist_set_raw_capture(&assist, true));
+    TPP_CHECK(tpp_assist_raw_is_enabled(&assist.sinks));
+
+    tpp_log_record_t dbg_rec = tpp_assist_make_log(100ULL, TPP_LOG_DEBUG, TPP_LOG_ASSIST_READ_OK);
+    tpp_log_record_t trace_rec = tpp_assist_make_log(200ULL, TPP_LOG_TRACE, TPP_LOG_ASSIST_READ_OK);
+    tpp_assist_heatmap_frame_t raw_in;
+    memset(&raw_in, 0, sizeof(raw_in));
+    raw_in.t_start_ns = 100ULL;
+    raw_in.t_end_ns = 150ULL;
+    raw_in.geom.rows = 19U;
+    raw_in.geom.cols = 29U;
+    raw_in.geom.width_mm = 111.42;
+    raw_in.geom.height_mm = 73.0;
+
+#ifdef __linux__
+    int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    TPP_REQUIRE(efd >= 0);
+    tpp_assist_sinks_set_notify_fd(&assist.sinks, efd);
+
+    /* 1. tpp_assist_sinks_push() with log + raw frame writes exactly 1 to eventfd. */
+    tpp_assist_sinks_push(&assist.sinks, &dbg_rec, 1U, &raw_in);
+    uint64_t ev_val = 0ULL;
+    TPP_CHECK_EQ_I64((int64_t)read(efd, &ev_val, sizeof(ev_val)), (int64_t)sizeof(ev_val));
+    TPP_CHECK_EQ_U64(ev_val, 1ULL);
+
+    /* 2. tpp_assist_sinks_push_no_notify() stores records without signaling eventfd. */
+    TPP_CHECK(tpp_assist_sinks_push_no_notify(&assist.sinks, &dbg_rec, 1U, &raw_in));
+    errno = 0;
+    TPP_CHECK_EQ_I64((int64_t)read(efd, &ev_val, sizeof(ev_val)), -1);
+    TPP_CHECK_EQ_I64(errno, EAGAIN);
+
+    /* 3. Filtered-out record returns false and writes nothing to eventfd. */
+    TPP_CHECK(!tpp_assist_sinks_push_no_notify(&assist.sinks, &trace_rec, 1U, NULL));
+    tpp_assist_sinks_push(&assist.sinks, &trace_rec, 1U, NULL);
+    errno = 0;
+    TPP_CHECK_EQ_I64((int64_t)read(efd, &ev_val, sizeof(ev_val)), -1);
+    TPP_CHECK_EQ_I64(errno, EAGAIN);
+
+    /* Drain both buffered logs and raw frames cleanly. */
+    tpp_log_record_t out_logs[4];
+    uint32_t dropped = 99U;
+    TPP_CHECK_EQ_U64(tpp_assist_drain_logs(&assist, out_logs, 4U, &dropped), 2U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+
+    tpp_assist_heatmap_frame_t out_frames[4];
+    dropped = 99U;
+    TPP_CHECK_EQ_U64(tpp_assist_drain_raw_frames(&assist, out_frames, 4U, &dropped), 2U);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+
+    tpp_assist_sinks_set_notify_fd(&assist.sinks, -1);
+    close(efd);
+#else
+    TPP_CHECK(tpp_assist_sinks_push_no_notify(&assist.sinks, &dbg_rec, 1U, &raw_in));
+    TPP_CHECK(!tpp_assist_sinks_push_no_notify(&assist.sinks, &trace_rec, 1U, NULL));
+#endif
+
+    TPP_CHECK(tpp_assist_set_raw_capture(&assist, false));
+    TPP_CHECK(!tpp_assist_raw_is_enabled(&assist.sinks));
+    tpp_assist_set_log_filter(&assist, TPP_LOG_OFF, TPP_LOG_SUBSYS_ALL);
+    TPP_CHECK(!tpp_assist_log_accepts(&assist.sinks, TPP_LOG_ERROR, TPP_LOG_SUBSYS_ASSIST));
+
+    tpp_assist_sinks_destroy(&assist.sinks);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_probe_pick_best_preserves_equal_priority_diag_and_ranks_correctly);
     TPP_RUN_TEST(test_timing_plan_launch_reports_reprobe_and_elapsed);
+    TPP_RUN_TEST(test_sinks_fast_path_and_eventfd_single_signal);
     return tpp_test_finish();
 }
