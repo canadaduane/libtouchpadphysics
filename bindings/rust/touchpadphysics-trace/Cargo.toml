@@ -8,12 +8,14 @@ description = "OS-independent rolling binary ring and JSONL trace serializer for
 
 [features]
 default = ["hardware-assist"]
-hardware-assist = ["dep:touchpadphysics-hardware"]
+hardware-assist = ["dep:touchpadphysics-hardware", "touchpadphysics-linux?/hardware-assist"]
+linux = ["dep:touchpadphysics-linux"]
 
 [dependencies]
 touchpadphysics = { path = "../touchpadphysics" }
 touchpadphysics-sys = { path = "../touchpadphysics-sys" }
 touchpadphysics-hardware = { path = "../touchpadphysics-hardware", optional = true }
+touchpadphysics-linux = { path = "../touchpadphysics-linux", default-features = false, optional = true }
 
 [build-dependencies]
 cc = "1"

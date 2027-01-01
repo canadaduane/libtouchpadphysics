@@ -262,9 +262,32 @@ fn cstring_lossy(s: &str) -> CString {
     })
 }
 
+/// Summary of capture-ring drops and latest heatmap geometry observed during one
+/// [`TraceRecorder::record_linux_dispatch`] call.
+#[cfg(all(feature = "linux", target_os = "linux"))]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct LinuxTraceDrainStats {
+    pub dropped_evdev: u32,
+    pub dropped_telemetry: u32,
+    pub dropped_assist_raw: u32,
+    pub last_heatmap_geom: Option<TraceHeatmapGeom>,
+}
+
+#[cfg(all(feature = "linux", target_os = "linux"))]
+#[derive(Default)]
+struct LinuxDrainScratch {
+    evdev_frames: Vec<touchpadphysics::EvdevFrame>,
+    applied_telemetry: Vec<touchpadphysics_linux::AppliedTelemetryRecord>,
+    grouped_telemetry: Vec<ContactTelemetry>,
+    #[cfg(feature = "hardware-assist")]
+    raw_frames: Vec<HeatmapFrame>,
+}
+
 /// Rolling in-RAM binary trace ring buffer with canonical `schema_version: 1` JSONL export.
 pub struct TraceRecorder {
     ptr: NonNull<ffi::tpp_trace_recorder_t>,
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    linux_scratch: LinuxDrainScratch,
 }
 
 // `tpp_trace_recorder_t` owns all its allocations with no global mutable state.
@@ -287,7 +310,11 @@ impl Drop for TraceRecorder {
 impl TraceRecorder {
     pub fn new(window_secs: u64, max_bytes: usize) -> Option<Self> {
         let ptr = unsafe { ffi::tpp_trace_recorder_create(window_secs, max_bytes) };
-        NonNull::new(ptr).map(|ptr| Self { ptr })
+        NonNull::new(ptr).map(|ptr| Self {
+            ptr,
+            #[cfg(all(feature = "linux", target_os = "linux"))]
+            linux_scratch: LinuxDrainScratch::default(),
+        })
     }
 
     pub fn clear(&mut self) {
@@ -480,6 +507,93 @@ impl TraceRecorder {
         unsafe {
             ffi::tpp_trace_record_log(self.ptr.as_ptr(), c_dev.as_ptr(), &raw, fallback_t_ns);
         }
+    }
+
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    fn record_grouped_telemetry(
+        &mut self,
+        device_sysname: &str,
+        records: &[touchpadphysics_linux::AppliedTelemetryRecord],
+    ) {
+        let mut grouped = core::mem::take(&mut self.linux_scratch.grouped_telemetry);
+        let mut idx = 0usize;
+        while idx < records.len() {
+            let applied_t_ns = records[idx].applied_t_ns;
+            grouped.clear();
+            while idx < records.len()
+                && records[idx].applied_t_ns == applied_t_ns
+                && grouped.len() < sys::TPP_MAX_CONTACTS
+            {
+                grouped.push(records[idx].item);
+                idx += 1;
+            }
+            if !grouped.is_empty() {
+                self.record_telemetry_applied(applied_t_ns, device_sysname, &grouped);
+            }
+        }
+        grouped.clear();
+        self.linux_scratch.grouped_telemetry = grouped;
+    }
+
+    /// Drains a single [`touchpadphysics_linux::LinuxDevice::dispatch`] cycle's capture rings
+    /// (decoded evdev frames, timestamp-grouped applied telemetry, and optional hardware-assist
+    /// raw heatmap frames), fallback tick metadata, and emitted event batch into `self`.
+    ///
+    /// Intentionally does **not** drain diagnostic logs: callers should drain logs separately
+    /// via `LinuxDevice::drain_logs_all()` so each record can be filtered for system logging
+    /// (`tracing`/`journald`) and passed to [`TraceRecorder::record_log`] in one pass.
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    pub fn record_linux_dispatch<F: std::os::fd::AsFd>(
+        &mut self,
+        device_sysname: &str,
+        dev: &mut touchpadphysics_linux::LinuxDevice<F>,
+        res: &touchpadphysics_linux::LinuxDispatchResult,
+        batch: &EventBatch,
+    ) -> LinuxTraceDrainStats {
+        let mut stats = LinuxTraceDrainStats::default();
+
+        self.linux_scratch.evdev_frames.clear();
+        stats.dropped_evdev = dev.drain_evdev_frames(&mut self.linux_scratch.evdev_frames);
+        let mut evdev_frames = core::mem::take(&mut self.linux_scratch.evdev_frames);
+        for frame in &evdev_frames {
+            self.record_evdev_frame(
+                frame.ev_time_ns,
+                device_sysname,
+                frame.syn_dropped,
+                frame.contacts(),
+                frame.buttons(),
+            );
+        }
+        evdev_frames.clear();
+        self.linux_scratch.evdev_frames = evdev_frames;
+
+        self.linux_scratch.applied_telemetry.clear();
+        stats.dropped_telemetry =
+            dev.drain_applied_telemetry(&mut self.linux_scratch.applied_telemetry);
+        let mut applied_telemetry = core::mem::take(&mut self.linux_scratch.applied_telemetry);
+        self.record_grouped_telemetry(device_sysname, &applied_telemetry);
+        applied_telemetry.clear();
+        self.linux_scratch.applied_telemetry = applied_telemetry;
+
+        #[cfg(feature = "hardware-assist")]
+        {
+            self.linux_scratch.raw_frames.clear();
+            stats.dropped_assist_raw =
+                dev.drain_assist_raw_frames(&mut self.linux_scratch.raw_frames);
+            let mut raw_frames = core::mem::take(&mut self.linux_scratch.raw_frames);
+            for frame in raw_frames.drain(..) {
+                stats.last_heatmap_geom = Some(frame.geom.into());
+                self.record_heatmap_frame_assist(device_sysname, &frame);
+            }
+            self.linux_scratch.raw_frames = raw_frames;
+        }
+
+        if res.from_fallback {
+            self.record_vsync_tick(res.fallback_present_ns, res.event_time_ns);
+        }
+        self.record_tpp_events(res.event_time_ns, device_sysname, batch);
+
+        stats
     }
 
     /// Streams canonical `schema_version: 1` JSONL (`session_meta`, entries, `marker`) to `writer`.
@@ -716,5 +830,43 @@ mod tests {
         assert_eq!(parse_window_secs(Some("180")), Some(180));
         assert_eq!(parse_window_secs(Some("99999")), Some(MAX_WINDOW_SECS));
         assert_eq!(parse_window_secs(Some("+300")), None);
+    }
+
+    #[cfg(all(feature = "linux", target_os = "linux"))]
+    #[test]
+    fn linux_bridge_groups_applied_telemetry_by_timestamp() {
+        let mut rec = TraceRecorder::new(300, DEFAULT_MAX_BYTES).expect("valid recorder");
+        let t1 = ContactTelemetry::new(1, 1_000).with_pressure(0.5);
+        let t2 = ContactTelemetry::new(2, 1_000).with_pressure(0.6);
+        let t3 = ContactTelemetry::new(3, 2_000).with_pressure(0.7);
+        rec.record_grouped_telemetry(
+            "event6",
+            &[
+                touchpadphysics_linux::AppliedTelemetryRecord {
+                    applied_t_ns: 1_500,
+                    item: t1,
+                },
+                touchpadphysics_linux::AppliedTelemetryRecord {
+                    applied_t_ns: 1_500,
+                    item: t2,
+                },
+                touchpadphysics_linux::AppliedTelemetryRecord {
+                    applied_t_ns: 2_500,
+                    item: t3,
+                },
+            ],
+        );
+        // Two grouped telemetry_applied entries (t=1500 with 2 items, t=2500 with 1 item).
+        assert_eq!(rec.stats().entry_count, 2);
+
+        let mut buf = Vec::new();
+        rec.dump_jsonl(&[], 0, 3_000, None, &mut buf)
+            .expect("dump succeeds");
+        let text = String::from_utf8(buf).expect("valid UTF-8");
+        assert!(text.contains("\"type\":\"telemetry_applied\",\"t_ns\":1500"));
+        assert!(text.contains("\"contact_id\":1"));
+        assert!(text.contains("\"contact_id\":2"));
+        assert!(text.contains("\"type\":\"telemetry_applied\",\"t_ns\":2500"));
+        assert!(text.contains("\"contact_id\":3"));
     }
 }

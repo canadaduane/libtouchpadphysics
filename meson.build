@@ -316,6 +316,25 @@ if get_option('trace_recorder')
       depends : [libtouchpadphysics_trace.get_shared_lib()],
     )
   endif
+
+  if get_option('linux_runtime') and host_machine.system() == 'linux'
+    install_headers(
+      'trace/include/touchpadphysics-linux-trace.h',
+    )
+
+    test_linux_trace_bridge = executable(
+      'test_linux_trace_bridge',
+      files('tests/test_linux_trace_bridge.c'),
+      include_directories : linux_inc_dirs + [linux_src_dir, trace_inc_dir],
+      c_args : linux_c_args,
+      link_with : [
+        libtouchpadphysics_linux.get_static_lib(),
+        libtouchpadphysics_trace.get_shared_lib(),
+      ] + linux_test_static_libs,
+      dependencies : linux_test_deps,
+    )
+    test('linux_trace_bridge', test_linux_trace_bridge)
+  endif
 endif
 
 if get_option('trace_replay')
