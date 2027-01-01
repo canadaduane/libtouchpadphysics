@@ -149,7 +149,7 @@ cid=<contact_id> <kind> key=value ...
 - **`<kind>`**: discrete event name such as `tap_committed`, `palm_locked`, `telemetry_cleared`, `contact_promoted`, `dwt_suppressed`, or `assist_read_err`.
 - **`TARGET`, `LEVEL`, `DEVICE`, `T_NS`**: attached as structured `journald` fields (and as top-level JSON fields on `tpp_log` entries inside `.jsonl` traces), where `TARGET` is `libtouchpadphysics::<subsystem>` and `T_NS` is host `CLOCK_MONOTONIC` time in nanoseconds.
 
-(The C header formatter `tpp_log_record_format()` in Section 3.3 uses a `[LEVEL][subsystem] <kind> cid=<id> ...` prefix and prints booleans as `1`/`0` instead of `true`/`false`.)
+All 24 payload kinds emit identical field names, enum strings, hex prefixes, and float precisions in C and Rust. The C header formatter `tpp_log_record_format()` in Section 3.3 differs from Rust's `LogRecord::Display` in three ways: it prepends `[LEVEL][subsystem] `, places `cid=<id>` after `<kind>` (`[LEVEL][subsystem] <kind> cid=<id> ...`) rather than before it, and prints booleans as `1`/`0` instead of `true`/`false`.
 
 Example sequence from a live `cosmic-comp` session showing an intentional tap cleared by PixArt hardware assist:
 

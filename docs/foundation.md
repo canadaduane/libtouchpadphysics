@@ -39,6 +39,7 @@ libtouchpadphysics/
       touchpadphysics-heatmap.h   # Shared pure C11 2D capacitance heatmap segmentation and geometric matcher
       touchpadphysics-assist.h    # Shared hardware assist probe API, 20-sample latency tracker, and driver options
     src/
+      assist_raw_ring.h           # Pure lazy 16-slot raw heatmap ring buffer
       heatmap.c                   # Peak clustering (steepest-ascent watershed + saddle merge) and weighted ellipse fit (zero syscalls)
       assist_timing.c             # 20-sample p95 window, periodic re-probe escape, and exponential error backoff
       assist_registry.c           # Vendor driver registry and generic probe dispatch
@@ -60,7 +61,8 @@ libtouchpadphysics/
     test_tap_click.c              # Standalone button arbiter, verify window, tap-and-drag, drag-lock, click methods, middle-button emu
     test_engine.c                 # End-to-end engine API, VSync resampling, async telemetry, and Wayland event batch contracts
     test_heatmap.c                # Peak clustering (watershed + saddle merge), weighted ellipse fit, and top-left origin matching
-    test_assist_timing.c          # 20-sample p95 outlier rejection, re-probe escape, and error backoff
+    test_assist_timing.c          # 20-sample p95 outlier rejection, re-probe escape, error backoff, and raw ring bounds
+    test_assist_internals.c       # Probe ranking, reprobe launch planning, log ring clamping, and eventfd wakeups
     test_pixart_protocol.c        # PixArt 0x41/0x42/0x43 framing, HID_ID parsing, and row-capped read planning
     check_zero_syscalls.py        # Verifies libtouchpadphysics.so has zero OS syscalls and only tpp_* exports
   tools/
@@ -75,6 +77,7 @@ libtouchpadphysics/
   docs/
     foundation.md                 # Architecture, C11 contract, compositor integration guide
     hardware-assist.md            # Optional hardware assist, PixArt udev setup, vendor drivers
+    logging-and-tracing.md        # Decision logging, rolling trace recording, false-click diagnosis, and Rust/C11 integration
     rationale.md                  # Ecosystem tradeoffs, empirical uinput/I2C evidence, language choice
     app-recommendations.md        # Per-app scroll settings for Chromium, Electron, Firefox/Gecko, and WebKitGTK/GTK 3
     glossary.md                   # Plain-English definitions of touchpad physics and Wayland terms
@@ -222,7 +225,7 @@ Compositors that do not already decode raw `ABS_MT_*` streams can use the compan
 
 To keep `libtouchpadphysics.so` free of `stdio` imports and avoid re-entrant or cross-thread callbacks, both `tpp_engine_t` and `tpp_assist_t` record diagnostics into inline 64-entry ring buffers of fixed 64-byte `tpp_log_record_t` structs:
 * **Zero overhead when off:** Default level is `TPP_LOG_OFF`, leaving internal FSM log pointers `NULL`.
-* **Per-subsystem filtering:** Call `tpp_engine_set_log_filter(eng, level, subsystem_mask)` (or `tpp_assist_set_log_filter()`) with a bitmask of `TPP_LOG_SUBSYS_ENGINE`, `CONTACTS`, `SCROLL`, `TAP`, `GESTURE`, and `ASSIST` (`TPP_LOG_SUBSYS_ALL` enables all six). Records carry host `CLOCK_MONOTONIC` `t_ns`, or `0` on instantaneous calls (`set_config`, `set_modifiers`, `notify_focus_changed`, `reset`, `set_telemetry_latency`). `tpp_engine_reset()` preserves unread logs and appends `TPP_LOG_ENGINE_RESET`. At `DEBUG`, the engine logs discrete state transitions and click decisions (including every committed tap click, non-palm telemetry clearance, and edge/thumb promotion) without per-VSync pointer or scroll noise; see [hardware-assist.md](hardware-assist.md#4-diagnosing-false-positive-clicks) for a diagnostic guide.
+* **Per-subsystem filtering:** Call `tpp_engine_set_log_filter(eng, level, subsystem_mask)` (or `tpp_assist_set_log_filter()`) with a bitmask of `TPP_LOG_SUBSYS_ENGINE`, `CONTACTS`, `SCROLL`, `TAP`, `GESTURE`, and `ASSIST` (`TPP_LOG_SUBSYS_ALL` enables all six). Records carry host `CLOCK_MONOTONIC` `t_ns`, or `0` on instantaneous calls (`set_config`, `set_modifiers`, `notify_focus_changed`, `reset`, `set_telemetry_latency`). `tpp_engine_reset()` preserves unread logs and appends `TPP_LOG_ENGINE_RESET`. At `DEBUG`, the engine logs discrete state transitions and click decisions (including every committed tap click, non-palm telemetry clearance, and edge/thumb promotion) without per-VSync pointer or scroll noise; see [logging-and-tracing.md](logging-and-tracing.md#22-diagnosing-false-positive-clicks-and-assist-failures) for a diagnostic guide.
 * **Shell-side formatting:** Core `libtouchpadphysics.so` exports zero-syscall name lookups (`tpp_log_level_name`, `tpp_log_subsystem_name`, `tpp_log_kind_name`). C and C++ compositors can include the optional header-only [include/touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h) (`tpp_log_record_format()`) to format records with `snprintf`. Rust compositors drain stack-allocated `LogBatch` values via `Engine::drain_logs()` and `HardwareAssist::drain_logs()` and format `LogRecord` via `core::fmt::Display` or match `LogPayload` fields directly.
 
 ### Complete C11 setup and event loop
@@ -260,6 +263,7 @@ if (!eng) {
 /* 2. On each input_event from the evdev fd: */
 tpp_evdev_frame_t frame;
 if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame)) {
+    bool was_armed = tpp_need_vsync_tick(eng);
     bool arm_vsync = tpp_push_contacts(eng, frame.ev_time_ns, frame.ev_time_ns,
                                        frame.contacts, frame.n_contacts);
     for (int i = 0; i < frame.n_buttons; i++) {
@@ -268,8 +272,8 @@ if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame))
                                      frame.buttons[i].code, frame.buttons[i].pressed, &batch);
         /* Dispatch batch.events[0..batch.count-1] in order immediately. */
     }
-    if (arm_vsync) {
-        /* Schedule next output VBlank tick. */
+    if (!was_armed && arm_vsync) {
+        /* Wake the output once on the false -> true transition. */
     }
 }
 
@@ -322,7 +326,8 @@ Any Wayland compositor integrates `libtouchpadphysics` in four localized steps w
    * Modifier state change: call `tpp_set_modifiers(eng, modifiers, out)` with the held `tpp_modifier_t` bitmask (`TPP_MOD_CTRL`, `TPP_MOD_ALT`, `TPP_MOD_SUPER`, `TPP_MOD_SHIFT`). Holding `Ctrl`, `Alt`, or `Super` cancels active momentum and emits `TPP_EVENT_SCROLL_STOP` (`TPP_SCROLL_STOP_CANCELLED`), while `Shift` leaves momentum intact for `Shift+scroll`. If `out` is non-empty, schedule dispatch so momentum never enters `Ctrl+scroll` zoom.
    * Pointer/keyboard focus change or surface unmap: call `tpp_notify_focus_changed(eng, out)` synchronously to cancel C engine momentum, then defer Wayland `axis_stop` dispatch to the next event-loop turn (for example an idle callback) so the hook never re-enters compositor pointer dispatch while seat or keyboard locks are held.
 4. **Tick once per VBlank right before sending Wayland frame callbacks.** On the output containing the pointer, call `tpp_tick_vsync(target_present_ns, now_ns)` and dispatch `out` immediately before sending `wl_surface::frame` callbacks to clients. Clients receive one resampled `wl_pointer::frame` in the same socket flush as their frame callback, eliminating compositor boundary races across 60 Hz, 144 Hz, and VRR. Add a fallback watchdog timer (armed at roughly `1.25x` the output's refresh period, stepping at `1.0x` once in fallback mode) in case DPMS, mirroring, or empty-frame throttling suppresses frame callbacks, passing `target_present_ns = now_ns + refresh_period_ns` so fallback ticks stay on the same presentation timeline as VBlank ticks.
-5. **Optional: attach `libtouchpadphysics-hardware` for capacitive palm sensing and firmware deadband reporting.** Probe on attach via `tpp_assist_probe_evdev()` before creating `tpp_engine_t`, copy `tpp_assist_firmware_deadband_mm(assist)` into `dev.firmware_deadband_mm`, create the engine, then watch `notify_fd` on the main event loop. Publish `tpp_engine_telemetry_demand()` after contact and VSync updates, drain telemetry into `tpp_push_contact_telemetry()`, and forward VT pause/resume and `SYN_DROPPED` resets. See [hardware-assist.md](hardware-assist.md) for the exact lifecycle.
+
+**Optional hardware assist:** To add capacitive palm sensing and firmware deadband reporting through `libtouchpadphysics-hardware`, probe on attach via `tpp_assist_probe_evdev()` before creating `tpp_engine_t`, copy `tpp_assist_firmware_deadband_mm(assist)` into `dev.firmware_deadband_mm`, create the engine, then watch `notify_fd` on the main event loop. Publish `tpp_engine_telemetry_demand()` after contact and VSync updates, drain telemetry into `tpp_push_contact_telemetry()`, and forward VT pause/resume and `SYN_DROPPED` resets. See [hardware-assist.md](hardware-assist.md) for the exact lifecycle.
 
 ### Settings boundary: library vs. compositor shell
 

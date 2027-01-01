@@ -50,7 +50,7 @@ meson test -C build
 sudo meson install -C build
 ```
 
-This builds `libtouchpadphysics` (`-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`), builds the optional `libtouchpadphysics-hardware` companion library (`-Dhardware_assist=true`, enabled by default), installs headers and `pkg-config` files, and runs all 9 C11 unit, ABI, FSM, hardware, and zero-syscall checks. A fallback `Makefile` builds the core shared and static libraries (`make`) without Meson.
+This builds `libtouchpadphysics` (`-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`), builds the optional `libtouchpadphysics-hardware` companion library (`-Dhardware_assist=true`, enabled by default), installs headers and `pkg-config` files, and runs all 10 C11 unit, ABI, FSM, hardware, and zero-syscall checks. A fallback `Makefile` builds the core shared and static libraries (`make`) without Meson.
 
 Run the bundled Rust workspace tests (which compile the C11 sources via `cc` with zero external system dependencies):
 
@@ -91,6 +91,7 @@ The core loop feeds decoded `evdev` frames on `SYN_REPORT` and ticks once per ou
 ```c
 /* On SYN_REPORT: push contacts first, then any button transitions. */
 if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame)) {
+    bool was_armed = tpp_need_vsync_tick(eng);
     bool arm = tpp_push_contacts(eng, frame.ev_time_ns, frame.ev_time_ns,
                                  frame.contacts, frame.n_contacts);
     for (int i = 0; i < frame.n_buttons; i++) {
@@ -98,7 +99,7 @@ if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame))
                                frame.buttons[i].code, frame.buttons[i].pressed, &batch);
         dispatch_batch(&batch);
     }
-    if (arm) schedule_next_vblank();
+    if (!was_armed && arm) schedule_next_vblank();
 }
 
 /* Once per VBlank right before sending wl_surface::frame callbacks: */
