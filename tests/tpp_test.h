@@ -13,8 +13,25 @@
 #include "touchpadphysics.h"
 #endif
 
-static int tpp_test_current_fails = 0;
-static int tpp_test_total_fails = 0;
+#if !defined(__cplusplus) && !defined(__STDC_NO_ATOMICS__)
+#include <stdatomic.h>
+static _Atomic(int) tpp_test_fail_counter = 0;
+static inline void tpp_test_record_fail(void) {
+    atomic_fetch_add_explicit(&tpp_test_fail_counter, 1, memory_order_relaxed);
+}
+static inline int tpp_test_fail_count(void) {
+    return atomic_load_explicit(&tpp_test_fail_counter, memory_order_relaxed);
+}
+#else
+static int tpp_test_fail_counter = 0;
+static inline void tpp_test_record_fail(void) {
+    tpp_test_fail_counter++;
+}
+static inline int tpp_test_fail_count(void) {
+    return tpp_test_fail_counter;
+}
+#endif
+
 static int tpp_test_total_runs = 0;
 
 #ifndef TPP_TEST_NO_CORE
@@ -38,7 +55,7 @@ static inline tpp_contact_t tpp_make_contact(int32_t id,
     do {                                                                         \
         if (!(cond)) {                                                           \
             fprintf(stderr, "%s:%d: FAIL: %s\n", __FILE__, __LINE__, #cond);     \
-            tpp_test_current_fails++;                                            \
+            tpp_test_record_fail();                                              \
         }                                                                        \
     } while (0)
 
@@ -47,7 +64,7 @@ static inline tpp_contact_t tpp_make_contact(int32_t id,
         if (!(cond)) {                                                           \
             fprintf(stderr, "%s:%d: FAIL (fatal): %s\n", __FILE__, __LINE__,     \
                     #cond);                                                      \
-            tpp_test_current_fails++;                                            \
+            tpp_test_record_fail();                                              \
             return;                                                              \
         }                                                                        \
     } while (0)
@@ -60,7 +77,7 @@ static inline tpp_contact_t tpp_make_contact(int32_t id,
             fprintf(stderr, "%s:%d: FAIL: %s == %" PRId64 ", expected %" PRId64  \
                             " (%s)\n",                                           \
                     __FILE__, __LINE__, #actual, tpp_a_, tpp_e_, #expected);     \
-            tpp_test_current_fails++;                                            \
+            tpp_test_record_fail();                                              \
         }                                                                        \
     } while (0)
 
@@ -72,7 +89,7 @@ static inline tpp_contact_t tpp_make_contact(int32_t id,
             fprintf(stderr, "%s:%d: FAIL: %s == %" PRIu64 ", expected %" PRIu64  \
                             " (%s)\n",                                           \
                     __FILE__, __LINE__, #actual, tpp_a_, tpp_e_, #expected);     \
-            tpp_test_current_fails++;                                            \
+            tpp_test_record_fail();                                              \
         }                                                                        \
     } while (0)
 
@@ -85,28 +102,28 @@ static inline tpp_contact_t tpp_make_contact(int32_t id,
             tpp_eps_ < 0.0 || fabs(tpp_a_ - tpp_e_) > tpp_eps_) {                \
             fprintf(stderr, "%s:%d: FAIL: %s == %.9g, expected %.9g +- %.9g\n",  \
                     __FILE__, __LINE__, #actual, tpp_a_, tpp_e_, tpp_eps_);      \
-            tpp_test_current_fails++;                                            \
+            tpp_test_record_fail();                                              \
         }                                                                        \
     } while (0)
 
 #define TPP_RUN_TEST(fn)                                                         \
     do {                                                                         \
-        int tpp_before_ = tpp_test_current_fails;                                \
+        int tpp_before_ = tpp_test_fail_count();                                 \
         tpp_test_total_runs++;                                                   \
         fn();                                                                    \
-        if (tpp_test_current_fails == tpp_before_) {                             \
+        int tpp_delta_ = tpp_test_fail_count() - tpp_before_;                    \
+        if (tpp_delta_ == 0) {                                                   \
             printf("[PASS] %s\n", #fn);                                          \
         } else {                                                                 \
-            fprintf(stderr, "[FAIL] %s (%d failure(s))\n", #fn,                  \
-                    tpp_test_current_fails - tpp_before_);                       \
-            tpp_test_total_fails += (tpp_test_current_fails - tpp_before_);      \
+            fprintf(stderr, "[FAIL] %s (%d failure(s))\n", #fn, tpp_delta_);     \
         }                                                                        \
     } while (0)
 
 static inline int tpp_test_finish(void) {
-    if (tpp_test_total_fails > 0) {
+    int fails = tpp_test_fail_count();
+    if (fails > 0) {
         fprintf(stderr, "[FAIL] %d failure(s) across %d test(s).\n",
-                tpp_test_total_fails, tpp_test_total_runs);
+                fails, tpp_test_total_runs);
         return 1;
     }
     return 0;

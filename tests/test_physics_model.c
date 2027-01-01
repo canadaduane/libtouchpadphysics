@@ -40,7 +40,7 @@ static uint32_t drain_ring_no_drop_at(tpp_log_ring_t *ring,
     if (dropped != 0U) {
         fprintf(stderr, "%s:%d: FAIL: dropped == %" PRIu32 ", expected 0\n",
                 file, line, dropped);
-        tpp_test_current_fails++;
+        tpp_test_record_fail();
     }
     return n;
 }
