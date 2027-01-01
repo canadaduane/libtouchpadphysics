@@ -14,7 +14,8 @@ SRCS = \
 	src/tap_click.c \
 	src/engine.c \
 	src/evdev_decoder.c \
-	src/log.c
+	src/log.c \
+	src/config_overrides.c
 
 HEADERS = \
 	include/touchpadphysics.h \
@@ -22,6 +23,7 @@ HEADERS = \
 	include/touchpadphysics-tuning.h \
 	include/touchpadphysics-evdev.h \
 	src/tpp_internal.h \
+	src/ascii_internal.h \
 	src/log_internal.h \
 	src/physics_model_internal.h \
 	src/resampler_internal.h \

@@ -5296,9 +5296,104 @@ static void test_scroll_stop_suppress_client_fling_contract(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_config_apply_overrides(void) {
+    /* NULL cfg, NULL spec, empty spec, and pre-invalid cfg are safe no-ops. */
+    tpp_config_override_result_t r = tpp_config_apply_overrides(NULL, "pointer_scale=1.5");
+    TPP_CHECK_EQ_U64(r.applied, 0U);
+    TPP_CHECK_EQ_U64(r.rejected, 0U);
+
+    tpp_config_t invalid_cfg;
+    memset(&invalid_cfg, 0, sizeof(invalid_cfg)); /* pointer_scale == 0.0 is invalid */
+    r = tpp_config_apply_overrides(&invalid_cfg, "pointer_scale=1.5,scroll_scale=1.5");
+    TPP_CHECK_EQ_U64(r.applied, 0U);
+    TPP_CHECK_EQ_U64(r.rejected, 0U);
+    TPP_CHECK_NEAR(invalid_cfg.pointer_scale, 0.0, 1e-12);
+
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    r = tpp_config_apply_overrides(&cfg, NULL);
+    TPP_CHECK_EQ_U64(r.applied, 0U);
+    TPP_CHECK_EQ_U64(r.rejected, 0U);
+
+    r = tpp_config_apply_overrides(&cfg, "   ,  ,  ");
+    TPP_CHECK_EQ_U64(r.applied, 0U);
+    TPP_CHECK_EQ_U64(r.rejected, 0U);
+
+    /* Exercise all 26 tpp_config_t fields with whitespace and mixed case. */
+    r = tpp_config_apply_overrides(
+        &cfg,
+        "pointer_scale=1.5, scroll_scale=1.25, fine_pointer_scale=0.35, fine_scroll_scale=0.5, "
+        "dwt_timeout_s=0.45, tap_drag_timeout_s=0.22, tap_drag_lock_timeout_s=0.65, "
+        "multifinger_drag_timeout_s=0.3, pointer_touchdown_mm=0.45, scroll_touchdown_mm=0.8, "
+        "reversal_cushion_mm=0.25, scroll_friction_smooth_tau_s=0.025, "
+        "tap_drag_lock=sticky, tap_button_map=LMR, click_method=button_areas, "
+        "accel_profile=flat, scroll_method=edge, multifinger_drag=3_fingers, "
+        "natural_scroll=false, tap_to_click=no, tap_drag=0, momentum_enabled=off, "
+        "disable_while_typing=false, left_handed=yes, middle_button_emulation=on, "
+        "pinch_enabled=0");
+    TPP_CHECK_EQ_U64(r.applied, 26U);
+    TPP_CHECK_EQ_U64(r.rejected, 0U);
+    TPP_CHECK(tpp_config_validate(&cfg));
+    TPP_CHECK_NEAR(cfg.pointer_scale, 1.5, 1e-9);
+    TPP_CHECK_NEAR(cfg.scroll_scale, 1.25, 1e-9);
+    TPP_CHECK_NEAR(cfg.fine_pointer_scale, 0.35, 1e-9);
+    TPP_CHECK_NEAR(cfg.fine_scroll_scale, 0.5, 1e-9);
+    TPP_CHECK_NEAR(cfg.dwt_timeout_s, 0.45, 1e-9);
+    TPP_CHECK_NEAR(cfg.tap_drag_timeout_s, 0.22, 1e-9);
+    TPP_CHECK_NEAR(cfg.tap_drag_lock_timeout_s, 0.65, 1e-9);
+    TPP_CHECK_NEAR(cfg.multifinger_drag_timeout_s, 0.3, 1e-9);
+    TPP_CHECK_NEAR(cfg.pointer_touchdown_mm, 0.45, 1e-9);
+    TPP_CHECK_NEAR(cfg.scroll_touchdown_mm, 0.8, 1e-9);
+    TPP_CHECK_NEAR(cfg.reversal_cushion_mm, 0.25, 1e-9);
+    TPP_CHECK_NEAR(cfg.scroll_friction_smooth_tau_s, 0.025, 1e-9);
+    TPP_CHECK_EQ_U64(cfg.tap_drag_lock, TPP_DRAG_LOCK_STICKY);
+    TPP_CHECK_EQ_U64(cfg.tap_button_map, TPP_TAP_MAP_LMR);
+    TPP_CHECK_EQ_U64(cfg.click_method, TPP_CLICK_METHOD_BUTTON_AREAS);
+    TPP_CHECK_EQ_U64(cfg.accel_profile, TPP_ACCEL_FLAT);
+    TPP_CHECK_EQ_U64(cfg.scroll_method, TPP_SCROLL_EDGE);
+    TPP_CHECK_EQ_U64(cfg.multifinger_drag, TPP_MULTIFINGER_DRAG_3_FINGERS);
+    TPP_CHECK(!cfg.natural_scroll);
+    TPP_CHECK(!cfg.tap_to_click);
+    TPP_CHECK(!cfg.tap_drag);
+    TPP_CHECK(!cfg.momentum_enabled);
+    TPP_CHECK(!cfg.disable_while_typing);
+    TPP_CHECK(cfg.left_handed);
+    TPP_CHECK(cfg.middle_button_emulation);
+    TPP_CHECK(!cfg.pinch_enabled);
+
+    /* Alternate symbolic aliases and numeric finger counts (3, 4, 0) work; 1 and 2 are rejected. */
+    r = tpp_config_apply_overrides(
+        &cfg,
+        "multifinger_drag=4, multifinger_drag=1, multifinger_drag=2, "
+        "scroll_method=2fg, tap_button_map=left_right_middle, tap_drag_lock=timeout, "
+        "click_method=none, accel_profile=adaptive");
+    TPP_CHECK_EQ_U64(r.applied, 6U);
+    TPP_CHECK_EQ_U64(r.rejected, 2U);
+    TPP_CHECK_EQ_U64(cfg.multifinger_drag, TPP_MULTIFINGER_DRAG_4_FINGERS);
+    TPP_CHECK_EQ_U64(cfg.scroll_method, TPP_SCROLL_TWO_FINGER);
+    TPP_CHECK_EQ_U64(cfg.tap_button_map, TPP_TAP_MAP_LRM);
+    TPP_CHECK_EQ_U64(cfg.tap_drag_lock, TPP_DRAG_LOCK_TIMEOUT);
+    TPP_CHECK_EQ_U64(cfg.click_method, TPP_CLICK_METHOD_NONE);
+    TPP_CHECK_EQ_U64(cfg.accel_profile, TPP_ACCEL_ADAPTIVE);
+
+    /* Out-of-range, malformed, missing '=', and unknown keys are rejected without poisoning *cfg. */
+    r = tpp_config_apply_overrides(
+        &cfg,
+        "pointer_scale=-1, pointer_scale=1.2x, pointer_touchdown_mm=99, "
+        "fine_pointer_scale=0.01, unknown_key=1, no_equals, pinch_enabled=maybe, "
+        "pointer_touchdown_mm=.5, multifinger_drag=0");
+    TPP_CHECK_EQ_U64(r.applied, 2U);
+    TPP_CHECK_EQ_U64(r.rejected, 7U);
+    TPP_CHECK(tpp_config_validate(&cfg));
+    TPP_CHECK_NEAR(cfg.pointer_scale, 1.5, 1e-9);
+    TPP_CHECK_NEAR(cfg.pointer_touchdown_mm, 0.5, 1e-9);
+    TPP_CHECK_EQ_U64(cfg.multifinger_drag, TPP_MULTIFINGER_DRAG_NONE);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
+    TPP_RUN_TEST(test_config_apply_overrides);
     TPP_RUN_TEST(test_log_ring_filter_overflow_reset_and_formatter);
     TPP_RUN_TEST(test_log_filter_parse_effective_and_allows);
     TPP_RUN_TEST(test_core_fsm_structured_log_events);

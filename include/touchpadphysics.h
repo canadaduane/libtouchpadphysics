@@ -341,6 +341,20 @@ TPP_API void tpp_config_default(tpp_config_t *cfg);
  */
 TPP_API bool tpp_config_validate(const tpp_config_t *cfg);
 
+typedef struct {
+    uint32_t applied;  /* number of valid key=value overrides applied to *cfg */
+    uint32_t rejected; /* number of malformed, unknown, or out-of-range tokens skipped */
+} tpp_config_override_result_t;
+
+/* Apply comma-separated key=value overrides (exact tpp_config_t field names, ASCII case-insensitive)
+ * onto a valid *cfg. Returns {0, 0} without mutating *cfg if cfg == NULL, spec == NULL, or
+ * !tpp_config_validate(cfg). Each entry is validated via tpp_config_validate() before committing;
+ * invalid entries leave *cfg unchanged and increment result.rejected. Pure, zero-syscall, and
+ * locale-independent.
+ */
+TPP_API tpp_config_override_result_t tpp_config_apply_overrides(tpp_config_t *cfg,
+                                                                const char *spec);
+
 /* Create an engine instance.
  * Returns NULL if dev fails tpp_device_info_validate(dev)
  * or cfg is non-NULL and fails tpp_config_validate(cfg).
@@ -514,6 +528,12 @@ _Static_assert(offsetof(tpp_config_t, disable_while_typing) == 124, "tpp_config_
 _Static_assert(offsetof(tpp_config_t, left_handed) == 125, "tpp_config_t.left_handed");
 _Static_assert(offsetof(tpp_config_t, middle_button_emulation) == 126, "tpp_config_t.middle_button_emulation");
 _Static_assert(offsetof(tpp_config_t, pinch_enabled) == 127, "tpp_config_t.pinch_enabled");
+
+_Static_assert(sizeof(tpp_config_override_result_t) == 8, "tpp_config_override_result_t size");
+_Static_assert(offsetof(tpp_config_override_result_t, applied) == 0,
+               "tpp_config_override_result_t.applied");
+_Static_assert(offsetof(tpp_config_override_result_t, rejected) == 4,
+               "tpp_config_override_result_t.rejected");
 
 _Static_assert(sizeof(tpp_contact_t) == 72, "tpp_contact_t size");
 _Static_assert(offsetof(tpp_contact_t, id) == 0, "tpp_contact_t.id");

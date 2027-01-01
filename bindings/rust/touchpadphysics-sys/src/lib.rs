@@ -708,6 +708,13 @@ pub struct tpp_log_record_t {
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct tpp_config_override_result_t {
+    pub applied: u32,
+    pub rejected: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
 pub struct tpp_log_filter_t {
     pub levels: [u8; TPP_LOG_SUBSYS_COUNT],
     pub reserved: [u8; 2],
@@ -717,6 +724,10 @@ extern "C" {
     pub fn tpp_device_info_validate(dev: *const tpp_device_info_t) -> bool;
     pub fn tpp_config_default(cfg: *mut tpp_config_t);
     pub fn tpp_config_validate(cfg: *const tpp_config_t) -> bool;
+    pub fn tpp_config_apply_overrides(
+        cfg: *mut tpp_config_t,
+        spec: *const c_char,
+    ) -> tpp_config_override_result_t;
 
     pub fn tpp_engine_create(
         dev: *const tpp_device_info_t,
@@ -1124,6 +1135,8 @@ mod tests {
             rust_abi_field!(tpp_log_record_t, kind),
             rust_abi_field!(tpp_log_record_t, contact_id),
             rust_abi_field!(tpp_log_record_t, data),
+            rust_abi_field!(tpp_config_override_result_t, applied),
+            rust_abi_field!(tpp_config_override_result_t, rejected),
             rust_abi_field!(tpp_log_filter_t, levels),
             rust_abi_field!(tpp_log_filter_t, reserved),
         ];

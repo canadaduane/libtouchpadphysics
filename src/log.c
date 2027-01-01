@@ -1,4 +1,5 @@
 #include "touchpadphysics-log.h"
+#include "ascii_internal.h"
 
 const char *tpp_log_level_name(uint32_t level) {
     switch (level) {
@@ -65,60 +66,31 @@ _Static_assert(TPP_LOG_SUBSYS_ALL == ((1U << TPP_LOG_SUBSYS_COUNT) - 1U),
                "TPP_LOG_SUBSYS_ALL must cover exactly 0..TPP_LOG_SUBSYS_COUNT-1");
 #endif
 
-static bool ascii_is_space(unsigned char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-}
-
-static unsigned char ascii_tolower(unsigned char c) {
-    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
-}
-
-static void trim_slice(const char **start, const char **end) {
-    const char *s = *start;
-    const char *e = *end;
-    while (s < e && ascii_is_space((unsigned char)*s)) s++;
-    while (e > s && ascii_is_space((unsigned char)e[-1])) e--;
-    *start = s;
-    *end = e;
-}
-
-static bool slice_eq_ci(const char *start, const char *end, const char *lit) {
-    const char *p = start;
-    while (p < end && *lit != '\0') {
-        if (ascii_tolower((unsigned char)*p) != ascii_tolower((unsigned char)*lit)) {
-            return false;
-        }
-        p++;
-        lit++;
-    }
-    return p == end && *lit == '\0';
-}
-
 static bool parse_level_slice(const char *start, const char *end, uint8_t *out_level) {
-    trim_slice(&start, &end);
+    tpp_trim_slice(&start, &end);
     if (start >= end) return false;
-    if (slice_eq_ci(start, end, "off") || slice_eq_ci(start, end, "none") ||
-        slice_eq_ci(start, end, "0")) {
+    if (tpp_slice_eq_ci(start, end, "off") || tpp_slice_eq_ci(start, end, "none") ||
+        tpp_slice_eq_ci(start, end, "0")) {
         *out_level = (uint8_t)TPP_LOG_OFF;
         return true;
     }
-    if (slice_eq_ci(start, end, "error")) {
+    if (tpp_slice_eq_ci(start, end, "error")) {
         *out_level = (uint8_t)TPP_LOG_ERROR;
         return true;
     }
-    if (slice_eq_ci(start, end, "warn") || slice_eq_ci(start, end, "warning")) {
+    if (tpp_slice_eq_ci(start, end, "warn") || tpp_slice_eq_ci(start, end, "warning")) {
         *out_level = (uint8_t)TPP_LOG_WARN;
         return true;
     }
-    if (slice_eq_ci(start, end, "info")) {
+    if (tpp_slice_eq_ci(start, end, "info")) {
         *out_level = (uint8_t)TPP_LOG_INFO;
         return true;
     }
-    if (slice_eq_ci(start, end, "debug")) {
+    if (tpp_slice_eq_ci(start, end, "debug")) {
         *out_level = (uint8_t)TPP_LOG_DEBUG;
         return true;
     }
-    if (slice_eq_ci(start, end, "trace")) {
+    if (tpp_slice_eq_ci(start, end, "trace")) {
         *out_level = (uint8_t)TPP_LOG_TRACE;
         return true;
     }
@@ -129,9 +101,9 @@ static int parse_subsystem_index(const char *start, const char *end) {
     static const char *const k_names[TPP_LOG_SUBSYS_COUNT] = {
         "engine", "contacts", "scroll", "tap", "gesture", "assist",
     };
-    trim_slice(&start, &end);
+    tpp_trim_slice(&start, &end);
     for (unsigned int i = 0U; i < TPP_LOG_SUBSYS_COUNT; i++) {
-        if (slice_eq_ci(start, end, k_names[i])) {
+        if (tpp_slice_eq_ci(start, end, k_names[i])) {
             return (int)i;
         }
     }
@@ -178,7 +150,7 @@ void tpp_log_filter_parse(const char *spec, tpp_log_filter_t *out) {
     const char *end = spec;
     while (*end != '\0') end++;
     const char *start = spec;
-    trim_slice(&start, &end);
+    tpp_trim_slice(&start, &end);
     if (start >= end) {
         tpp_log_filter_default(out);
         return;
@@ -202,7 +174,7 @@ void tpp_log_filter_parse(const char *spec, tpp_log_filter_t *out) {
         const char *tok_end = p;
         if (p < end && *p == ',') p++;
 
-        trim_slice(&tok_start, &tok_end);
+        tpp_trim_slice(&tok_start, &tok_end);
         if (tok_start >= tok_end) continue;
 
         const char *eq = NULL;
@@ -218,9 +190,9 @@ void tpp_log_filter_parse(const char *spec, tpp_log_filter_t *out) {
             if (!parse_level_slice(eq + 1, tok_end, &lvl)) continue;
             const char *key_start = tok_start;
             const char *key_end = eq;
-            trim_slice(&key_start, &key_end);
-            if (slice_eq_ci(key_start, key_end, "all") ||
-                slice_eq_ci(key_start, key_end, "*")) {
+            tpp_trim_slice(&key_start, &key_end);
+            if (tpp_slice_eq_ci(key_start, key_end, "all") ||
+                tpp_slice_eq_ci(key_start, key_end, "*")) {
                 base = lvl;
                 any_valid = true;
             } else {

@@ -29,6 +29,7 @@ lib_sources = files(
   'src/engine.c',
   'src/evdev_decoder.c',
   'src/log.c',
+  'src/config_overrides.c',
 )
 
 libtouchpadphysics = both_libraries(

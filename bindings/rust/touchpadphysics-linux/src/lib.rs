@@ -14,7 +14,8 @@ use std::ffi::CString;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 
 pub use touchpadphysics::{
-    AccelProfile, ClickMethod, Config, Contact, ContactFlags, ContactState, ContactTelemetry,
+    AccelProfile, ClickMethod, Config, ConfigOverrideResult, Contact, ContactFlags, ContactState,
+    ContactTelemetry,
     DeviceInfo, DragLock, EvdevButton, EvdevCaps, EvdevFrame, Event, EventBatch, LogBatch,
     LogFilter, LogLevel, LogPayload, LogRecord, LogSubsystem, LogSubsystems, MultifingerDrag,
     Phase,

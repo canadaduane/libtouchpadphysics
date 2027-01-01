@@ -319,6 +319,13 @@ pub struct Config {
     pub pinch_enabled: bool,
 }
 
+/// Counts of valid and rejected entries returned by [`Config::apply_overrides`].
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct ConfigOverrideResult {
+    pub applied: u32,
+    pub rejected: u32,
+}
+
 impl Config {
     /// Returns `true` if `pointer_scale` and `scroll_scale` are finite and greater than zero,
     /// `fine_pointer_scale` and `fine_scroll_scale` lie in `[MIN_FINE_SCALE, MAX_FINE_SCALE]`,
@@ -329,6 +336,30 @@ impl Config {
     pub fn is_valid(&self) -> bool {
         let raw: sys::tpp_config_t = (*self).into();
         unsafe { sys::tpp_config_validate(&raw) }
+    }
+
+    /// Applies comma-separated `key=value` overrides (exact C `tpp_config_t` field names,
+    /// ASCII case-insensitive) onto `self`, validating each entry before committing.
+    ///
+    /// Invalid or out-of-range entries leave `self` unchanged and increment `rejected`.
+    /// Returns `ConfigOverrideResult { applied: 0, rejected: 1 }` if `spec` contains an
+    /// interior NUL byte.
+    pub fn apply_overrides(&mut self, spec: &str) -> ConfigOverrideResult {
+        let Ok(c_spec) = std::ffi::CString::new(spec) else {
+            return ConfigOverrideResult {
+                applied: 0,
+                rejected: 1,
+            };
+        };
+        let mut raw: sys::tpp_config_t = (*self).into();
+        let res = unsafe { sys::tpp_config_apply_overrides(&mut raw, c_spec.as_ptr()) };
+        if res.applied > 0 {
+            *self = raw.into();
+        }
+        ConfigOverrideResult {
+            applied: res.applied,
+            rejected: res.rejected,
+        }
     }
 }
 
@@ -2534,5 +2565,50 @@ mod tests {
         assert_eq!(frame.contacts()[0].id(), 7);
         assert_eq!(frame.buttons().len(), 1);
         assert_eq!(frame.buttons()[0].code, BTN_LEFT);
+    }
+
+    #[test]
+    fn config_apply_overrides_and_scroll_stop_flag() {
+        let mut cfg = Config::default();
+        let res = cfg.apply_overrides("multifinger_drag=3_fingers,pointer_touchdown_mm=0.45,bad=1");
+        assert_eq!(
+            res,
+            ConfigOverrideResult {
+                applied: 2,
+                rejected: 1,
+            }
+        );
+        assert_eq!(cfg.multifinger_drag, MultifingerDrag::ThreeFingers);
+        assert!((cfg.pointer_touchdown_mm - 0.45).abs() < 1e-9);
+        assert!(cfg.is_valid());
+
+        let nul_res = cfg.apply_overrides("pinch_enabled=false\0");
+        assert_eq!(
+            nul_res,
+            ConfigOverrideResult {
+                applied: 0,
+                rejected: 1,
+            }
+        );
+        assert!(cfg.pinch_enabled);
+
+        let raw = Event::ScrollStop {
+            reason: ScrollStopReason::Natural,
+            horizontal: false,
+            vertical: true,
+            suppress_client_fling: true,
+        }
+        .to_raw();
+        let decoded = unsafe { Event::from_raw(&raw) };
+        assert_eq!(
+            decoded,
+            Some(Event::ScrollStop {
+                reason: ScrollStopReason::Natural,
+                horizontal: false,
+                vertical: true,
+                suppress_client_fling: true,
+            })
+        );
+        assert_eq!(GESTURE_PX_PER_MM, 10.0);
     }
 }

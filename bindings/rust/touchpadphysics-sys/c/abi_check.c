@@ -310,6 +310,9 @@ static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_log_record_t, contact_id),
     TPP_ABI_FIELD(tpp_log_record_t, data),
 
+    TPP_ABI_FIELD(tpp_config_override_result_t, applied),
+    TPP_ABI_FIELD(tpp_config_override_result_t, rejected),
+
     TPP_ABI_FIELD(tpp_log_filter_t, levels),
     TPP_ABI_FIELD(tpp_log_filter_t, reserved),
 };
