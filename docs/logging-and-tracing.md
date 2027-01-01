@@ -149,7 +149,7 @@ cid=<contact_id> <kind> key=value ...
 - **`<kind>`**: discrete event name such as `tap_committed`, `palm_locked`, `telemetry_cleared`, `contact_promoted`, `dwt_suppressed`, or `assist_read_err`.
 - **`TARGET`, `LEVEL`, `DEVICE`, `T_NS`**: attached as structured `journald` fields (and as top-level JSON fields on `tpp_log` entries inside `.jsonl` traces), where `TARGET` is `libtouchpadphysics::<subsystem>` and `T_NS` is host `CLOCK_MONOTONIC` time in nanoseconds.
 
-All 24 payload kinds emit identical field names, enum strings, hex prefixes, and float precisions in C and Rust. The C header formatter `tpp_log_record_format()` in Section 3.3 differs from Rust's `LogRecord::Display` in three ways: it prepends `[LEVEL][subsystem] `, places `cid=<id>` after `<kind>` (`[LEVEL][subsystem] <kind> cid=<id> ...`) rather than before it, and prints booleans as `1`/`0` instead of `true`/`false`.
+All 23 non-zero payload kinds emit identical field names, enum strings, hex prefixes, and float precisions in C and Rust. The C header formatter `tpp_log_record_format()` in Section 3.3 differs from Rust's `LogRecord::Display` in three ways: it prepends `[LEVEL][subsystem] `, places `cid=<id>` after `<kind>` (`[LEVEL][subsystem] <kind> cid=<id> ...`) rather than before it, and prints booleans as `1`/`0` instead of `true`/`false`.
 
 Example sequence from a live `cosmic-comp` session showing an intentional tap cleared by PixArt hardware assist:
 
@@ -170,7 +170,7 @@ Start at the unwanted `tap_committed` line (`cid=<id>`) and read the 2 to 5 line
 | `tap_verify_wait` -> `assist_read_ok ... targets=1 blobs=0 matched=0` -> `tap_committed path=verify_timeout verified=false` | The capacitance read succeeded, but no segmented blob matched the contact's `(x, y)` coordinates (`assist_read_ok` automatically promotes from `TRACE` to `DEBUG` whenever `matched < targets`). Capture a raw trace to inspect the 2D grid. |
 | `telemetry_cleared major=18.20 minor=11.40 pressure=0.310 ... anchor=true` -> `tap_committed path=early_release verified=true` | Hardware assist matched the contact, but its `major_mm` was below `palm.max_major_mm` (`22.0 mm`) and `pressure` was at least `palm.min_pressure` (`0.26`). Capture a raw trace to compare against real finger taps. |
 | `palm_locked reason=edge` (or `thumb_suppressed`) -> `contact_promoted reason=edge_escaped\|edge_paired\|thumb_cleared` -> `tap_committed` | The touch initially triggered non-sticky edge or thumb suppression, then escaped inward, paired within `pair_exempt_mm`, or left the thumb zone before lifting. |
-| `tap_committed ... dt_since_key=0.312s` or `dt_since_key=none` | The tap landed after `dwt_timeout_s` (`0.300 s` default) expired, or typing activity was not forwarded via `tpp_notify_typing_activity()`. |
+| `tap_committed ... dt_since_key=0.312s` or `dt_since_key=none` | The tap landed after `dwt_timeout_s` (`0.300 s` default) expired, a keystroke arrived *after* the `8.5 ms` lookback touchdown timestamp (`t_ns < last_key_ns` logs `none`), or typing activity was not forwarded via `tpp_notify_typing_activity()`. |
 | `assist_probe_fail step=open errno=13` on attach | The user lacks read/write access to `/dev/hidraw*` (`EACCES`). Install the `udev` `uaccess` rule in [hardware-assist.md](hardware-assist.md#2-enabling-pixart-pixa3854-on-linux-framework-laptops). |
 | `assist_read_err reason=flock_busy` or `assist_backoff_changed in_backoff=true` | Another process holds the `hidraw` advisory lock or I2C feature reports are failing; the engine drops the tap-verify window to `0` until reads recover. |
 
@@ -287,6 +287,8 @@ On `tpp_assist_probe_evdev()` failure, pass a `tpp_assist_probe_result_t` (`size
 
 ## 4. Related documentation
 
-- [docs/foundation.md](foundation.md): Core C11 architecture, struct layouts, ABI contract, and Wayland compositor integration walkthrough.
+- [docs/foundation.md](foundation.md): Authoritative system theory, five-layer stack, invariants, and empirical basis.
+- [docs/compositor-integration.md](compositor-integration.md): Wayland compositor recipe, C11/Rust event loops, and `cosmic-comp` walkthrough.
+- [docs/physics-model.md](physics-model.md): Internal resampler, FSMs 1 through 5, tap/button arbiter, and tuning API.
 - [docs/hardware-assist.md](hardware-assist.md): PixArt PIXA3854 `udev` setup, heatmap segmentation details, and how to add new hardware assist drivers.
 - [docs/engineering-practices.md](engineering-practices.md): Zero-syscall enforcement, sanitizer verification, and ABI checking rules.

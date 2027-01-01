@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 420" width="940" height="420" role="img" aria-labelledby="title desc">
+  <title id="title">How libtouchpadphysics fits inside a Wayland compositor</title>
+  <desc id="desc">Touchpad evdev packets, keyboard and focus state, display DRM VBlank, and optional hidraw capacitance telemetry feed libtouchpadphysics alongside libinput inside the Wayland compositor main loop, emitting Wayland pointer and gesture events right before wl_surface::frame.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .group { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .group-title { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #334155; letter-spacing: 0.03em; }
+      .card-input { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; }
+      .card-libinput { fill: #f1f5f9; stroke: #94a3b8; stroke-width: 1.5; }
+      .card-core { fill: #eff6ff; stroke: #2563eb; stroke-width: 2; }
+      .card-hw { fill: #f0fdfa; stroke: #0d9488; stroke-width: 1.5; stroke-dasharray: 5 3; }
+      .card-out { fill: #eef2ff; stroke: #4f46e5; stroke-width: 2; }
+      .card-opt { fill: #ffffff; stroke: #0d9488; stroke-width: 1.5; stroke-dasharray: 5 3; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .h-blue { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 700; fill: #1e3a8a; }
+      .h-teal { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #115e59; }
+      .h-indigo { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 14.5px; font-weight: 700; fill: #312e81; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 12px; fill: #475569; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 11px; fill: #334155; }
+      .edge { fill: none; stroke: #475569; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+      .edge-blue { fill: none; stroke: #2563eb; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .edge-teal { fill: none; stroke: #0d9488; stroke-width: 1.75; stroke-dasharray: 5 3; stroke-linecap: round; stroke-linejoin: round; }
+      .lbl-blue { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #1d4ed8; }
+      .lbl-teal { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #0f766e; }
+      .pill { fill: #dbeafe; }
+      .pill-txt { font-family: Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #1d4ed8; }
+    </style>
+  </defs>
+
+  <!-- Outer card -->
+  <rect class="bg" x="6" y="6" width="928" height="408" rx="14" />
+
+  <!-- Column headers -->
+  <text class="group-title" x="28" y="34">SYSTEM INPUTS</text>
+  <text class="group-title" x="722" y="34">WAYLAND CLIENTS</text>
+
+  <!-- Left column: inputs -->
+  <rect class="card-input" x="24" y="48" width="206" height="54" rx="8" />
+  <text class="h" x="38" y="71">Mice, keyboards, tablets</text>
+  <text class="mono" x="38" y="90">/dev/input/event*</text>
+
+  <rect class="card-input" x="24" y="116" width="206" height="62" rx="8" />
+  <text class="h" x="38" y="139">Touchpad raw packets</text>
+  <text class="mono" x="38" y="157">/dev/input/event*</text>
+  <text class="sub" x="38" y="172">Muted in libinput first</text>
+
+  <rect class="card-input" x="24" y="192" width="206" height="54" rx="8" />
+  <text class="h" x="38" y="215">Keyboard &amp; window focus</text>
+  <text class="sub" x="38" y="234">Typing, physics flags, focus</text>
+
+  <rect class="card-input" x="24" y="260" width="206" height="54" rx="8" />
+  <text class="h" x="38" y="283">Display DRM VBlank</text>
+  <text class="mono" x="38" y="302">target_present_ns</text>
+
+  <rect class="card-opt" x="24" y="330" width="206" height="60" rx="8" />
+  <text class="h-teal" x="38" y="353">Optional capacitive grid</text>
+  <text class="mono" x="38" y="372">/dev/hidraw* (uaccess)</text>
+
+  <!-- Center group: Wayland compositor -->
+  <rect class="group" x="276" y="22" width="364" height="374" rx="12" />
+  <text class="group-title" x="294" y="45">WAYLAND COMPOSITOR MAIN LOOP</text>
+
+  <!-- libinput box -->
+  <rect class="card-libinput" x="296" y="58" width="324" height="48" rx="8" />
+  <text class="h" x="312" y="80">libinput (untouched)</text>
+  <text class="sub" x="312" y="97">Handles every non-touchpad device as usual</text>
+
+  <!-- libtouchpadphysics core box -->
+  <rect class="card-core" x="296" y="122" width="324" height="164" rx="10" />
+  <text class="h-blue" x="312" y="147">libtouchpadphysics</text>
+  <rect class="pill" x="480" y="132" width="126" height="20" rx="10" />
+  <text class="pill-txt" x="490" y="146">zero syscalls · -lm</text>
+
+  <!-- Inner boxes inside core -->
+  <rect class="card-input" x="312" y="162" width="130" height="54" rx="7" />
+  <text class="h" x="324" y="185">EvdevDecoder</text>
+  <text class="sub" x="324" y="203">ABS_MT_* slots</text>
+
+  <rect class="card-input" x="474" y="162" width="130" height="54" rx="7" />
+  <text class="h" x="486" y="185">Engine</text>
+  <text class="sub" x="486" y="203">Resampler + FSMs</text>
+
+  <line class="edge-blue" x1="442" y1="189" x2="466" y2="189" />
+  <polygon points="474,189 464,184 464,194" fill="#2563eb" />
+
+  <text class="sub" x="312" y="241">Buffers contacts on SYN_REPORT.</text>
+  <text class="sub" x="312" y="259">Emits one ordered batch per VBlank tick.</text>
+  <text class="sub" x="312" y="276">No threads, no files, no ambient clock.</text>
+
+  <!-- Optional hardware assist box -->
+  <rect class="card-hw" x="296" y="322" width="324" height="58" rx="8" />
+  <text class="h-teal" x="312" y="345">libtouchpadphysics-hardware (optional)</text>
+  <text class="sub" x="312" y="365">Worker thread + eventfd · palm ellipse &amp; pressure</text>
+
+  <!-- Right column: Wayland output -->
+  <rect class="card-out" x="720" y="66" width="196" height="264" rx="10" />
+  <text class="h-indigo" x="736" y="94">Wayland Seat</text>
+  <line x1="736" y1="104" x2="900" y2="104" stroke="#c7d2fe" stroke-width="1" />
+
+  <text class="mono" x="736" y="128">wl_pointer::motion</text>
+  <text class="mono" x="736" y="149">wl_pointer::button</text>
+  <text class="mono" x="736" y="170">axis (SOURCE_FINGER)</text>
+  <text class="mono" x="736" y="191">wl_pointer::axis_stop</text>
+  <text class="mono" x="736" y="212">swipe / pinch / hold</text>
+
+  <rect x="734" y="236" width="168" height="74" rx="7" fill="#ffffff" stroke="#a5b4fc" stroke-width="1.2" />
+  <text class="h" x="746" y="258" style="font-size:12.5px">Same socket flush</text>
+  <text class="sub" x="746" y="277">Dispatched right before</text>
+  <text class="mono" x="746" y="296">wl_surface::frame</text>
+
+  <!-- Arrows: Left -> Center -->
+  <line class="edge" x1="230" y1="75" x2="288" y2="75" />
+  <polygon points="296,75 286,70 286,80" fill="#475569" />
+
+  <path class="edge-blue" d="M 230 147 L 258 147 L 258 189 L 304 189" />
+  <polygon points="312,189 302,184 302,194" fill="#2563eb" />
+
+  <path class="edge" d="M 230 219 L 260 219 L 260 245 L 288 245" />
+  <polygon points="296,245 286,240 286,250" fill="#475569" />
+
+  <path class="edge" d="M 230 287 L 260 287 L 260 268 L 288 268" />
+  <polygon points="296,268 286,263 286,273" fill="#475569" />
+
+  <line class="edge-teal" x1="230" y1="358" x2="288" y2="358" />
+  <polygon points="296,358 286,353 286,363" fill="#0d9488" />
+
+  <!-- Bidirectional arrows between Engine and Hardware Assist -->
+  <line class="edge-teal" x1="420" y1="286" x2="420" y2="314" />
+  <polygon points="420,322 415,312 425,312" fill="#0d9488" />
+  <text class="lbl-teal" x="336" y="308">demand list</text>
+
+  <line class="edge-teal" x1="498" y1="322" x2="498" y2="294" />
+  <polygon points="498,286 493,296 503,296" fill="#0d9488" />
+  <text class="lbl-teal" x="508" y="308">ellipse &amp; pressure</text>
+
+  <!-- Arrows: Center -> Right -->
+  <path class="edge" d="M 620 82 L 680 82 L 680 124 L 712 124" />
+  <polygon points="720,124 710,119 710,129" fill="#475569" />
+
+  <line class="edge-blue" x1="620" y1="196" x2="712" y2="196" />
+  <polygon points="720,196 710,191 710,201" fill="#2563eb" />
+  <text class="lbl-blue" x="652" y="186">ordered</text>
+  <text class="lbl-blue" x="658" y="212">batch</text>
+</svg>

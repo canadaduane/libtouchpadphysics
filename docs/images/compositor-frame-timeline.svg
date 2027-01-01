@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 410" width="940" height="410" role="img" aria-labelledby="title desc">
+  <title id="title">Life of a touchpad frame inside a Wayland compositor</title>
+  <desc>Asynchronous 141 Hz evdev SYN_REPORT packets are buffered into the lookback ring and wake the display once on idle-to-active transition. Each DRM VBlank calls tpp_tick_vsync to sample 8.5 ms back, dispatch one ordered event batch, and flush wl_surface::frame. Physical clicks dispatch immediately and focus or flag updates defer Wayland emission to an idle turn.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .lane { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.5; }
+      .title { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #475569; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 11px; fill: #1e293b; }
+      .axis { stroke: #94a3b8; stroke-width: 2; stroke-linecap: round; }
+      .pkt { fill: #3b82f6; stroke: #1d4ed8; stroke-width: 1.5; }
+      .pkt-first { fill: #f59e0b; stroke: #b45309; stroke-width: 1.5; }
+      .vblank { stroke: #4f46e5; stroke-width: 1.75; stroke-dasharray: 4 3; }
+      .sample { fill: #10b981; stroke: #047857; stroke-width: 1.5; }
+      .badge-amber { fill: #fef3c7; stroke: #d97706; stroke-width: 1.2; }
+      .badge-amber-txt { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #92400e; }
+      .badge-blue { fill: #eff6ff; stroke: #3b82f6; stroke-width: 1.2; }
+      .badge-blue-txt { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #1e40af; }
+      .badge-indigo { fill: #eef2ff; stroke: #4f46e5; stroke-width: 1.5; }
+      .badge-indigo-txt { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 700; fill: #312e81; }
+      .pill-green { fill: #ecfdf5; stroke: #a7f3d0; stroke-width: 1; }
+      .pill-green-txt { font-family: Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #047857; }
+      .note-card { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; }
+      .lookback { stroke: #047857; stroke-width: 1.75; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="6" y="6" width="928" height="398" rx="14" />
+
+  <!-- Lane 1: evdev arrival -->
+  <rect class="lane" x="22" y="22" width="896" height="136" rx="10" />
+  <text class="title" x="38" y="45">1. Input loop: touchpad evdev packets (~141 Hz, async)</text>
+  <text class="sub" x="38" y="63">Each SYN_REPORT calls tpp_push_contacts() to buffer contacts in the 32-slot lookback ring.</text>
+
+  <!-- First packet badge (well below subtitle) -->
+  <rect class="badge-amber" x="148" y="76" width="234" height="22" rx="6" />
+  <text class="badge-amber-txt" x="160" y="91">idle -&gt; active: wake output once</text>
+  <path d="M 114 114 Q 124 87 140 87" fill="none" stroke="#b45309" stroke-width="1.6" />
+  <polygon points="148,87 139,83 139,91" fill="#b45309" />
+
+  <!-- Timeline 1 axis -->
+  <line class="axis" x1="42" y1="120" x2="886" y2="120" />
+  <polygon points="894,120 884,116 884,124" fill="#94a3b8" />
+  <text class="sub" x="854" y="138">time</text>
+
+  <!-- Touchpad packets along timeline 1 -->
+  <circle class="pkt-first" cx="110" cy="120" r="6" />
+  <circle class="pkt" cx="195" cy="120" r="5" />
+  <circle class="pkt" cx="280" cy="120" r="5" />
+  <circle class="pkt" cx="365" cy="120" r="5" />
+  <circle class="pkt" cx="450" cy="120" r="5" />
+  <circle class="pkt" cx="535" cy="120" r="5" />
+  <circle class="pkt" cx="620" cy="120" r="5" />
+  <circle class="pkt" cx="705" cy="120" r="5" />
+  <circle class="pkt" cx="790" cy="120" r="5" />
+
+  <!-- Interpolated sample markers (green squares) -->
+  <rect class="sample" x="404" y="114" width="12" height="12" rx="2" />
+  <rect class="sample" x="688" y="114" width="12" height="12" rx="2" />
+
+  <!-- Lane 2: VBlank ticks -->
+  <rect class="lane" x="22" y="172" width="896" height="118" rx="10" />
+  <text class="title" x="38" y="196">2. Display loop: DRM VBlank tick (60 to 240 Hz or VRR)</text>
+  <text class="sub" x="38" y="216">Each VBlank calls tpp_tick_vsync()</text>
+  <text class="sub" x="38" y="234">to sample 8.5 ms back, emit one</text>
+  <text class="sub" x="38" y="252">ordered batch, and immediately</text>
+  <text class="sub" x="38" y="270">send wl_surface::frame.</text>
+
+  <!-- Vertical VBlank lines cleanly in right half (clear of left text) -->
+  <line class="vblank" x1="528" y1="104" x2="528" y2="218" />
+  <line class="vblank" x1="812" y1="104" x2="812" y2="218" />
+
+  <!-- Lookback arrows & pills sitting neatly between sample square and VBlank line -->
+  <path class="lookback" d="M 528 144 L 410 144 L 410 132" />
+  <polygon points="410,126 406,134 414,134" fill="#047857" />
+  <rect class="pill-green" x="420" y="133" width="102" height="18" rx="4" />
+  <text class="pill-green-txt" x="426" y="146">-8.5 ms sample</text>
+
+  <path class="lookback" d="M 812 144 L 694 144 L 694 132" />
+  <polygon points="694,126 690,134 698,134" fill="#047857" />
+  <rect class="pill-green" x="704" y="133" width="102" height="18" rx="4" />
+  <text class="pill-green-txt" x="710" y="146">-8.5 ms sample</text>
+
+  <!-- VBlank action boxes -->
+  <rect class="badge-indigo" x="388" y="220" width="250" height="52" rx="8" />
+  <text class="badge-indigo-txt" x="402" y="241">VBlank #1: tpp_tick_vsync()</text>
+  <text class="sub" x="402" y="260">Dispatch batch -&gt; send wl_surface::frame</text>
+
+  <rect class="badge-indigo" x="656" y="220" width="248" height="52" rx="8" />
+  <text class="badge-indigo-txt" x="670" y="241">VBlank #2: tpp_tick_vsync()</text>
+  <text class="sub" x="670" y="260">Dispatch batch -&gt; send wl_surface::frame</text>
+
+  <!-- Bottom strip: two exceptions that do not wait for VBlank -->
+  <rect class="note-card" x="22" y="304" width="440" height="84" rx="10" />
+  <rect class="badge-blue" x="36" y="317" width="144" height="22" rx="5" />
+  <text class="badge-blue-txt" x="45" y="332">Physical switch clicks</text>
+  <text class="mono" x="190" y="332">tpp_push_button()</text>
+  <text class="sub" x="36" y="357">Flushes buffered contacts and dispatches immediately.</text>
+  <text class="sub" x="36" y="375">Clicks never wait for the next display VBlank.</text>
+
+  <rect class="note-card" x="478" y="304" width="440" height="84" rx="10" />
+  <rect class="badge-amber" x="492" y="317" width="170" height="22" rx="5" />
+  <text class="badge-amber-txt" x="501" y="332">Focus &amp; physics flag hooks</text>
+  <text class="mono" x="672" y="332">focus_changed / flags</text>
+  <text class="sub" x="492" y="357">Cancel C engine momentum immediately when called.</text>
+  <text class="sub" x="492" y="375">Defer Wayland emission to an idle turn to avoid deadlocks.</text>
+</svg>

@@ -95,8 +95,8 @@ if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame))
     bool arm = tpp_push_contacts(eng, frame.ev_time_ns, frame.ev_time_ns,
                                  frame.contacts, frame.n_contacts);
     for (int i = 0; i < frame.n_buttons; i++) {
-        arm |= tpp_push_button(eng, frame.buttons[i].t_ns,
-                               frame.buttons[i].code, frame.buttons[i].pressed, &batch);
+        arm = tpp_push_button(eng, frame.buttons[i].t_ns,
+                              frame.buttons[i].code, frame.buttons[i].pressed, &batch);
         dispatch_batch(&batch);
     }
     if (!was_armed && arm) schedule_next_vblank();
@@ -111,14 +111,28 @@ if (tpp_need_vsync_tick(eng)) {
 }
 ```
 
-See [docs/foundation.md](docs/foundation.md) for the complete C11 initialization example, full API contract, and compositor integration guide.
+See [docs/compositor-integration.md](docs/compositor-integration.md) for the complete C11 initialization example, public API contract, Rust bindings guide, and compositor walkthrough.
 
 ## Documentation
 
-* [docs/foundation.md](docs/foundation.md): Architecture, C11 API contract, complete C11 setup example, and Wayland compositor integration guide.
-* [docs/hardware-assist.md](docs/hardware-assist.md): Raw capacitive palm/graze detection, Framework/PixArt `udev` setup, compositor wiring, and adding vendor drivers.
+Choose a starting point based on what you are trying to do:
+
+| If you are... | Start here |
+| --- | --- |
+| **Trying it on Linux (COSMIC / Framework)** | [docs/app-recommendations.md](docs/app-recommendations.md) -> [docs/hardware-assist.md](docs/hardware-assist.md) -> [docs/logging-and-tracing.md](docs/logging-and-tracing.md) |
+| **Integrating into a Wayland compositor** | [docs/compositor-integration.md](docs/compositor-integration.md) -> [docs/foundation.md](docs/foundation.md) |
+| **Curious how macOS-like feel is achieved** | [docs/rationale.md](docs/rationale.md) -> [docs/foundation.md](docs/foundation.md) -> [docs/physics-model.md](docs/physics-model.md) |
+| **Contributing to core, Rust, or tests** | [docs/foundation.md](docs/foundation.md) -> [docs/physics-model.md](docs/physics-model.md) -> [docs/engineering-practices.md](docs/engineering-practices.md) |
+| **Adding a hardware assist or HID-BPF driver** | [docs/foundation.md](docs/foundation.md) -> [docs/hardware-assist.md](docs/hardware-assist.md) -> [contrib/hid-bpf/pixart-pixa3854-hires/README.md](contrib/hid-bpf/pixart-pixa3854-hires/README.md) |
+
+All guides:
+
+* [docs/foundation.md](docs/foundation.md): Authoritative theory of the program, five-layer Linux stack, seven-FSM pipeline, invariants, and empirical basis.
+* [docs/compositor-integration.md](docs/compositor-integration.md): Wayland compositor recipe, C11 API summary and event loop, Rust crates, hardware-assist/log wiring, and `cosmic-comp` walkthrough.
+* [docs/physics-model.md](docs/physics-model.md): Inside the resampler, FSMs 1 through 5, tap/button arbiter, signal-conditioning algorithms, and low-level tuning API.
+* [docs/rationale.md](docs/rationale.md): Empirical evidence (`uinput`, Wayland `axis_source`, I2C sensor timing, stick-slip smoothing) and design tradeoffs.
+* [docs/hardware-assist.md](docs/hardware-assist.md): Capacitive hardware assist architecture, Framework/PixArt `udev` setup, and vendor driver authoring guide.
 * [docs/logging-and-tracing.md](docs/logging-and-tracing.md): Decision logging (`COSMIC_TOUCHPAD_LOG`), rolling raw trace recording (`COSMIC_TOUCHPAD_TRACE`), false-positive click diagnosis, and Rust/C11 integration examples.
-* [docs/rationale.md](docs/rationale.md): Empirical evidence (`uinput`, Wayland `axis_source`, I2C sensor timing) and design tradeoffs.
 * [docs/app-recommendations.md](docs/app-recommendations.md): Per-app scroll settings for Chromium, Electron, Firefox/Gecko, and WebKitGTK/GTK 3.
 * [docs/glossary.md](docs/glossary.md): Plain-English definitions for touchpad physics, signal processing, and Linux input terms.
 * [docs/engineering-practices.md](docs/engineering-practices.md): Engineering invariants, state-machine patterns, ABI hygiene, and sanitizer/trace-replay verification.

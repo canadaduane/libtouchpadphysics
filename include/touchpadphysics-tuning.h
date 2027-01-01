@@ -49,7 +49,7 @@ typedef struct {
     double touchdown_speed_hi_mm_s;   /* speed at which touchdown radius reaches touchdown_fast_mm (mm/s; >= lo) */
     double holdoff_s;                 /* minimum time from landing before pointer tracking unlocks (s) */
     double click_breakout_mm;         /* anchor radius held during a physical click before drag unlocks (mm) */
-    double click_ramp_s;              /* post-click gain recovery duration (s) */
+    double click_ramp_s;              /* click-down gain ramp duration while button is held (s) */
     double bloom_rate;                /* fingertip landing-bloom area growth rate threshold (1/s; 0 disables) */
     double bloom_max_mm_s;            /* max finger speed during landing-bloom re-anchoring (mm/s) */
     double speed_ema_s;               /* speed smoothing time constant (s) */
@@ -62,10 +62,10 @@ typedef struct {
     double bezel_top_mm;              /* top-bezel quarantine zone height (mm) */
     double bezel_side_mm;             /* side-bezel quarantine zone width (mm) */
     double bezel_bottom_mm;           /* bottom-bezel quarantine zone height (mm) */
-    double bezel_swipe_y_mm;          /* max landing height for fast top-bezel swipe breakout (mm) */
-    double bezel_swipe_orig_mm;       /* max projected origin height for bezel swipe breakout (mm) */
-    double bezel_swipe_dt_s;          /* back-projection time for bezel swipe breakout (s) */
-    double bezel_swipe_speed_mm_s;    /* min downward entry speed for bezel swipe breakout (mm/s; 0 disables) */
+    double bezel_swipe_y_mm;          /* max landing y_mm for bottom-bezel upward-entry quarantine (mm) */
+    double bezel_swipe_orig_mm;       /* max back-projected origin y_mm for bottom-bezel entry quarantine (mm) */
+    double bezel_swipe_dt_s;          /* back-projection window for bottom-bezel entry quarantine (s) */
+    double bezel_swipe_speed_mm_s;    /* min upward entry speed for bottom-bezel quarantine (mm/s; 0 disables) */
     double bezel_holdoff_s;           /* quarantine holdoff duration when landing in a bezel zone (s) */
     double break_min_size;            /* min contact size to include BREAK_TOUCH lift centroid (0 disables) */
     double peel_min_size;             /* min contact size to suppress peel-off distortion (0 disables) */

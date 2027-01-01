@@ -1,13 +1,13 @@
 # Engineering practices and design patterns
 
-This guide records the architectural boundaries, C11 and Rust FFI patterns, and verification rules used across `libtouchpadphysics`. Read the section matching the layer you are editing, or skim from top to bottom when onboarding. For the C11 API reference and compositor integration guide, see [foundation.md](foundation.md). For design tradeoffs and empirical measurements, see [rationale.md](rationale.md).
+This guide records the architectural boundaries, C11 and Rust FFI patterns, and verification rules used across `libtouchpadphysics`. Read the section matching the layer you are editing, or skim from top to bottom when onboarding. For the authoritative system theory and invariants, see [foundation.md](foundation.md). For the C11/Rust API and compositor integration guide, see [compositor-integration.md](compositor-integration.md). For design tradeoffs and empirical measurements, see [rationale.md](rationale.md).
 
 ## Layer map
 
 | Layer | Location | Owns | Forbidden |
 | --- | --- | --- | --- |
 | **Core C11** | `include/touchpadphysics*.h`, `src/` | Deterministic physics, resampling, tap/click, evdev decoding | OS syscalls, I/O, threads, `clock_gettime()`, external libs beyond `libm` |
-| **OS shells & assists** | `include/touchpadphysics-evdev-linux.h`, `hardware/`, `contrib/` | Linux `ioctl`/`hidraw`/`bpffs` I/O, worker threads, vendor protocols | Including `src/*_internal.h` (public headers only) |
+| **OS shells & assists** | `include/touchpadphysics-evdev-linux.h`, `hardware/`, `contrib/` | Linux `ioctl`/`hidraw`/`bpffs` I/O, worker threads, vendor protocols | Including core physics/FSM internals (`hardware/src/assist_internal.h` shares only header-only `src/log_internal.h`) |
 | **Rust FFI & compositors** | `bindings/rust/`, Wayland compositor backends | Safe Rust wrappers, ABI checks, session fd lifecycle, DRM VBlank, Wayland dispatch | Hardcoded C struct offsets, hot-path heap allocation, synchronous Wayland emission from seat hooks |
 | **Build & tests** | `meson.build`, `Makefile`, `tests/`, `tools/` | Native C11 unit tests, ASan/UBSan, symbol audits, trace replay | Overriding caller build flags, bare `assert()` in tests or Python |
 
@@ -226,6 +226,15 @@ pthread_mutex_unlock(&px->mu);
   - In `Makefile`s (root and `contrib/`), keep internal compiler flags separate from caller `CPPFLAGS`, `CFLAGS`, and `LDFLAGS` so overrides append cleanly, and guard `install` and `uninstall` with `$(DESTDIR)` so staged builds never touch live host paths or run `udevadm`.
   - In [meson.build](../meson.build), rely on Meson's built-in `warning_level` and `werror` options instead of duplicating `-Werror` in manual args (so `-Dwerror=false` works), and declare explicit `depends` on script tests that inspect built `.so` artifacts.
 - **Keep Python scripts minimal and explicit.** [check_zero_syscalls.py](../tests/check_zero_syscalls.py) audits `nm -D -u` (which works on stripped `.so` files), and [replay_traces.py](../tools/replay_traces.py) sets explicit `ctypes` `argtypes`/`restype`, verifies `ctypes.sizeof(ModelOutput) == lib.tpp_model_output_sizeof()` at startup, and uses explicit error checks instead of bare `assert`s so verification still runs under `python3 -O`.
+- **Keep `contrib/` packages audited and self-contained.**
+  - `contrib/gtk-scroll-shim/Makefile` enforces an exact 3-symbol export set (`gdk_event_get_scroll_deltas`, `gdk_event_is_scroll_stop_event`, `gdk_scroll_event_is_stop`), rejects any `GLIBC_2.34+` undefined symbol versions on x86_64/aarch64 so host builds load inside older Flatpak runtimes, and runs 14 `LD_PRELOAD` integration scenarios verifying unconditional Gecko pass-through and multi-threaded reprobe safety.
+  - `contrib/hid-bpf/pixart-pixa3854-hires/Makefile` tests the fail-closed 5-slot report descriptor patcher and ELF64 `hid_id` patcher against the compiled `.bpf.o` under ASan+UBSan, and keeps `GPL-2.0` code strictly unlinked from MIT libraries.
+- **Keep documentation single-source-of-truth when changing code.** Update the owning document instead of duplicating facts across files:
+  - Architecture, boundaries, invariants, or empirical datasets -> [foundation.md](foundation.md)
+  - Resampler, FSM internals, smoothing math, or `tpp_params_t` -> [physics-model.md](physics-model.md)
+  - Public C11/Rust APIs, compositor loop contracts, or Wayland dispatch -> [compositor-integration.md](compositor-integration.md)
+  - Hardware assist drivers, `sinks`, `flock`, or PixArt `udev` -> [hardware-assist.md](hardware-assist.md)
+  - Log kinds, trace schema, or false-click diagnostics -> [logging-and-tracing.md](logging-and-tracing.md)
 - **Run release, ASan+UBSan, Rust, and trace-replay verification:**
 
 ```bash

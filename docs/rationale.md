@@ -1,6 +1,6 @@
 # Design rationale and empirical evidence
 
-This document explains why `libtouchpadphysics` sits inside the Wayland compositor as a zero-syscall C11 library rather than inside individual toolkits, `libinput`, or a userspace `uinput` daemon. For the architecture, C11 API contract, and compositor integration steps, see [foundation.md](foundation.md).
+This document explains why `libtouchpadphysics` sits inside the Wayland compositor as a zero-syscall C11 library rather than inside individual toolkits, `libinput`, or a userspace `uinput` daemon. For the system theory and invariants, see [foundation.md](foundation.md). For the C11/Rust API and compositor integration steps, see [compositor-integration.md](compositor-integration.md).
 
 ---
 
@@ -31,7 +31,7 @@ macOS avoids this split by computing hardware hygiene, active scroll, and a defa
 * `libinput` does not own global keyboard modifier state, so pressing `Ctrl` mid-glide can turn leftover scroll inertia into browser zoom.
 * `libinput` does not own the display DRM VBlank clock, so it cannot align `141 Hz` sensor frames or momentum ticks to a `59.94 Hz` or `144 Hz` output presentation schedule.
 
-Hosting `libtouchpadphysics` in the compositor gives the physics engine focus notifications, global modifiers, and exact per-output VBlank timestamps while leaving `libinput` untouched for mice, keyboards, trackpoints, and tablets. Because `libtouchpadphysics` is pure C11 with zero external dependencies, `libinput` could also link it later for the non-momentum layers (pointer ballistics, palm rejection, active scroll) if upstream ever adopts it.
+Hosting `libtouchpadphysics` in the compositor gives the physics engine focus notifications, semantic physics flags (`tpp_physics_flags_t`, mapped by the compositor from global modifiers such as `Ctrl`/`Alt`/`Super`), and exact per-output VBlank timestamps while leaving `libinput` untouched for mice, keyboards, trackpoints, and tablets. Because `libtouchpadphysics` is pure C11 with zero external dependencies, `libinput` could also link it later for the non-momentum layers (pointer ballistics, palm rejection, active scroll) if upstream ever adopts it.
 
 ---
 
@@ -129,3 +129,12 @@ Offline replay on a recorded `PIXA3854` `96 cpi` friction session (`firmware_dea
 * **Frozen frames:** down from `5.8%` to `0.6%` (`free_scroll_2f`), `4.9%` to `0.0%` (`scroll_slow_2f`), and `3.7%` to `0.6%` (`scroll_med_2f`).
 * **Velocity ripple (CV):** down from `0.438` to `0.371`, `0.604` to `0.471`, and `0.469` to `0.357` across continuous strokes.
 * **Backward recoil on stops and stepped reversals:** `0` events across all strokes.
+
+---
+
+## 8. Why keep kernel HID-BPF and toolkit scroll shims in `contrib/`?
+
+Two optional utilities live under `contrib/` rather than inside `libtouchpadphysics` or `libtouchpadphysics-hardware` because they cross licensing, privilege, or architectural boundaries that core must not cross:
+
+* **Below `evdev` (`contrib/hid-bpf/pixart-pixa3854-hires/`, GPL-2.0):** Unlocking PixArt `PIXA3854`'s native `96 cpi` tracking requires a Linux `6.12+` HID-BPF `struct_ops` program calling kernel kfuncs (`hid_bpf_hw_request`), which requires root / `bpffs` privilege and a `GPL-2.0` license. Keeping it standalone preserves the MIT license and zero-privilege model of core and `libtouchpadphysics-hardware`. The two coordinate solely through standard `evdev` axis counts (`x_counts`, `y_counts`) and advisory `flock` on shared `hidraw` register writes.
+* **Above Wayland (`contrib/gtk-scroll-shim/`, MIT):** WebKit2GTK 4.x applies a hardcoded `4x` speed multiplier on `WL_POINTER_AXIS_SOURCE_FINGER`, and WebKit2GTK 4.x, WebKitGTK 6.0, and plain GTK 3 launch un-cancellable client-side kinetic flings on `axis_stop`. Hardcoding per-app multipliers or suppressing `axis_stop` inside the compositor would violate Wayland's client-agnostic contract and break conforming toolkits. An opt-in, 3-symbol `LD_PRELOAD` shim keeps the workaround strictly inside affected client processes while unconditionally leaving Gecko (`libxul.so`), GTK 4, Qt, and Electron untouched.
