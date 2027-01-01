@@ -31,22 +31,24 @@ static void signal_assist_notify_fd(int notify_fd) {
 #endif
 }
 
-static bool assist_sinks_init(tpp_assist_sinks_t *sinks) {
+int tpp_assist_sinks_init(tpp_assist_sinks_t *sinks) {
+    if (!sinks) return EINVAL;
     memset(sinks, 0, sizeof(*sinks));
     sinks->notify_fd = -1;
     sinks->log_level = TPP_LOG_OFF;
     sinks->log_subsystem_mask = TPP_LOG_SUBSYS_ALL;
     tpp_assist_raw_ring_init(&sinks->raw_ring);
 #ifndef _WIN32
-    if (pthread_mutex_init(&sinks->mu, NULL) != 0) {
-        return false;
+    int rc = pthread_mutex_init(&sinks->mu, NULL);
+    if (rc != 0) {
+        return rc;
     }
     sinks->mu_init = true;
 #endif
-    return true;
+    return 0;
 }
 
-static void assist_sinks_destroy(tpp_assist_sinks_t *sinks) {
+void tpp_assist_sinks_destroy(tpp_assist_sinks_t *sinks) {
     if (!sinks) return;
     tpp_assist_raw_ring_destroy(&sinks->raw_ring);
 #ifndef _WIN32
@@ -159,6 +161,27 @@ static int probe_status_priority(tpp_assist_probe_status_t status) {
     return 0;
 }
 
+void tpp_assist_probe_pick_best(tpp_assist_probe_status_t *best_status,
+                                tpp_log_record_t *best_diag,
+                                tpp_assist_probe_status_t cand_status,
+                                const tpp_log_record_t *cand_diag) {
+    if (!best_status || !best_diag) return;
+    int cand_prio = probe_status_priority(cand_status);
+    int best_prio = probe_status_priority(*best_status);
+    if (cand_prio > best_prio ||
+        (cand_prio == best_prio &&
+         cand_status == *best_status &&
+         best_diag->kind == 0U &&
+         cand_diag && cand_diag->kind != 0U)) {
+        *best_status = cand_status;
+        if (cand_diag) {
+            *best_diag = *cand_diag;
+        } else {
+            memset(best_diag, 0, sizeof(*best_diag));
+        }
+    }
+}
+
 tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
                                      const tpp_device_info_t *dev,
                                      const tpp_assist_options_t *opts,
@@ -192,12 +215,22 @@ tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
 
     tpp_assist_t *assist = (tpp_assist_t *)calloc(1, sizeof(*assist));
     if (!assist) {
-        if (result_out) result_out->status = TPP_ASSIST_PROBE_IO_ERROR;
+        int saved_errno = (errno != 0) ? errno : ENOMEM;
+        if (result_out) {
+            result_out->status = TPP_ASSIST_PROBE_IO_ERROR;
+            tpp_assist_fill_probe_fail(&result_out->detail, TPP_LOG_ASSIST_PROBE_ALLOC,
+                                       saved_errno, 0U, 0U, 0U);
+        }
         return NULL;
     }
-    if (!assist_sinks_init(&assist->sinks)) {
+    int init_rc = tpp_assist_sinks_init(&assist->sinks);
+    if (init_rc != 0) {
         free(assist);
-        if (result_out) result_out->status = TPP_ASSIST_PROBE_IO_ERROR;
+        if (result_out) {
+            result_out->status = TPP_ASSIST_PROBE_IO_ERROR;
+            tpp_assist_fill_probe_fail(&result_out->detail, TPP_LOG_ASSIST_PROBE_THREAD,
+                                       init_rc, 0U, 0U, 0U);
+        }
         return NULL;
     }
 
@@ -222,13 +255,10 @@ tpp_assist_t *tpp_assist_probe_evdev(const char *evdev_sysname,
             }
             return assist;
         }
-        if (probe_status_priority(st) > probe_status_priority(best_status)) {
-            best_status = st;
-            best_diag = diag;
-        }
+        tpp_assist_probe_pick_best(&best_status, &best_diag, st, &diag);
     }
 
-    assist_sinks_destroy(&assist->sinks);
+    tpp_assist_sinks_destroy(&assist->sinks);
     free(assist);
     if (result_out) {
         result_out->status = (uint32_t)best_status;
@@ -242,7 +272,7 @@ void tpp_assist_destroy(tpp_assist_t *assist) {
     if (assist->ops && assist->ops->destroy) {
         assist->ops->destroy(assist->impl);
     }
-    assist_sinks_destroy(&assist->sinks);
+    tpp_assist_sinks_destroy(&assist->sinks);
     free(assist);
 }
 

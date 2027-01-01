@@ -789,6 +789,16 @@ mod tests {
         assert!(detailed_err.to_string().contains("step=flock"));
         assert!(detailed_err.to_string().contains("errno=11"));
 
+        let mut alloc_raw = sample_raw;
+        alloc_raw.data.assist_probe.step = sys::TPP_LOG_ASSIST_PROBE_ALLOC;
+        alloc_raw.data.assist_probe.os_errno = 12;
+        let alloc_err = AssistProbeError::new(
+            AssistProbeErrorKind::IoError,
+            LogRecord::from_raw(alloc_raw),
+        );
+        assert!(alloc_err.to_string().contains("step=alloc"));
+        assert!(alloc_err.to_string().contains("errno=12"));
+
         let opts = AssistOptions::default();
         assert!(opts.is_valid());
         assert!(opts.allow_partial_reads);

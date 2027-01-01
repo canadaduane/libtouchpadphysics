@@ -192,38 +192,15 @@ static bool pixart_read_reg(int fd, uint8_t report_id, uint8_t bank, uint8_t add
     return true;
 }
 
-static tpp_log_record_t pixart_make_log(uint64_t t_ns, uint32_t level, uint32_t kind) {
-    tpp_log_record_t rec;
-    memset(&rec, 0, sizeof(rec));
-    rec.t_ns = t_ns;
-    rec.level = level;
-    rec.subsystem = TPP_LOG_SUBSYS_ASSIST;
-    rec.kind = kind;
-    rec.contact_id = TPP_LOG_CONTACT_ID_NONE;
-    return rec;
-}
-
-static void fill_probe_fail(tpp_log_record_t *diag_out,
-                            tpp_log_assist_probe_step_t step,
-                            int os_errno,
-                            uint32_t part_id,
-                            uint32_t rows,
-                            uint32_t cols) {
-    if (!diag_out) return;
-    *diag_out = pixart_make_log(0ULL, TPP_LOG_WARN, TPP_LOG_ASSIST_PROBE_FAIL);
-    diag_out->data.assist_probe.step = (uint32_t)step;
-    diag_out->data.assist_probe.os_errno = (int32_t)os_errno;
-    diag_out->data.assist_probe.part_id = part_id;
-    diag_out->data.assist_probe.rows = rows;
-    diag_out->data.assist_probe.cols = cols;
-}
-
 static bool pixart_probe_device_registers(int fd,
+                                          uint32_t *part_id_out,
                                           uint32_t *rows_out,
                                           uint32_t *cols_out,
+                                          tpp_assist_probe_status_t *err_status_out,
                                           tpp_log_record_t *diag_out) {
+    if (err_status_out) *err_status_out = TPP_ASSIST_PROBE_IO_ERROR;
     if (!try_lock_hidraw(fd, PIXART_PROBE_LOCK_ATTEMPTS, PIXART_PROBE_LOCK_SLEEP_NS)) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_FLOCK, errno, 0U, 0U, 0U);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_FLOCK, errno, 0U, 0U, 0U);
         return false;
     }
 
@@ -231,43 +208,47 @@ static bool pixart_probe_device_registers(int fd,
     uint8_t part_lo = 0U, part_hi = 0U, rows = 0U, cols = 0U;
     if (!pixart_read_reg(fd, TPP_PIXART_REPORT_HW_REG,
                          TPP_PIXART_HW_BANK_SYS, TPP_PIXART_HW_REG_PART_LO, &part_lo)) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_REG_READ, errno, 0U, 0U, 0U);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_REG_READ, errno, 0U, 0U, 0U);
         goto out;
     }
     if (!pixart_read_reg(fd, TPP_PIXART_REPORT_HW_REG,
                          TPP_PIXART_HW_BANK_SYS, TPP_PIXART_HW_REG_PART_HI, &part_hi)) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_REG_READ, errno, 0U, 0U, 0U);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_REG_READ, errno, 0U, 0U, 0U);
         goto out;
     }
+    uint16_t part_id = tpp_pixart_decode_u16_le(part_lo, part_hi);
     if (!pixart_read_reg(fd, TPP_PIXART_REPORT_USER_REG,
                          TPP_PIXART_USER_BANK_SYS, TPP_PIXART_USER_REG_ROWS, &rows)) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_REG_READ, errno, 0U, 0U, 0U);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_REG_READ, errno,
+                                   (uint32_t)part_id, 0U, 0U);
         goto out;
     }
     if (!pixart_read_reg(fd, TPP_PIXART_REPORT_USER_REG,
                          TPP_PIXART_USER_BANK_SYS, TPP_PIXART_USER_REG_COLS, &cols)) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_REG_READ, errno, 0U, 0U, 0U);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_REG_READ, errno,
+                                   (uint32_t)part_id, (uint32_t)rows, 0U);
         goto out;
     }
-    uint16_t part_id = tpp_pixart_decode_u16_le(part_lo, part_hi);
     if (!tpp_pixart_is_supported_part(part_id, (uint32_t)rows, (uint32_t)cols)) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_UNSUPPORTED_PART, 0,
-                        (uint32_t)part_id, (uint32_t)rows, (uint32_t)cols);
+        if (err_status_out) *err_status_out = TPP_ASSIST_PROBE_UNSUPPORTED;
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_UNSUPPORTED_PART, 0,
+                                   (uint32_t)part_id, (uint32_t)rows, (uint32_t)cols);
         goto out;
     }
     /* Configure SRAM dimensions once at open/resume so steady reads skip 0x0E/0x0F. */
     if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
                              TPP_PIXART_HW_REG_SRAM_COLS, (uint8_t)(cols - 1U))) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_SRAM_INIT, errno,
-                        (uint32_t)part_id, (uint32_t)rows, (uint32_t)cols);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_SRAM_INIT, errno,
+                                   (uint32_t)part_id, (uint32_t)rows, (uint32_t)cols);
         goto out;
     }
     if (!pixart_write_hw_reg(fd, TPP_PIXART_HW_BANK_SRAM,
                              TPP_PIXART_HW_REG_SRAM_ROWS, (uint8_t)(rows - 1U))) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_SRAM_INIT, errno,
-                        (uint32_t)part_id, (uint32_t)rows, (uint32_t)cols);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_SRAM_INIT, errno,
+                                   (uint32_t)part_id, (uint32_t)rows, (uint32_t)cols);
         goto out;
     }
+    if (part_id_out) *part_id_out = (uint32_t)part_id;
     *rows_out = (uint32_t)rows;
     *cols_out = (uint32_t)cols;
     ok = true;
@@ -278,6 +259,7 @@ out:
 }
 
 static int open_and_probe_hidraw(const char *hidraw_path,
+                                 uint32_t *part_id_out,
                                  uint32_t *rows_out,
                                  uint32_t *cols_out,
                                  tpp_assist_probe_status_t *err_status_out,
@@ -290,12 +272,12 @@ static int open_and_probe_hidraw(const char *hidraw_path,
                 ? TPP_ASSIST_PROBE_NO_PERMISSION
                 : TPP_ASSIST_PROBE_IO_ERROR;
         }
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_OPEN, saved_errno, 0U, 0U, 0U);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_OPEN, saved_errno, 0U, 0U, 0U);
         return -1;
     }
-    if (!pixart_probe_device_registers(fd, rows_out, cols_out, diag_out)) {
+    if (!pixart_probe_device_registers(fd, part_id_out, rows_out, cols_out,
+                                       err_status_out, diag_out)) {
         close(fd);
-        if (err_status_out) *err_status_out = TPP_ASSIST_PROBE_IO_ERROR;
         return -1;
     }
     return fd;
@@ -485,7 +467,7 @@ static void *pixart_worker_main(void *arg) {
         pthread_mutex_unlock(&px->mu);
 
         if (plan.is_reprobe) {
-            tpp_log_record_t rec = pixart_make_log(now_ns, TPP_LOG_DEBUG, TPP_LOG_ASSIST_REPROBE);
+            tpp_log_record_t rec = tpp_assist_make_log(now_ns, TPP_LOG_DEBUG, TPP_LOG_ASSIST_REPROBE);
             rec.data.assist_reprobe.elapsed_ns = plan.reprobe_elapsed_ns;
             tpp_assist_log_push(px->sinks, &rec);
         }
@@ -568,12 +550,12 @@ static void *pixart_worker_main(void *arg) {
                     signal_notify_fd(px->notify_fd);
                 }
                 if (was_in_backoff) {
-                    tpp_log_record_t brec = pixart_make_log(
+                    tpp_log_record_t brec = tpp_assist_make_log(
                         t_end, TPP_LOG_INFO, TPP_LOG_ASSIST_BACKOFF_CHANGED);
                     brec.data.assist_backoff.in_backoff = false;
                     pending_logs[n_pending_logs++] = brec;
                 }
-                tpp_log_record_t rrec = pixart_make_log(
+                tpp_log_record_t rrec = tpp_assist_make_log(
                     t_end,
                     tpp_pixart_read_ok_log_level(plan.n_targets, n_items),
                     TPP_LOG_ASSIST_READ_OK);
@@ -590,7 +572,7 @@ static void *pixart_worker_main(void *arg) {
                 uint64_t backoff_ns = (now_in_backoff && px->timing.backoff_until_ns > t_end)
                     ? (px->timing.backoff_until_ns - t_end) : 0ULL;
 
-                tpp_log_record_t erec = pixart_make_log(
+                tpp_log_record_t erec = tpp_assist_make_log(
                     t_end, TPP_LOG_WARN, TPP_LOG_ASSIST_READ_ERR);
                 erec.data.assist_read.duration_ns = dur_ns;
                 erec.data.assist_read.reason = err_reason;
@@ -602,7 +584,7 @@ static void *pixart_worker_main(void *arg) {
                 if (!was_in_backoff && now_in_backoff) {
                     /* Always wake compositor on backoff entry so it syncs latency -> 0. */
                     signal_notify_fd(px->notify_fd);
-                    tpp_log_record_t brec = pixart_make_log(
+                    tpp_log_record_t brec = tpp_assist_make_log(
                         t_end, TPP_LOG_WARN, TPP_LOG_ASSIST_BACKOFF_CHANGED);
                     brec.data.assist_backoff.backoff_ns = backoff_ns;
                     brec.data.assist_backoff.consecutive_errors = errs;
@@ -647,21 +629,24 @@ static void *pixart_probe_evdev(const char *evdev_sysname,
     bool cv_init = false;
     tpp_assist_probe_status_t err_status = TPP_ASSIST_PROBE_IO_ERROR;
 
-    uint32_t rows = 0U, cols = 0U;
-    fd = open_and_probe_hidraw(hidraw_path, &rows, &cols, &err_status, diag_out);
+    uint32_t part_id = 0U, rows = 0U, cols = 0U;
+    fd = open_and_probe_hidraw(hidraw_path, &part_id, &rows, &cols, &err_status, diag_out);
     if (fd < 0) {
         goto fail;
     }
 
     efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (efd < 0) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_EVENTFD, errno, 0U, rows, cols);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_EVENTFD, errno,
+                                   part_id, rows, cols);
         goto fail;
     }
 
     px = (pixart_linux_t *)calloc(1, sizeof(*px));
     if (!px) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_THREAD, errno, 0U, rows, cols);
+        int saved_errno = (errno != 0) ? errno : ENOMEM;
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_ALLOC, saved_errno,
+                                   part_id, rows, cols);
         goto fail;
     }
 
@@ -680,14 +665,16 @@ static void *pixart_probe_evdev(const char *evdev_sysname,
 
     int rc = pthread_mutex_init(&px->mu, NULL);
     if (rc != 0) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_THREAD, rc, 0U, rows, cols);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_THREAD, rc,
+                                   part_id, rows, cols);
         goto fail;
     }
     mu_init = true;
 
     rc = pthread_cond_init(&px->cv, NULL);
     if (rc != 0) {
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_THREAD, rc, 0U, rows, cols);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_THREAD, rc,
+                                   part_id, rows, cols);
         goto fail;
     }
     cv_init = true;
@@ -696,7 +683,8 @@ static void *pixart_probe_evdev(const char *evdev_sysname,
     rc = pthread_create(&px->worker, NULL, pixart_worker_main, px);
     if (rc != 0) {
         tpp_assist_sinks_set_notify_fd(sinks, -1);
-        fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_THREAD, rc, 0U, rows, cols);
+        tpp_assist_fill_probe_fail(diag_out, TPP_LOG_ASSIST_PROBE_THREAD, rc,
+                                   part_id, rows, cols);
         goto fail;
     }
     px->worker_started = true;
@@ -835,13 +823,13 @@ static void pixart_resume(void *impl) {
         uint32_t rows = 0U, cols = 0U;
         tpp_log_record_t resume_diag;
         memset(&resume_diag, 0, sizeof(resume_diag));
-        int fd = open_and_probe_hidraw(px->hidraw_path, &rows, &cols, NULL, &resume_diag);
+        int fd = open_and_probe_hidraw(px->hidraw_path, NULL, &rows, &cols, NULL, &resume_diag);
         if (fd >= 0) {
             px->hidraw_fd = fd;
             px->geom.rows = rows;
             px->geom.cols = cols;
         } else {
-            resume_err = pixart_make_log(
+            resume_err = tpp_assist_make_log(
                 monotonic_now_ns(), TPP_LOG_WARN, TPP_LOG_ASSIST_READ_ERR);
             resume_err.data.assist_read.reason = TPP_LOG_ASSIST_ERR_RESUME_OPEN_FAIL;
             resume_err.data.assist_read.os_errno = resume_diag.data.assist_probe.os_errno;

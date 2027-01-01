@@ -97,6 +97,7 @@ static inline const char *tpp_log_assist_probe_step_name(uint32_t step) {
     case TPP_LOG_ASSIST_PROBE_SRAM_INIT:        return "sram_init";
     case TPP_LOG_ASSIST_PROBE_EVENTFD:          return "eventfd";
     case TPP_LOG_ASSIST_PROBE_THREAD:           return "thread";
+    case TPP_LOG_ASSIST_PROBE_ALLOC:            return "alloc";
     default:                                    return "unknown";
     }
 }

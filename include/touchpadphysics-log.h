@@ -142,7 +142,8 @@ typedef enum {
     TPP_LOG_ASSIST_PROBE_UNSUPPORTED_PART = 4,
     TPP_LOG_ASSIST_PROBE_SRAM_INIT        = 5,
     TPP_LOG_ASSIST_PROBE_EVENTFD          = 6,
-    TPP_LOG_ASSIST_PROBE_THREAD           = 7
+    TPP_LOG_ASSIST_PROBE_THREAD           = 7,
+    TPP_LOG_ASSIST_PROBE_ALLOC            = 8
 } tpp_log_assist_probe_step_t;
 
 typedef enum {

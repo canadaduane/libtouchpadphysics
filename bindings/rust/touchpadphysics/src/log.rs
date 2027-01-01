@@ -207,6 +207,7 @@ c_str_enum! {
         SramInit = sys::TPP_LOG_ASSIST_PROBE_SRAM_INIT => "sram_init",
         Eventfd = sys::TPP_LOG_ASSIST_PROBE_EVENTFD => "eventfd",
         Thread = sys::TPP_LOG_ASSIST_PROBE_THREAD => "thread",
+        Alloc = sys::TPP_LOG_ASSIST_PROBE_ALLOC => "alloc",
     }
 }
 

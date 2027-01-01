@@ -281,7 +281,7 @@ static void flush_logs(tpp_engine_t *eng, tpp_assist_t *assist) {
 }
 ```
 
-On `tpp_assist_probe_evdev()` failure, pass a `tpp_assist_probe_result_t` (`sizeof(result)`) and format `result.detail` when `result.detail.kind != 0` to see the failing step (`open`, `flock`, `reg_read`, `unsupported_part`, `sram_init`, `eventfd`, or `thread`) and `errno`. When trace capture is enabled, call `tpp_assist_set_raw_capture(assist, true)` on attach and drain `tpp_assist_heatmap_frame_t` snapshots via `tpp_assist_drain_raw_frames()` right after `tpp_assist_drain_logs()`.
+On `tpp_assist_probe_evdev()` failure, pass a `tpp_assist_probe_result_t` (`sizeof(result)`) and format `result.detail` when `result.detail.kind != 0` to see the failing step (`open`, `flock`, `reg_read`, `unsupported_part`, `sram_init`, `eventfd`, `thread`, or `alloc`) and `errno`. When trace capture is enabled, call `tpp_assist_set_raw_capture(assist, true)` on attach and drain `tpp_assist_heatmap_frame_t` snapshots via `tpp_assist_drain_raw_frames()` right after `tpp_assist_drain_logs()`.
 
 ---
 

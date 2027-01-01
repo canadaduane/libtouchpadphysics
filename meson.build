@@ -177,6 +177,15 @@ if get_option('hardware_assist')
   )
   test('hardware_assist_timing_and_registry', test_assist_timing)
 
+  test_assist_internals = executable(
+    'test_assist_internals',
+    files('tests/test_assist_internals.c'),
+    include_directories : [inc_dir, hw_inc_dir, hw_src_dir],
+    link_with : [libtouchpadphysics_hardware.get_static_lib(), libtouchpadphysics.get_static_lib()],
+    dependencies : [m_dep, threads_dep],
+  )
+  test('hardware_assist_internals', test_assist_internals)
+
   test_pixart_protocol = executable(
     'test_pixart_protocol',
     files('tests/test_pixart_protocol.c'),

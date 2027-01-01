@@ -140,6 +140,7 @@ pub const TPP_LOG_ASSIST_PROBE_UNSUPPORTED_PART: u32 = 4;
 pub const TPP_LOG_ASSIST_PROBE_SRAM_INIT: u32 = 5;
 pub const TPP_LOG_ASSIST_PROBE_EVENTFD: u32 = 6;
 pub const TPP_LOG_ASSIST_PROBE_THREAD: u32 = 7;
+pub const TPP_LOG_ASSIST_PROBE_ALLOC: u32 = 8;
 
 pub const TPP_LOG_ASSIST_ERR_FLOCK_BUSY: u32 = 1;
 pub const TPP_LOG_ASSIST_ERR_IOCTL_FAIL: u32 = 2;
@@ -1249,6 +1250,7 @@ mod tests {
             rust_abi_u64!(TPP_LOG_ASSIST_PROBE_SRAM_INIT),
             rust_abi_u64!(TPP_LOG_ASSIST_PROBE_EVENTFD),
             rust_abi_u64!(TPP_LOG_ASSIST_PROBE_THREAD),
+            rust_abi_u64!(TPP_LOG_ASSIST_PROBE_ALLOC),
             rust_abi_u64!(TPP_LOG_ASSIST_ERR_FLOCK_BUSY),
             rust_abi_u64!(TPP_LOG_ASSIST_ERR_IOCTL_FAIL),
             rust_abi_u64!(TPP_LOG_ASSIST_ERR_UNPACK_FAIL),

@@ -33,12 +33,44 @@ typedef struct {
     tpp_assist_raw_ring_t raw_ring;
 } tpp_assist_sinks_t;
 
+static inline tpp_log_record_t tpp_assist_make_log(uint64_t t_ns, uint32_t level, uint32_t kind) {
+    tpp_log_record_t rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.t_ns = t_ns;
+    rec.level = level;
+    rec.subsystem = TPP_LOG_SUBSYS_ASSIST;
+    rec.kind = kind;
+    rec.contact_id = TPP_LOG_CONTACT_ID_NONE;
+    return rec;
+}
+
+static inline void tpp_assist_fill_probe_fail(tpp_log_record_t *diag_out,
+                                              tpp_log_assist_probe_step_t step,
+                                              int os_errno,
+                                              uint32_t part_id,
+                                              uint32_t rows,
+                                              uint32_t cols) {
+    if (!diag_out) return;
+    *diag_out = tpp_assist_make_log(0ULL, TPP_LOG_WARN, TPP_LOG_ASSIST_PROBE_FAIL);
+    diag_out->data.assist_probe.step = (uint32_t)step;
+    diag_out->data.assist_probe.os_errno = (int32_t)os_errno;
+    diag_out->data.assist_probe.part_id = part_id;
+    diag_out->data.assist_probe.rows = rows;
+    diag_out->data.assist_probe.cols = cols;
+}
+
+int tpp_assist_sinks_init(tpp_assist_sinks_t *sinks);
+void tpp_assist_sinks_destroy(tpp_assist_sinks_t *sinks);
 void tpp_assist_sinks_set_notify_fd(tpp_assist_sinks_t *sinks, int notify_fd);
 bool tpp_assist_raw_is_enabled(tpp_assist_sinks_t *sinks);
 void tpp_assist_sinks_push(tpp_assist_sinks_t *sinks,
                            const tpp_log_record_t *logs,
                            uint32_t n_logs,
                            const tpp_assist_heatmap_frame_t *raw_frame);
+void tpp_assist_probe_pick_best(tpp_assist_probe_status_t *best_status,
+                                tpp_log_record_t *best_diag,
+                                tpp_assist_probe_status_t cand_status,
+                                const tpp_log_record_t *cand_diag);
 
 static inline void tpp_assist_log_push(tpp_assist_sinks_t *sinks, const tpp_log_record_t *rec) {
     if (rec) {
