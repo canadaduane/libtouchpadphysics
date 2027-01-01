@@ -78,21 +78,20 @@ static int open_eintr(const char *path, int flags) {
     return fd;
 }
 
-static int ioctl_eintr(int fd, unsigned long req, void *arg) {
-    int rc;
-    do {
-        rc = ioctl(fd, req, arg);
-    } while (rc < 0 && errno == EINTR);
-    return rc;
-}
-
 static bool is_fatal_hid_errno(int err) {
     return err == ENODEV || err == EBADF || err == EACCES || err == EPERM;
 }
 
 static void sleep_ns(long ns) {
-    struct timespec req = { .tv_sec = 0, .tv_nsec = ns };
-    (void)nanosleep(&req, NULL);
+    if (ns <= 0L) return;
+    struct timespec req = {
+        .tv_sec = ns / 1000000000L,
+        .tv_nsec = ns % 1000000000L,
+    };
+    struct timespec rem = { 0, 0 };
+    while (nanosleep(&req, &rem) < 0 && errno == EINTR) {
+        req = rem;
+    }
 }
 
 /* Advisory lock serializing Report 0x42/0x43/0x41 sequences across hidraw openers.
@@ -126,13 +125,22 @@ static void unlock_hidraw(int fd) {
 
 static bool hid_set_feature(int fd, const uint8_t *buf, size_t len) {
     uint8_t tmp[TPP_PIXART_BURST_REPORT_LEN];
-    if (len == 0U || len > sizeof(tmp)) return false;
+    if (!buf || len == 0U || len > sizeof(tmp)) {
+        errno = EINVAL;
+        return false;
+    }
     for (int attempt = 0; attempt < PIXART_IOCTL_RETRIES; attempt++) {
-        memcpy(tmp, buf, len);
-        if (ioctl_eintr(fd, HIDIOCSFEATURE(len), tmp) >= 0) {
+        int rc;
+        do {
+            memcpy(tmp, buf, len);
+            rc = ioctl(fd, HIDIOCSFEATURE(len), tmp);
+        } while (rc < 0 && errno == EINTR);
+        if (rc >= (int)len) {
             return true;
         }
-        if (is_fatal_hid_errno(errno)) {
+        if (rc >= 0) {
+            errno = EIO;
+        } else if (is_fatal_hid_errno(errno)) {
             return false;
         }
         if (attempt + 1 < PIXART_IOCTL_RETRIES) {
@@ -143,14 +151,23 @@ static bool hid_set_feature(int fd, const uint8_t *buf, size_t len) {
 }
 
 static bool hid_get_feature(int fd, uint8_t report_id, uint8_t *buf, size_t len) {
-    if (len == 0U) return false;
+    if (!buf || len == 0U || len > TPP_PIXART_BURST_REPORT_LEN) {
+        errno = EINVAL;
+        return false;
+    }
     for (int attempt = 0; attempt < PIXART_IOCTL_RETRIES; attempt++) {
-        memset(buf, 0, len);
-        buf[0] = report_id;
-        if (ioctl_eintr(fd, HIDIOCGFEATURE(len), buf) >= 0) {
+        int rc;
+        do {
+            memset(buf, 0, len);
+            buf[0] = report_id;
+            rc = ioctl(fd, HIDIOCGFEATURE(len), buf);
+        } while (rc < 0 && errno == EINTR);
+        if (rc >= (int)len) {
             return true;
         }
-        if (is_fatal_hid_errno(errno)) {
+        if (rc >= 0) {
+            errno = EIO;
+        } else if (is_fatal_hid_errno(errno)) {
             return false;
         }
         if (attempt + 1 < PIXART_IOCTL_RETRIES) {
