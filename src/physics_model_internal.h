@@ -304,8 +304,6 @@ typedef struct {
     tpp_gesture_fsm_t gesture;
     tpp_multifinger_drag_fsm_t multifinger_drag;
     tpp_log_ring_t *log;
-    int32_t pre_logged_palm_ids[TPP_MAX_CONTACTS];
-    int n_pre_logged_palm_ids;
 } tpp_model_t;
 
 /* FFI size helpers used by optional tools/replay_traces.py. */
@@ -343,6 +341,14 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                              const tpp_contact_t *contacts,
                              int n_contacts,
                              tpp_model_output_t *out);
+
+void tpp_model_feed_frame_hw_ex(tpp_model_t *model,
+                                uint64_t t_ns,
+                                uint64_t hw_t_ns,
+                                const tpp_contact_t *contacts,
+                                int n_contacts,
+                                uint32_t pre_logged_palm_mask,
+                                tpp_model_output_t *out);
 
 void tpp_model_notify_click(tpp_model_t *model, uint64_t t_ns, bool pressed);
 void tpp_model_step_momentum(tpp_model_t *model, uint64_t now_ns, tpp_model_output_t *out);

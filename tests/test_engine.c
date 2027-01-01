@@ -4178,11 +4178,98 @@ static void test_core_fsm_structured_log_events(void) {
     tpp_engine_destroy(eng);
 }
 
+static void test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id(void) {
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    cfg.tap_drag = false;
+    tpp_engine_t *eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+    tpp_engine_set_telemetry_latency(eng, 40000000ULL, 10000000ULL);
+    tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS);
+
+    /* 1. Trigger 15 lifted-contact async palms (> TPP_MAX_CONTACTS == 10). */
+    uint64_t t = 1000000000ULL;
+    tpp_event_batch_t batch;
+    tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
+    uint32_t dropped = 0U;
+    for (int32_t cid = 1; cid <= 15; cid++) {
+        tpp_contact_t c = tpp_make_contact(cid, TPP_CONTACT_MAKE_TOUCH, 50.0, 35.0, 0.5);
+        c.flags = 0U;
+        tpp_push_contacts(eng, t, t, &c, 1);
+        tpp_push_contacts(eng, t + 10000000ULL, t + 10000000ULL, NULL, 0);
+        tick_vsync_at(eng, t + 25000000ULL);
+
+        tpp_contact_telemetry_t tel;
+        memset(&tel, 0, sizeof(tel));
+        tel.contact_id = cid;
+        tel.sample_time_ns = t + 30000000ULL;
+        tel.flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
+        tel.major_mm = 26.0;
+        tel.minor_mm = 18.0;
+        tel.pressure = 0.4;
+        tpp_push_contact_telemetry(eng, &tel, 1, &batch);
+        (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+        t += 100000000ULL;
+    }
+
+    /* 2. A 16th contact rejected pre-VSync must still emit exactly 1 PALM_LOCKED (no duplicate). */
+    tpp_contact_t live = tpp_make_contact(16, TPP_CONTACT_MAKE_TOUCH, 52.0, 35.0, 0.5);
+    live.flags = 0U;
+    tpp_push_contacts(eng, t, t, &live, 1);
+
+    tpp_contact_telemetry_t tel16;
+    memset(&tel16, 0, sizeof(tel16));
+    tel16.contact_id = 16;
+    tel16.sample_time_ns = t + 3000000ULL;
+    tel16.flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
+    tel16.major_mm = 28.0;
+    tel16.minor_mm = 19.0;
+    tel16.pressure = 0.5;
+    tpp_push_contact_telemetry(eng, &tel16, 1, &batch);
+    tick_vsync_at(eng, t + 16000000ULL);
+
+    uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    int palm_logs = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 16) {
+            palm_logs++;
+            TPP_CHECK(recs[i].data.palm.from_async_telemetry);
+        }
+    }
+    TPP_CHECK_EQ_I64(palm_logs, 1);
+
+    /* Lift cid=16, then reuse cid=1 with native FW_PALM -> must still emit PALM_LOCKED. */
+    t += 50000000ULL;
+    tpp_push_contacts(eng, t, t, NULL, 0);
+    tick_vsync_at(eng, t + 16000000ULL);
+    (void)tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+
+    t += 50000000ULL;
+    tpp_contact_t reused = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 50.0, 35.0, 0.5);
+    reused.flags = TPP_CONTACT_FW_PALM;
+    tpp_push_contacts(eng, t, t, &reused, 1);
+    tick_vsync_at(eng, t + 16000000ULL);
+
+    n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    int reused_logs = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 1) {
+            reused_logs++;
+            TPP_CHECK(!recs[i].data.palm.from_async_telemetry);
+            TPP_CHECK_EQ_U64(recs[i].data.palm.reason, TPP_LOG_PALM_REASON_FW_PALM);
+        }
+    }
+    TPP_CHECK_EQ_I64(reused_logs, 1);
+
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
     TPP_RUN_TEST(test_log_ring_filter_overflow_reset_and_formatter);
     TPP_RUN_TEST(test_core_fsm_structured_log_events);
+    TPP_RUN_TEST(test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id);
     TPP_RUN_TEST(test_scroll_friction_hot_reload);
     TPP_RUN_TEST(test_pinch_lifecycle_coalescing_and_cancellation);
     TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);

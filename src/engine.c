@@ -35,6 +35,7 @@ typedef struct {
     bool has_touchdown_pos;
     bool verified;
     bool palm_rejected;
+    bool palm_logged;
 } tpp_telemetry_cache_entry_t;
 
 typedef enum {
@@ -704,15 +705,25 @@ static int enrich_contacts_from_telemetry(tpp_engine_t *engine,
                                           uint64_t t_ns,
                                           const tpp_contact_t *contacts,
                                           int n_contacts,
-                                          tpp_contact_t *out_enriched) {
+                                          tpp_contact_t *out_enriched,
+                                          uint32_t *pre_logged_palm_mask_out) {
+    _Static_assert(TPP_MAX_CONTACTS <= 32, "pre_logged_palm_mask assumes <= 32 contacts");
+    if (pre_logged_palm_mask_out) *pre_logged_palm_mask_out = 0U;
     if (!contacts || n_contacts <= 0) return 0;
     if (n_contacts > TPP_MAX_CONTACTS) n_contacts = TPP_MAX_CONTACTS;
 
+    uint32_t pre_logged_mask = 0U;
     for (int i = 0; i < n_contacts; i++) {
         out_enriched[i] = contacts[i];
         if (!tpp_contact_is_valid_touch(&out_enriched[i])) continue;
         tpp_telemetry_cache_entry_t *entry =
             telemetry_cache_get_or_alloc(engine, out_enriched[i].id, t_ns);
+        if (entry->palm_logged) {
+            if (!tpp_model_has_contact(&engine->model, out_enriched[i].id)) {
+                pre_logged_mask |= (1U << (unsigned)i);
+            }
+            entry->palm_logged = false;
+        }
         if (contact_has_native_verify(&out_enriched[i])) {
             entry->verified = true;
         }
@@ -738,6 +749,7 @@ static int enrich_contacts_from_telemetry(tpp_engine_t *engine,
             }
         }
     }
+    if (pre_logged_palm_mask_out) *pre_logged_palm_mask_out = pre_logged_mask;
     return n_contacts;
 }
 
@@ -767,14 +779,17 @@ static void feed_contact_frame(tpp_engine_t *engine,
     engine->prev_fed_n_contacts = n_contacts;
 
     tpp_contact_t enriched[TPP_MAX_CONTACTS];
+    uint32_t pre_logged_palm_mask = 0U;
     int use_n = engine->dwt_suppressed
         ? 0
-        : enrich_contacts_from_telemetry(engine, t_ns, contacts, n_contacts, enriched);
+        : enrich_contacts_from_telemetry(engine, t_ns, contacts, n_contacts,
+                                         enriched, &pre_logged_palm_mask);
     const tpp_contact_t *use_contacts = (use_n > 0) ? enriched : NULL;
 
     bool had_momentum_before = tpp_model_in_momentum(&engine->model);
     tpp_model_output_t model_out;
-    tpp_model_feed_frame_hw(&engine->model, t_ns, hw_t_ns, use_contacts, use_n, &model_out);
+    tpp_model_feed_frame_hw_ex(&engine->model, t_ns, hw_t_ns, use_contacts, use_n,
+                               pre_logged_palm_mask, &model_out);
 
     bool touch_caught = had_momentum_before && !tpp_model_in_momentum(&engine->model);
     bool cancelled_by_gate = false;
@@ -1485,6 +1500,7 @@ bool tpp_push_contact_telemetry(tpp_engine_t *engine,
                 rec.data.palm.reason = (uint16_t)palm_reason;
                 rec.data.palm.from_async_telemetry = true;
                 tpp_log_ring_push(&engine->log, &rec);
+                entry->palm_logged = true;
             }
             tpp_model_mark_contact_palm_locked(&engine->model, it->contact_id);
         } else if (!was_verified && !was_palm_rejected &&

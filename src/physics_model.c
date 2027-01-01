@@ -890,6 +890,7 @@ typedef struct {
     double touch_x_mm;
     double touch_y_mm;
     bool palm_locked;
+    bool palm_pre_logged;
     uint32_t palm_reason;
     bool in_side_margin;
     bool in_bottom_strip;
@@ -1033,20 +1034,6 @@ static tpp_vec2_t contact_smoother_step(const tpp_pad_geometry_t *geom,
     return out;
 }
 
-static bool consume_pre_logged_palm(int32_t *ids, int *n_ids, int32_t contact_id) {
-    if (!ids || !n_ids || *n_ids <= 0) return false;
-    for (int i = 0; i < *n_ids; i++) {
-        if (ids[i] == contact_id) {
-            for (int j = i + 1; j < *n_ids; j++) {
-                ids[j - 1] = ids[j];
-            }
-            (*n_ids)--;
-            return true;
-        }
-    }
-    return false;
-}
-
 static void contact_tracker_update(const tpp_pad_geometry_t *geom,
                                    const tpp_palm_params_t *palm,
                                    const tpp_smooth_params_t *smooth,
@@ -1060,8 +1047,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
                                    const tpp_contact_t *contacts,
                                    int n_contacts,
                                    tpp_log_ring_t *log,
-                                   int32_t *pre_logged_palm_ids,
-                                   int *n_pre_logged_palm_ids,
+                                   uint32_t pre_logged_palm_mask,
                                    tpp_tracked_contact_t *eligible_out,
                                    int *n_eligible_out) {
     double strip_h = tpp_bottom_strip_height_mm(geom->height_mm);
@@ -1092,6 +1078,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
                                                            ctx->contact.major_mm,
                                                            ctx->contact.pressure);
         ctx->palm_locked = (ctx->prev_role == TPP_ROLE_PALM_LOCKED) || (ctx->palm_reason != 0U);
+        ctx->palm_pre_logged = (i < 32) && ((pre_logged_palm_mask & (1U << (unsigned)i)) != 0U);
         ctx->in_side_margin = is_in_side_palm_margin(geom, palm, &ctx->contact);
         ctx->in_bottom_strip = (strip_h > 0.0 && ctx->contact.y_mm <= strip_h);
         ctx->in_right_scroll = edge_scroll_enabled &&
@@ -1244,9 +1231,7 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         }
 
         if (slot.role == TPP_ROLE_PALM_LOCKED && ctx->prev_role != TPP_ROLE_PALM_LOCKED) {
-            bool already_logged =
-                consume_pre_logged_palm(pre_logged_palm_ids, n_pre_logged_palm_ids, slot.id);
-            if (!already_logged &&
+            if (!ctx->palm_pre_logged &&
                 tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS)) {
                 tpp_log_record_t rec = tpp_log_make_record(
                     t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS, TPP_LOG_PALM_LOCKED, slot.id);
@@ -3145,12 +3130,13 @@ void tpp_model_notify_click(tpp_model_t *model, uint64_t t_ns, bool pressed) {
     }
 }
 
-void tpp_model_feed_frame_hw(tpp_model_t *model,
-                             uint64_t t_ns,
-                             uint64_t hw_t_ns,
-                             const tpp_contact_t *contacts,
-                             int n_contacts,
-                             tpp_model_output_t *out) {
+void tpp_model_feed_frame_hw_ex(tpp_model_t *model,
+                                uint64_t t_ns,
+                                uint64_t hw_t_ns,
+                                const tpp_contact_t *contacts,
+                                int n_contacts,
+                                uint32_t pre_logged_palm_mask,
+                                tpp_model_output_t *out) {
     if (!model || !out) return;
     if (!contacts || n_contacts < 0) n_contacts = 0;
     memset(out, 0, sizeof(*out));
@@ -3165,7 +3151,7 @@ void tpp_model_feed_frame_hw(tpp_model_t *model,
                            model->scroll_method, model->bottom_button_areas,
                            scroll_active, allow_new_resting_thumb,
                            &model->contacts, t_ns, hw_t_ns, contacts, n_contacts,
-                           model->log, model->pre_logged_palm_ids, &model->n_pre_logged_palm_ids,
+                           model->log, pre_logged_palm_mask,
                            eligible, &n_eligible);
     drop_unpaired_edge_scroll(eligible, &n_eligible);
 
@@ -3585,17 +3571,16 @@ void tpp_model_mark_contact_palm_locked(tpp_model_t *model, int32_t contact_id) 
     int idx = find_slot(&model->contacts, contact_id);
     if (idx >= 0) {
         model->contacts.slots[idx].role = TPP_ROLE_PALM_LOCKED;
-        return;
     }
-    /* Contact has not reached contact_tracker_update yet; remember so its first frame
-     * does not emit a duplicate FW_PALM log after async telemetry already logged it.
-     */
-    for (int i = 0; i < model->n_pre_logged_palm_ids; i++) {
-        if (model->pre_logged_palm_ids[i] == contact_id) return;
-    }
-    if (model->n_pre_logged_palm_ids < TPP_MAX_CONTACTS) {
-        model->pre_logged_palm_ids[model->n_pre_logged_palm_ids++] = contact_id;
-    }
+}
+
+void tpp_model_feed_frame_hw(tpp_model_t *model,
+                             uint64_t t_ns,
+                             uint64_t hw_t_ns,
+                             const tpp_contact_t *contacts,
+                             int n_contacts,
+                             tpp_model_output_t *out) {
+    tpp_model_feed_frame_hw_ex(model, t_ns, hw_t_ns, contacts, n_contacts, 0U, out);
 }
 
 bool tpp_model_has_contact(const tpp_model_t *model, int32_t contact_id) {
