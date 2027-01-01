@@ -3305,9 +3305,229 @@ static void test_physics_model_standalone_log_records(void) {
     TPP_CHECK_EQ_I64(thumb_cleared, 1);
 }
 
+static void test_palm_edge_and_thumb_log_metrics_are_flag_gated(void) {
+    tpp_model_t model;
+    tpp_log_ring_t ring;
+    tpp_log_ring_init(&ring);
+    tpp_log_ring_set_filter(&ring, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
+
+    tpp_model_init(&model, 120.0, 80.0, true, NULL);
+    tpp_model_set_log(&model, &ring);
+
+    tpp_model_output_t out;
+    /* 1. SIZE-only palm with NAN in unflagged major_mm and pressure logs size and 0.0 pressure. */
+    tpp_contact_t size_palm = tpp_make_contact(1, TPP_CONTACT_MAKE_TOUCH, 60.0, 40.0, 2.5);
+    size_palm.flags = TPP_CONTACT_HAS_SIZE;
+    size_palm.major_mm = NAN;
+    size_palm.pressure = NAN;
+    tpp_model_feed_frame_hw(&model, 1000000000ULL, 10000000ULL, &size_palm, 1, &out);
+    tpp_model_feed_frame_hw(&model, 1010000000ULL, 20000000ULL, NULL, 0, &out);
+
+    /* 2. Edge palm with no metric flags and NAN fields logs 0.0 major_mm and 0.0 pressure. */
+    tpp_contact_t edge_noflags = tpp_make_contact(2, TPP_CONTACT_MAKE_TOUCH, 4.0, 40.0, 0.5);
+    edge_noflags.flags = 0U;
+    edge_noflags.major_mm = NAN;
+    edge_noflags.pressure = NAN;
+    tpp_model_feed_frame_hw(&model, 1020000000ULL, 30000000ULL, &edge_noflags, 1, &out);
+    tpp_model_feed_frame_hw(&model, 1030000000ULL, 40000000ULL, NULL, 0, &out);
+
+    /* 3. Edge palm with HAS_SIZE only logs size into major_mm and 0.0 pressure. */
+    tpp_contact_t edge_size = tpp_make_contact(3, TPP_CONTACT_MAKE_TOUCH, 4.0, 40.0, 0.75);
+    edge_size.flags = TPP_CONTACT_HAS_SIZE;
+    edge_size.major_mm = NAN;
+    edge_size.pressure = NAN;
+    tpp_model_feed_frame_hw(&model, 1040000000ULL, 50000000ULL, &edge_size, 1, &out);
+    tpp_model_feed_frame_hw(&model, 1050000000ULL, 60000000ULL, NULL, 0, &out);
+
+    /* 4. Resting thumb with ELLIPSE + PRESSURE logs both finite metrics. */
+    tpp_contact_t thumb_flagged[2] = {
+        tpp_make_contact(4, TPP_CONTACT_MAKE_TOUCH, 60.0, 50.0, 0.5),
+        tpp_make_contact(5, TPP_CONTACT_MAKE_TOUCH, 62.0, 5.0, 0.5),
+    };
+    thumb_flagged[1].flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
+    thumb_flagged[1].major_mm = 14.0;
+    thumb_flagged[1].minor_mm = 10.0;
+    thumb_flagged[1].pressure = 0.42;
+    tpp_model_feed_frame_hw(&model, 1060000000ULL, 70000000ULL, thumb_flagged, 2, &out);
+    tpp_model_feed_frame_hw(&model, 1070000000ULL, 80000000ULL, NULL, 0, &out);
+
+    /* 5. Resting thumb with no flags and NAN fields logs 0.0 for both metrics. */
+    tpp_contact_t thumb_unflagged[2] = {
+        tpp_make_contact(6, TPP_CONTACT_MAKE_TOUCH, 60.0, 50.0, 0.5),
+        tpp_make_contact(7, TPP_CONTACT_MAKE_TOUCH, 62.0, 5.0, 0.5),
+    };
+    thumb_unflagged[1].flags = 0U;
+    thumb_unflagged[1].major_mm = NAN;
+    thumb_unflagged[1].pressure = NAN;
+    tpp_model_feed_frame_hw(&model, 1080000000ULL, 90000000ULL, thumb_unflagged, 2, &out);
+
+    tpp_log_record_t recs[32];
+    uint32_t dropped = 0U;
+    uint32_t n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+
+    int saw_size_palm = 0;
+    int saw_edge_noflags = 0;
+    int saw_edge_size = 0;
+    int saw_thumb_flagged = 0;
+    int saw_thumb_unflagged = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 1) {
+            saw_size_palm++;
+            TPP_CHECK_EQ_U64(recs[i].data.palm.reason, TPP_LOG_PALM_REASON_SIZE);
+            TPP_CHECK(isfinite(recs[i].data.palm.major_mm));
+            TPP_CHECK(isfinite(recs[i].data.palm.pressure));
+            TPP_CHECK_NEAR(recs[i].data.palm.major_mm, 2.5, 1e-9);
+            TPP_CHECK_NEAR(recs[i].data.palm.pressure, 0.0, 1e-9);
+        } else if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 2) {
+            saw_edge_noflags++;
+            TPP_CHECK_EQ_U64(recs[i].data.palm.reason, TPP_LOG_PALM_REASON_EDGE);
+            TPP_CHECK(isfinite(recs[i].data.palm.major_mm));
+            TPP_CHECK(isfinite(recs[i].data.palm.pressure));
+            TPP_CHECK_NEAR(recs[i].data.palm.major_mm, 0.0, 1e-9);
+            TPP_CHECK_NEAR(recs[i].data.palm.pressure, 0.0, 1e-9);
+        } else if (recs[i].kind == TPP_LOG_PALM_LOCKED && recs[i].contact_id == 3) {
+            saw_edge_size++;
+            TPP_CHECK_EQ_U64(recs[i].data.palm.reason, TPP_LOG_PALM_REASON_EDGE);
+            TPP_CHECK_NEAR(recs[i].data.palm.major_mm, 0.75, 1e-9);
+            TPP_CHECK_NEAR(recs[i].data.palm.pressure, 0.0, 1e-9);
+        } else if (recs[i].kind == TPP_LOG_THUMB_SUPPRESSED && recs[i].contact_id == 5) {
+            saw_thumb_flagged++;
+            TPP_CHECK_NEAR(recs[i].data.palm.major_mm, 14.0, 1e-9);
+            TPP_CHECK_NEAR(recs[i].data.palm.pressure, 0.42, 1e-9);
+        } else if (recs[i].kind == TPP_LOG_THUMB_SUPPRESSED && recs[i].contact_id == 7) {
+            saw_thumb_unflagged++;
+            TPP_CHECK(isfinite(recs[i].data.palm.major_mm));
+            TPP_CHECK(isfinite(recs[i].data.palm.pressure));
+            TPP_CHECK_NEAR(recs[i].data.palm.major_mm, 0.0, 1e-9);
+            TPP_CHECK_NEAR(recs[i].data.palm.pressure, 0.0, 1e-9);
+        }
+    }
+    TPP_CHECK_EQ_I64(saw_size_palm, 1);
+    TPP_CHECK_EQ_I64(saw_edge_noflags, 1);
+    TPP_CHECK_EQ_I64(saw_edge_size, 1);
+    TPP_CHECK_EQ_I64(saw_thumb_flagged, 1);
+    TPP_CHECK_EQ_I64(saw_thumb_unflagged, 1);
+}
+
+static void test_mode_resets_emit_mode_changed(void) {
+    tpp_model_t model;
+    tpp_log_ring_t ring;
+    tpp_log_ring_init(&ring);
+    tpp_log_ring_set_filter(&ring, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_ALL);
+
+    tpp_model_init(&model, 120.0, 80.0, true, NULL);
+    tpp_model_set_log(&model, &ring);
+
+    tpp_model_output_t out;
+    tpp_log_record_t recs[32];
+    uint32_t dropped = 0U;
+
+    /* 1. Cancel scroll emits MODE_CHANGED TWO_FINGER -> IDLE. */
+    uint64_t t = 1000000000ULL;
+    for (int k = 0; k < 6; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(1, st, 45.0, 30.0 + (double)k * 1.5, 0.6),
+            tpp_make_contact(2, st, 63.0, 30.0 + (double)k * 1.5, 0.6),
+        };
+        tpp_model_feed_frame_hw(&model, t, t, cs, 2, &out);
+        t += 8000000ULL;
+    }
+    TPP_CHECK(tpp_model_scroll_active(&model));
+    (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+
+    tpp_model_cancel_scroll(&model);
+    uint32_t n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    int scroll_mode_reset = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
+            recs[i].data.state_change.from_state == TPP_LOG_MODE_TWO_FINGER &&
+            recs[i].data.state_change.to_state == TPP_LOG_MODE_IDLE) {
+            scroll_mode_reset++;
+        }
+    }
+    TPP_CHECK_EQ_I64(scroll_mode_reset, 1);
+
+    /* 2. Cancel pinch emits MODE_CHANGED TWO_FINGER -> IDLE. */
+    tpp_model_feed_frame_hw(&model, t, t, NULL, 0, &out);
+    t += 8000000ULL;
+    for (int k = 0; k < 6; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[2] = {
+            tpp_make_contact(3, st, 45.0 - (double)k * 1.5, 40.0, 0.6),
+            tpp_make_contact(4, st, 65.0 + (double)k * 1.5, 40.0, 0.6),
+        };
+        tpp_model_feed_frame_hw(&model, t, t, cs, 2, &out);
+        t += 8000000ULL;
+    }
+    TPP_CHECK(tpp_model_pinch_active(&model));
+    (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+
+    tpp_model_cancel_pinch(&model);
+    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    int pinch_mode_reset = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
+            recs[i].data.state_change.from_state == TPP_LOG_MODE_TWO_FINGER &&
+            recs[i].data.state_change.to_state == TPP_LOG_MODE_IDLE) {
+            pinch_mode_reset++;
+        }
+    }
+    TPP_CHECK_EQ_I64(pinch_mode_reset, 1);
+
+    /* 3. Multifinger drag lift-debounce timeout emits MF_DRAG_STATE before MODE_CHANGED -> IDLE. */
+    tpp_model_feed_frame_hw(&model, t, t, NULL, 0, &out);
+    t += 8000000ULL;
+    tpp_model_set_multifinger_drag(&model, TPP_MULTIFINGER_DRAG_3_FINGERS, 0.0, false);
+    for (int k = 0; k < 6; k++) {
+        tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
+        tpp_contact_t cs[3] = {
+            tpp_make_contact(10, st, 40.0 + (double)k * 1.0, 40.0, 0.6),
+            tpp_make_contact(11, st, 55.0 + (double)k * 1.0, 40.0, 0.6),
+            tpp_make_contact(12, st, 70.0 + (double)k * 1.0, 40.0, 0.6),
+        };
+        tpp_model_feed_frame_hw(&model, t, t, cs, 3, &out);
+        t += 8000000ULL;
+    }
+    /* Drop to 1 finger -> enters LIFT_DEBOUNCE while still in MULTIFINGER_DRAG mode. */
+    tpp_contact_t one = tpp_make_contact(10, TPP_CONTACT_TOUCHING, 45.0, 40.0, 0.6);
+    tpp_model_feed_frame_hw(&model, t, t, &one, 1, &out);
+    TPP_CHECK(tpp_model_multifinger_drag_needs_tick(&model));
+    (void)tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+
+    uint64_t t_timeout = t + 50000000ULL;
+    tpp_multifinger_drag_event_t ev = tpp_model_step_multifinger_drag(&model, t_timeout);
+    TPP_CHECK_EQ_I64(ev, TPP_MULTIFINGER_DRAG_EVENT_END_CONSUME_TOUCH);
+
+    n = tpp_log_ring_drain(&ring, recs, 32U, &dropped);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    int mf_idx = -1;
+    int mode_idx = -1;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_MULTIFINGER_DRAG_STATE &&
+            recs[i].data.state_change.from_state == TPP_LOG_MF_DRAG_LIFT_DEBOUNCE &&
+            recs[i].data.state_change.to_state == TPP_LOG_MF_DRAG_IDLE) {
+            mf_idx = (int)i;
+            TPP_CHECK_EQ_U64(recs[i].t_ns, t_timeout);
+        } else if (recs[i].kind == TPP_LOG_MODE_CHANGED &&
+                   recs[i].data.state_change.from_state == TPP_LOG_MODE_MULTIFINGER_DRAG &&
+                   recs[i].data.state_change.to_state == TPP_LOG_MODE_IDLE) {
+            mode_idx = (int)i;
+            TPP_CHECK_EQ_U64(recs[i].t_ns, t_timeout);
+        }
+    }
+    TPP_CHECK(mf_idx >= 0);
+    TPP_CHECK(mode_idx > mf_idx);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_bottom_strip_and_contact_predicates);
     TPP_RUN_TEST(test_physics_model_standalone_log_records);
+    TPP_RUN_TEST(test_palm_edge_and_thumb_log_metrics_are_flag_gated);
+    TPP_RUN_TEST(test_mode_resets_emit_mode_changed);
     TPP_RUN_TEST(test_model_init_invalid_params_and_duplicate_gesture_ids);
     TPP_RUN_TEST(test_scroll_friction_smoothing_invariants);
     TPP_RUN_TEST(test_params_validate);

@@ -549,6 +549,48 @@ static uint32_t map_log_mode(tpp_mode_t mode) {
     return TPP_LOG_MODE_IDLE;
 }
 
+static void model_set_mode(tpp_model_t *model,
+                           uint64_t t_ns,
+                           tpp_mode_t next_mode,
+                           int32_t fingers) {
+    tpp_mode_t prev_mode = model->mode;
+    model->mode = next_mode;
+    if (prev_mode != next_mode &&
+        tpp_log_ring_enabled(model->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL)) {
+        tpp_log_record_t rec = tpp_log_make_record(
+            t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL,
+            TPP_LOG_MODE_CHANGED, TPP_LOG_CONTACT_ID_NONE);
+        rec.data.state_change.from_state = map_log_mode(prev_mode);
+        rec.data.state_change.to_state = map_log_mode(next_mode);
+        rec.data.state_change.fingers = fingers;
+        tpp_log_ring_push(model->log, &rec);
+    }
+}
+
+static void log_contact_palm(tpp_log_ring_t *log,
+                             uint64_t t_ns,
+                             uint32_t kind,
+                             const tpp_contact_t *contact,
+                             uint32_t reason) {
+    if (!tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS)) return;
+    tpp_log_record_t rec = tpp_log_make_record(
+        t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS, kind, contact->id);
+    rec.data.palm.x_mm = contact->x_mm;
+    rec.data.palm.y_mm = contact->y_mm;
+    if ((contact->flags & TPP_CONTACT_HAS_ELLIPSE) != 0U && isfinite(contact->major_mm)) {
+        rec.data.palm.major_mm = contact->major_mm;
+    } else if ((contact->flags & TPP_CONTACT_HAS_SIZE) != 0U && isfinite(contact->size)) {
+        rec.data.palm.major_mm = contact->size;
+    }
+    if ((contact->flags & TPP_CONTACT_HAS_PRESSURE) != 0U && isfinite(contact->pressure)) {
+        rec.data.palm.pressure = contact->pressure;
+    }
+    rec.data.palm.flags = contact->flags;
+    rec.data.palm.reason = (uint16_t)reason;
+    rec.data.palm.from_async_telemetry = false;
+    tpp_log_ring_push(log, &rec);
+}
+
 static uint32_t map_log_multifinger_drag_state(tpp_multifinger_drag_state_t state) {
     switch (state) {
     case TPP_MULTIFINGER_DRAG_STATE_IDLE:          return TPP_LOG_MF_DRAG_IDLE;
@@ -681,10 +723,6 @@ static void multifinger_drag_set_state(tpp_model_t *model,
     tpp_multifinger_drag_state_t prev_state = model->multifinger_drag.state;
     memset(&model->multifinger_drag, 0, sizeof(model->multifinger_drag));
     model->multifinger_drag.state = next_state;
-    if (!multifinger_drag_owns_contacts(next_state) &&
-        model->mode == TPP_MODE_MULTIFINGER_DRAG) {
-        model->mode = TPP_MODE_IDLE;
-    }
     if (prev_state != next_state &&
         tpp_log_ring_enabled(model->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_GESTURE)) {
         tpp_log_record_t rec = tpp_log_make_record(
@@ -694,6 +732,10 @@ static void multifinger_drag_set_state(tpp_model_t *model,
         rec.data.state_change.to_state = map_log_multifinger_drag_state(next_state);
         rec.data.state_change.fingers = fingers;
         tpp_log_ring_push(model->log, &rec);
+    }
+    if (!multifinger_drag_owns_contacts(next_state) &&
+        model->mode == TPP_MODE_MULTIFINGER_DRAG) {
+        model_set_mode(model, t_ns, TPP_MODE_IDLE, fingers);
     }
 }
 
@@ -1231,44 +1273,15 @@ static void contact_tracker_update(const tpp_pad_geometry_t *geom,
         }
 
         if (slot.role == TPP_ROLE_PALM_LOCKED && ctx->prev_role != TPP_ROLE_PALM_LOCKED) {
-            if (!ctx->palm_pre_logged &&
-                tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS)) {
-                tpp_log_record_t rec = tpp_log_make_record(
-                    t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS, TPP_LOG_PALM_LOCKED, slot.id);
-                rec.data.palm.x_mm = ctx->contact.x_mm;
-                rec.data.palm.y_mm = ctx->contact.y_mm;
-                rec.data.palm.major_mm = (ctx->palm_reason == TPP_LOG_PALM_REASON_SIZE)
-                    ? ctx->contact.size : ctx->contact.major_mm;
-                rec.data.palm.pressure = ctx->contact.pressure;
-                rec.data.palm.flags = ctx->contact.flags;
-                rec.data.palm.reason = (uint16_t)ctx->palm_reason;
-                rec.data.palm.from_async_telemetry = false;
-                tpp_log_ring_push(log, &rec);
+            if (!ctx->palm_pre_logged) {
+                log_contact_palm(log, t_ns, TPP_LOG_PALM_LOCKED, &ctx->contact, ctx->palm_reason);
             }
         } else if (slot.role == TPP_ROLE_PALM_EDGE && ctx->prev_role != TPP_ROLE_PALM_EDGE) {
-            if (tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS)) {
-                tpp_log_record_t rec = tpp_log_make_record(
-                    t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS, TPP_LOG_PALM_LOCKED, slot.id);
-                rec.data.palm.x_mm = ctx->contact.x_mm;
-                rec.data.palm.y_mm = ctx->contact.y_mm;
-                rec.data.palm.major_mm = ctx->contact.major_mm;
-                rec.data.palm.pressure = ctx->contact.pressure;
-                rec.data.palm.flags = ctx->contact.flags;
-                rec.data.palm.reason = TPP_LOG_PALM_REASON_EDGE;
-                rec.data.palm.from_async_telemetry = false;
-                tpp_log_ring_push(log, &rec);
-            }
+            log_contact_palm(log, t_ns, TPP_LOG_PALM_LOCKED, &ctx->contact,
+                             TPP_LOG_PALM_REASON_EDGE);
         } else if (slot.role == TPP_ROLE_THUMB && ctx->prev_role != TPP_ROLE_THUMB) {
-            if (tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS)) {
-                tpp_log_record_t rec = tpp_log_make_record(
-                    t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS,
-                    TPP_LOG_THUMB_SUPPRESSED, slot.id);
-                rec.data.palm.x_mm = ctx->contact.x_mm;
-                rec.data.palm.y_mm = ctx->contact.y_mm;
-                rec.data.palm.flags = ctx->contact.flags;
-                rec.data.palm.reason = (uint16_t)thumb_reasons[touch_i];
-                tpp_log_ring_push(log, &rec);
-            }
+            log_contact_palm(log, t_ns, TPP_LOG_THUMB_SUPPRESSED, &ctx->contact,
+                             thumb_reasons[touch_i]);
         } else if (slot.role == TPP_ROLE_ACTIVE &&
                    (ctx->prev_role == TPP_ROLE_PALM_EDGE || ctx->prev_role == TPP_ROLE_THUMB)) {
             if (tpp_log_ring_enabled(log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_CONTACTS)) {
@@ -3198,18 +3211,7 @@ void tpp_model_feed_frame_hw_ex(tpp_model_t *model,
         gesture_fsm_reset(&model->gesture);
     }
 
-    tpp_mode_t prev_mode = model->mode;
-    model->mode = next_mode;
-    if (prev_mode != next_mode &&
-        tpp_log_ring_enabled(model->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL)) {
-        tpp_log_record_t rec = tpp_log_make_record(
-            t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_SCROLL,
-            TPP_LOG_MODE_CHANGED, TPP_LOG_CONTACT_ID_NONE);
-        rec.data.state_change.from_state = map_log_mode(prev_mode);
-        rec.data.state_change.to_state = map_log_mode(next_mode);
-        rec.data.state_change.fingers = n_eligible;
-        tpp_log_ring_push(model->log, &rec);
-    }
+    model_set_mode(model, t_ns, next_mode, n_eligible);
 
     const tpp_vec2_t *cancel_dir =
         scroll_active_cancel_dir(&model->params.momentum, &model->scroll, t_ns);
@@ -3402,7 +3404,7 @@ void tpp_model_cancel_scroll(tpp_model_t *model) {
         return;
     }
     if (model->mode == TPP_MODE_TWO_FINGER || model->mode == TPP_MODE_EDGE_SCROLL) {
-        model->mode = TPP_MODE_IDLE;
+        model_set_mode(model, 0ULL, TPP_MODE_IDLE, model->eligible_fingers);
     }
 }
 
@@ -3413,7 +3415,7 @@ void tpp_model_cancel_pinch(tpp_model_t *model) {
     case TPP_SCROLL_ACTIVE_PINCH:
         scroll_fsm_reset_to_idle(&model->scroll);
         if (model->mode == TPP_MODE_TWO_FINGER) {
-            model->mode = TPP_MODE_IDLE;
+            model_set_mode(model, 0ULL, TPP_MODE_IDLE, model->eligible_fingers);
         }
         break;
     case TPP_SCROLL_IDLE:

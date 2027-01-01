@@ -171,7 +171,7 @@ typedef struct {
 typedef struct {
     double x_mm;
     double y_mm;
-    double major_mm;             /* major_mm for ELLIPSE/PRESSURE, or normalized size for SIZE */
+    double major_mm;             /* major_mm (HAS_ELLIPSE), else normalized size (HAS_SIZE), else 0.0 */
     double pressure;
     uint32_t flags;              /* tpp_contact_flags_t bitmask */
     uint16_t reason;             /* tpp_log_palm_reason_t */
