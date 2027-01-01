@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdio.h>
 
-#include "touchpadphysics-log.h"
+#include "touchpadphysics.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -113,6 +113,22 @@ static inline const char *tpp_log_assist_err_reason_name(uint32_t reason) {
     }
 }
 
+static inline const char *tpp_log_scroll_stop_reason_name(uint32_t reason) {
+    switch (reason) {
+    case TPP_SCROLL_STOP_NATURAL:      return "natural";
+    case TPP_SCROLL_STOP_TOUCH_CAUGHT: return "touch_caught";
+    case TPP_SCROLL_STOP_CANCELLED:    return "cancelled";
+    default:                           return "unknown";
+    }
+}
+
+static inline void tpp_log_fmt_advance(char **tail, size_t *rem, int written) {
+    if (written <= 0 || *rem <= 1U) return;
+    size_t adv = ((size_t)written < *rem) ? (size_t)written : (*rem - 1U);
+    *tail += adv;
+    *rem -= adv;
+}
+
 /* Format a structured log record into buf[0..cap-1].
  * Returns the snprintf-style length (number of chars excluding NUL that would have been written),
  * or -1 on invalid arguments.
@@ -133,9 +149,9 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
     }
     if (prefix_len < 0) return -1;
 
-    size_t used = ((size_t)prefix_len < cap) ? (size_t)prefix_len : (cap - 1U);
-    char *tail = buf + used;
-    size_t rem = cap - used;
+    char *tail = buf;
+    size_t rem = cap;
+    tpp_log_fmt_advance(&tail, &rem, prefix_len);
     int extra = 0;
 
     switch (rec->kind) {
@@ -158,11 +174,20 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
                          rec->data.telemetry_window.failed_open ? 1U : 0U);
         break;
     case TPP_LOG_PALM_LOCKED:
-    case TPP_LOG_THUMB_SUPPRESSED:
         extra = snprintf(tail, rem,
                          " reason=%s async=%u x=%.2f y=%.2f major=%.2f pressure=%.3f flags=0x%" PRIx32,
                          tpp_log_palm_reason_name(rec->data.palm.reason),
                          rec->data.palm.from_async_telemetry ? 1U : 0U,
+                         rec->data.palm.x_mm,
+                         rec->data.palm.y_mm,
+                         rec->data.palm.major_mm,
+                         rec->data.palm.pressure,
+                         rec->data.palm.flags);
+        break;
+    case TPP_LOG_THUMB_SUPPRESSED:
+        extra = snprintf(tail, rem,
+                         " reason=%s x=%.2f y=%.2f major=%.2f pressure=%.3f flags=0x%" PRIx32,
+                         tpp_log_palm_reason_name(rec->data.palm.reason),
                          rec->data.palm.x_mm,
                          rec->data.palm.y_mm,
                          rec->data.palm.major_mm,
@@ -212,29 +237,32 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
                          rec->data.tap_verify.deadline_ns);
         break;
     case TPP_LOG_TAP_COMMITTED: {
-        char dt_buf[32];
+        int part1 = snprintf(tail, rem,
+                             " path=%s btn=0x%" PRIx32 " fingers=%u verified=%u x=%.2f y=%.2f"
+                             " major=%.2f pressure=%.3f travel=%.2f duration=%.3fs",
+                             tpp_log_tap_commit_path_name(rec->data.tap_commit.commit_path),
+                             rec->data.tap_commit.button_code,
+                             (unsigned)rec->data.tap_commit.fingers,
+                             rec->data.tap_commit.verified ? 1U : 0U,
+                             (double)rec->data.tap_commit.x_mm,
+                             (double)rec->data.tap_commit.y_mm,
+                             (double)rec->data.tap_commit.major_mm,
+                             (double)rec->data.tap_commit.pressure,
+                             (double)rec->data.tap_commit.travel_mm,
+                             (double)rec->data.tap_commit.duration_s);
+        if (part1 < 0) return -1;
+        tpp_log_fmt_advance(&tail, &rem, part1);
+        int part2;
         if (rec->data.tap_commit.has_last_key) {
-            (void)snprintf(dt_buf, sizeof(dt_buf), "%.3fs",
-                           (double)rec->data.tap_commit.dt_since_key_s);
+            part2 = snprintf(tail, rem, " dt_since_key=%.3fs flags=0x%" PRIx32,
+                             (double)rec->data.tap_commit.dt_since_key_s,
+                             rec->data.tap_commit.flags);
         } else {
-            (void)snprintf(dt_buf, sizeof(dt_buf), "none");
+            part2 = snprintf(tail, rem, " dt_since_key=none flags=0x%" PRIx32,
+                             rec->data.tap_commit.flags);
         }
-        extra = snprintf(tail, rem,
-                         " path=%s btn=0x%" PRIx32 " fingers=%u verified=%u x=%.2f y=%.2f"
-                         " major=%.2f pressure=%.3f travel=%.2f duration=%.3fs"
-                         " dt_since_key=%s flags=0x%" PRIx32,
-                         tpp_log_tap_commit_path_name(rec->data.tap_commit.commit_path),
-                         rec->data.tap_commit.button_code,
-                         (unsigned)rec->data.tap_commit.fingers,
-                         rec->data.tap_commit.verified ? 1U : 0U,
-                         (double)rec->data.tap_commit.x_mm,
-                         (double)rec->data.tap_commit.y_mm,
-                         (double)rec->data.tap_commit.major_mm,
-                         (double)rec->data.tap_commit.pressure,
-                         (double)rec->data.tap_commit.travel_mm,
-                         (double)rec->data.tap_commit.duration_s,
-                         dt_buf,
-                         rec->data.tap_commit.flags);
+        if (part2 < 0) return -1;
+        extra = part1 + part2;
         break;
     }
     case TPP_LOG_DWT_SUPPRESSED:
@@ -254,8 +282,8 @@ static inline int tpp_log_record_format(const tpp_log_record_t *rec, char *buf, 
                          rec->data.momentum.speed_pt_s);
         break;
     case TPP_LOG_SCROLL_MOMENTUM_CANCEL:
-        extra = snprintf(tail, rem, " reason=%" PRIu32 " speed=%.1f",
-                         rec->data.momentum.reason,
+        extra = snprintf(tail, rem, " reason=%s speed=%.1f",
+                         tpp_log_scroll_stop_reason_name(rec->data.momentum.reason),
                          rec->data.momentum.speed_pt_s);
         break;
     case TPP_LOG_PINCH_CLASSIFIED:

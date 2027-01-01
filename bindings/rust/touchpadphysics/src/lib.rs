@@ -846,12 +846,35 @@ pub enum ScrollStopReason {
 }
 
 impl ScrollStopReason {
-    fn from_raw(v: u32) -> Self {
+    pub(crate) const fn try_from_raw(v: u32) -> Option<Self> {
         match v {
-            sys::TPP_SCROLL_STOP_TOUCH_CAUGHT => Self::TouchCaught,
-            sys::TPP_SCROLL_STOP_CANCELLED => Self::Cancelled,
-            _ => Self::Natural,
+            sys::TPP_SCROLL_STOP_NATURAL => Some(Self::Natural),
+            sys::TPP_SCROLL_STOP_TOUCH_CAUGHT => Some(Self::TouchCaught),
+            sys::TPP_SCROLL_STOP_CANCELLED => Some(Self::Cancelled),
+            _ => None,
         }
+    }
+
+    fn from_raw(v: u32) -> Self {
+        match Self::try_from_raw(v) {
+            Some(reason) => reason,
+            None => Self::Natural,
+        }
+    }
+
+    /// Returns the canonical lowercase `snake_case` name matching `touchpadphysics-log-fmt.h`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Natural => "natural",
+            Self::TouchCaught => "touch_caught",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+impl fmt::Display for ScrollStopReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -1612,6 +1635,23 @@ mod tests {
             ScrollStopReason::Cancelled
         );
         assert_eq!(ScrollStopReason::from_raw(99), ScrollStopReason::Natural);
+        assert_eq!(
+            ScrollStopReason::try_from_raw(sys::TPP_SCROLL_STOP_NATURAL),
+            Some(ScrollStopReason::Natural)
+        );
+        assert_eq!(
+            ScrollStopReason::try_from_raw(sys::TPP_SCROLL_STOP_TOUCH_CAUGHT),
+            Some(ScrollStopReason::TouchCaught)
+        );
+        assert_eq!(
+            ScrollStopReason::try_from_raw(sys::TPP_SCROLL_STOP_CANCELLED),
+            Some(ScrollStopReason::Cancelled)
+        );
+        assert_eq!(ScrollStopReason::try_from_raw(99), None);
+        assert_eq!(ScrollStopReason::Natural.as_str(), "natural");
+        assert_eq!(ScrollStopReason::TouchCaught.as_str(), "touch_caught");
+        assert_eq!(ScrollStopReason::Cancelled.as_str(), "cancelled");
+        assert_eq!(ScrollStopReason::TouchCaught.to_string(), "touch_caught");
 
         assert_eq!(Modifiers::default(), Modifiers::NONE);
         assert!(Modifiers::NONE.is_empty());

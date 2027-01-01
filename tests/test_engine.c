@@ -3856,6 +3856,75 @@ static void test_log_ring_filter_overflow_reset_and_formatter(void) {
         TPP_CHECK(strstr(fmt_buf, tpp_log_kind_name(recs[i].kind)) != NULL);
     }
 
+    /* Formatter parity checks: THUMB_SUPPRESSED (no async=), SCROLL_MOMENTUM_CANCEL names,
+     * and large finite dt_since_key_s without fixed-buffer truncation.
+     */
+    {
+        tpp_log_record_t thumb;
+        memset(&thumb, 0, sizeof(thumb));
+        thumb.level = TPP_LOG_DEBUG;
+        thumb.subsystem = TPP_LOG_SUBSYS_CONTACTS;
+        thumb.kind = TPP_LOG_THUMB_SUPPRESSED;
+        thumb.contact_id = 4;
+        thumb.data.palm.x_mm = 60.0;
+        thumb.data.palm.y_mm = 5.0;
+        thumb.data.palm.major_mm = 14.0;
+        thumb.data.palm.pressure = 0.42;
+        thumb.data.palm.flags = TPP_CONTACT_HAS_ELLIPSE | TPP_CONTACT_HAS_PRESSURE;
+        thumb.data.palm.reason = TPP_LOG_PALM_REASON_THUMB_RESTING;
+        int len = tpp_log_record_format(&thumb, fmt_buf, sizeof(fmt_buf));
+        TPP_CHECK(len > 0);
+        TPP_CHECK(strstr(fmt_buf, "thumb_suppressed") != NULL);
+        TPP_CHECK(strstr(fmt_buf, "async=") == NULL);
+        TPP_CHECK(strstr(fmt_buf, "major=14.00 pressure=0.420") != NULL);
+
+        const uint32_t stop_reasons[4] = {
+            TPP_SCROLL_STOP_NATURAL,
+            TPP_SCROLL_STOP_TOUCH_CAUGHT,
+            TPP_SCROLL_STOP_CANCELLED,
+            99U,
+        };
+        const char *stop_names[4] = {
+            "reason=natural",
+            "reason=touch_caught",
+            "reason=cancelled",
+            "reason=unknown",
+        };
+        for (int r = 0; r < 4; r++) {
+            tpp_log_record_t mom;
+            memset(&mom, 0, sizeof(mom));
+            mom.level = TPP_LOG_DEBUG;
+            mom.subsystem = TPP_LOG_SUBSYS_SCROLL;
+            mom.kind = TPP_LOG_SCROLL_MOMENTUM_CANCEL;
+            mom.contact_id = TPP_LOG_CONTACT_ID_NONE;
+            mom.data.momentum.reason = stop_reasons[r];
+            mom.data.momentum.speed_pt_s = 123.4;
+            len = tpp_log_record_format(&mom, fmt_buf, sizeof(fmt_buf));
+            TPP_CHECK(len > 0);
+            TPP_CHECK(strstr(fmt_buf, stop_names[r]) != NULL);
+        }
+
+        tpp_log_record_t big_dt;
+        memset(&big_dt, 0, sizeof(big_dt));
+        big_dt.level = TPP_LOG_DEBUG;
+        big_dt.subsystem = TPP_LOG_SUBSYS_TAP;
+        big_dt.kind = TPP_LOG_TAP_COMMITTED;
+        big_dt.contact_id = 7;
+        big_dt.data.tap_commit.commit_path = TPP_LOG_TAP_COMMIT_IMMEDIATE;
+        big_dt.data.tap_commit.button_code = TPP_BTN_LEFT;
+        big_dt.data.tap_commit.fingers = 1U;
+        big_dt.data.tap_commit.has_last_key = true;
+        big_dt.data.tap_commit.dt_since_key_s = 1e35f;
+        big_dt.data.tap_commit.flags = TPP_CONTACT_HAS_ELLIPSE;
+        char full_buf[512];
+        int full_len = tpp_log_record_format(&big_dt, full_buf, sizeof(full_buf));
+        TPP_CHECK(full_len > 0 && (size_t)full_len < sizeof(full_buf));
+        TPP_CHECK(strstr(full_buf, "flags=0x2") != NULL);
+        char tiny_buf[16];
+        int tiny_len = tpp_log_record_format(&big_dt, tiny_buf, sizeof(tiny_buf));
+        TPP_CHECK_EQ_I64(tiny_len, full_len);
+    }
+
     /* Ring overflow overwrites oldest entries and reports exact dropped count on drain. */
     for (uint32_t i = 0U; i < TPP_LOG_RING_CAPACITY + 5U; i++) {
         TPP_CHECK(!tpp_engine_set_config(eng, &bad_cfg, NULL));
