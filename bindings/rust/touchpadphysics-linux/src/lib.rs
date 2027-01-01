@@ -290,6 +290,9 @@ mod ffi {
             max_frames: u32,
             dropped_out: *mut u32,
         ) -> u32;
+
+        #[cfg(target_os = "linux")]
+        pub fn tpp_linux_sysname_is_external_bus(evdev_sysname: *const c_char) -> bool;
     }
 }
 
@@ -952,6 +955,19 @@ impl<F: AsFd> LinuxDevice<F> {
     }
 }
 
+/// Returns `true` when `/sys/class/input/<sysname>` is a non-virtual USB or Bluetooth
+/// input device (used by compositors implementing "disable touchpad on external mouse").
+///
+/// Rejects invalid/traversal sysnames, virtual `uinput` devices (such as `keyd`), and
+/// internal buses (I2C, PS/2 i8042, RMI, SPI).
+#[cfg(target_os = "linux")]
+pub fn sysname_is_external_bus(sysname: &str) -> bool {
+    let Ok(c_sysname) = CString::new(sysname) else {
+        return false;
+    };
+    unsafe { ffi::tpp_linux_sysname_is_external_bus(c_sysname.as_ptr()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,6 +1060,10 @@ mod tests {
             assert!(err.os_errno.is_some());
             assert!(!err.to_string().is_empty());
             drop(returned_fd);
+            assert!(!sysname_is_external_bus(""));
+            assert!(!sysname_is_external_bus("../etc"));
+            assert!(!sysname_is_external_bus("event\0bad"));
+            assert!(!sysname_is_external_bus("nonexistent_event_99999"));
         }
     }
 }

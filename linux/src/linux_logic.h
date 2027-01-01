@@ -58,6 +58,10 @@ tpp_linux_pacer_action_t tpp_linux_pacer_on_timer(tpp_linux_pacer_t *pacer,
                                                   bool need_vsync_tick);
 tpp_linux_pacer_action_t tpp_linux_pacer_disarm(tpp_linux_pacer_t *pacer);
 
+bool tpp_linux_is_valid_evdev_sysname(const char *sysname);
+bool tpp_linux_parse_sysfs_bustype_hex(const char *raw, uint32_t *bustype_out);
+bool tpp_linux_is_external_bus_classified(uint32_t bustype, const char *canonical_sysfs_path);
+
 #ifdef __cplusplus
 }
 #endif

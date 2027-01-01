@@ -631,10 +631,51 @@ static void test_real_timerfd_pacer_smoke(void) {
     close(pfd[1]);
 }
 
+static void test_external_bus_classifier(void) {
+    /* Sysname validation rejects empty, traversal, slashes, whitespace, and overlong names. */
+    TPP_CHECK(tpp_linux_is_valid_evdev_sysname("event0"));
+    TPP_CHECK(tpp_linux_is_valid_evdev_sysname("event_12-a"));
+    TPP_CHECK(!tpp_linux_is_valid_evdev_sysname(NULL));
+    TPP_CHECK(!tpp_linux_is_valid_evdev_sysname(""));
+    TPP_CHECK(!tpp_linux_is_valid_evdev_sysname("."));
+    TPP_CHECK(!tpp_linux_is_valid_evdev_sysname(".."));
+    TPP_CHECK(!tpp_linux_is_valid_evdev_sysname("../etc"));
+    TPP_CHECK(!tpp_linux_is_valid_evdev_sysname("event6/foo"));
+    TPP_CHECK(!tpp_linux_is_valid_evdev_sysname("event 6"));
+
+    /* Hex bustype parsing handles sysfs newline/padding and rejects junk. */
+    uint32_t bus = 0U;
+    TPP_CHECK(tpp_linux_parse_sysfs_bustype_hex("0003\n", &bus));
+    TPP_CHECK_EQ_U64(bus, 0x03U);
+    TPP_CHECK(tpp_linux_parse_sysfs_bustype_hex("  0x05 \r\n", &bus));
+    TPP_CHECK_EQ_U64(bus, 0x05U);
+    TPP_CHECK(tpp_linux_parse_sysfs_bustype_hex("0018\n", &bus));
+    TPP_CHECK_EQ_U64(bus, 0x18U);
+    TPP_CHECK(!tpp_linux_parse_sysfs_bustype_hex("", &bus));
+    TPP_CHECK(!tpp_linux_parse_sysfs_bustype_hex("0003xyz", &bus));
+    TPP_CHECK(!tpp_linux_parse_sysfs_bustype_hex(NULL, &bus));
+
+    /* USB and Bluetooth non-virtual paths classify as external; internal and virtual do not. */
+    TPP_CHECK(tpp_linux_is_external_bus_classified(0x03U, "/sys/devices/pci0000:00/usb1/input/event9"));
+    TPP_CHECK(tpp_linux_is_external_bus_classified(0x05U, "/sys/devices/pci0000:00/bluetooth/input/event10"));
+    TPP_CHECK(!tpp_linux_is_external_bus_classified(0x03U, "/sys/devices/virtual/input/event11"));
+    TPP_CHECK(!tpp_linux_is_external_bus_classified(0x05U, "/sys/devices/virtual/input/event12"));
+    TPP_CHECK(!tpp_linux_is_external_bus_classified(0x18U, "/sys/devices/platform/i2c/input/event6"));
+    TPP_CHECK(!tpp_linux_is_external_bus_classified(0x11U, "/sys/devices/platform/i8042/input/event4"));
+    TPP_CHECK(!tpp_linux_is_external_bus_classified(0x03U, NULL));
+    TPP_CHECK(!tpp_linux_is_external_bus_classified(0x03U, ""));
+
+    /* Imperative shell rejects invalid and nonexistent sysnames safely. */
+    TPP_CHECK(!tpp_linux_sysname_is_external_bus(NULL));
+    TPP_CHECK(!tpp_linux_sysname_is_external_bus("../etc"));
+    TPP_CHECK(!tpp_linux_sysname_is_external_bus("nonexistent_event_99999"));
+}
+
 int main(void) {
     TPP_RUN_TEST(test_pure_logic_options_overrides_and_pacer);
     TPP_RUN_TEST(test_create_errors_and_startup_metadata);
     TPP_RUN_TEST(test_pipe_epoll_dispatch_burst_syn_dropped_and_unplug);
     TPP_RUN_TEST(test_real_timerfd_pacer_smoke);
+    TPP_RUN_TEST(test_external_bus_classifier);
     return tpp_test_finish();
 }

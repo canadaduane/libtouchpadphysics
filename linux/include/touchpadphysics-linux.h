@@ -215,6 +215,13 @@ TPP_API uint32_t tpp_linux_device_drain_assist_raw_frames(tpp_linux_device_t *de
                                                           uint32_t *dropped_out);
 #endif
 
+/* Return true when /sys/class/input/<evdev_sysname> is a non-virtual USB or Bluetooth
+ * input device (used by compositors implementing "disable touchpad on external mouse").
+ * Rejects NULL, invalid/traversal sysnames, virtual uinput devices (e.g. keyd), and
+ * internal buses (I2C, PS/2 i8042, RMI, SPI).
+ */
+TPP_API bool tpp_linux_sysname_is_external_bus(const char *evdev_sysname);
+
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(tpp_linux_device_options_t) == 40, "tpp_linux_device_options_t size");
 _Static_assert(offsetof(tpp_linux_device_options_t, width_mm_override) == 0,

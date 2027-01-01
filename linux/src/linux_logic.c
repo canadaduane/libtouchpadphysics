@@ -167,3 +167,61 @@ tpp_linux_pacer_action_t tpp_linux_pacer_on_timer(tpp_linux_pacer_t *pacer,
     act.delay_ns = pacer->refresh_period_ns;
     return act;
 }
+
+bool tpp_linux_is_valid_evdev_sysname(const char *sysname) {
+    if (!sysname || sysname[0] == '\0') return false;
+    size_t len = 0U;
+    for (const char *p = sysname; *p != '\0'; p++) {
+        unsigned char c = (unsigned char)*p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) return false;
+        len++;
+        if (len > 63U) return false;
+    }
+    return true;
+}
+
+bool tpp_linux_parse_sysfs_bustype_hex(const char *raw, uint32_t *bustype_out) {
+    if (!raw || !bustype_out) return false;
+    const char *p = raw;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        p += 2;
+    }
+    bool has_digit = false;
+    uint32_t val = 0U;
+    while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') {
+        unsigned char c = (unsigned char)*p;
+        uint32_t d;
+        if (c >= '0' && c <= '9') {
+            d = (uint32_t)(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            d = 10U + (uint32_t)(c - 'a');
+        } else if (c >= 'A' && c <= 'F') {
+            d = 10U + (uint32_t)(c - 'A');
+        } else {
+            return false;
+        }
+        if (val > (UINT32_MAX - d) / 16U) return false;
+        val = (val << 4U) | d;
+        has_digit = true;
+        p++;
+    }
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (!has_digit || *p != '\0') return false;
+    *bustype_out = val;
+    return true;
+}
+
+bool tpp_linux_is_external_bus_classified(uint32_t bustype, const char *canonical_sysfs_path) {
+    const uint32_t k_bus_usb = 0x03U;
+    const uint32_t k_bus_bluetooth = 0x05U;
+    static const char k_virtual_prefix[] = "/sys/devices/virtual/";
+    if (bustype != k_bus_usb && bustype != k_bus_bluetooth) return false;
+    if (!canonical_sysfs_path || canonical_sysfs_path[0] == '\0') return false;
+    if (strncmp(canonical_sysfs_path, k_virtual_prefix, sizeof(k_virtual_prefix) - 1U) == 0) {
+        return false;
+    }
+    return true;
+}

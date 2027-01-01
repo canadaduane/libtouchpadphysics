@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 
 #include "linux_device_internal.h"
 #include "capture_rings.h"
@@ -6,8 +6,10 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/input.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
@@ -1215,3 +1217,55 @@ uint32_t tpp_linux_device_drain_assist_raw_frames(tpp_linux_device_t *dev,
     return dev->io_ops.assist_ops->drain_raw_frames(dev->assist, out_frames, max_frames, dropped_out);
 }
 #endif
+
+bool tpp_linux_sysname_is_external_bus(const char *evdev_sysname) {
+    if (!tpp_linux_is_valid_evdev_sysname(evdev_sysname)) {
+        return false;
+    }
+
+    char bustype_path[128];
+    int n_bus = snprintf(bustype_path, sizeof(bustype_path),
+                         "/sys/class/input/%s/device/id/bustype", evdev_sysname);
+    if (n_bus <= 0 || (size_t)n_bus >= sizeof(bustype_path)) {
+        return false;
+    }
+
+    int fd = -1;
+    do {
+        fd = open(bustype_path, O_RDONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        return false;
+    }
+
+    char buf[32];
+    size_t total = 0U;
+    while (total + 1U < sizeof(buf)) {
+        ssize_t r;
+        do {
+            r = read(fd, buf + total, sizeof(buf) - 1U - total);
+        } while (r < 0 && errno == EINTR);
+        if (r <= 0) break;
+        total += (size_t)r;
+    }
+    close(fd);
+    buf[total] = '\0';
+
+    uint32_t bustype = 0U;
+    if (!tpp_linux_parse_sysfs_bustype_hex(buf, &bustype)) {
+        return false;
+    }
+
+    char sys_path[96];
+    int n_sys = snprintf(sys_path, sizeof(sys_path), "/sys/class/input/%s", evdev_sysname);
+    if (n_sys <= 0 || (size_t)n_sys >= sizeof(sys_path)) {
+        return false;
+    }
+
+    char resolved[PATH_MAX];
+    if (!realpath(sys_path, resolved)) {
+        return false;
+    }
+
+    return tpp_linux_is_external_bus_classified(bustype, resolved);
+}
