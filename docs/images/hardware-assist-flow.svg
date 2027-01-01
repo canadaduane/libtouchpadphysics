@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 356" width="940" height="356" role="img" aria-labelledby="title desc">
+  <title id="title">Demand-driven hardware assist and retroactive tap cancellation flow</title>
+  <desc id="desc">Core publishes telemetry demand only for unverified contacts. The background assist worker reads a row-capped capacitance grid over hidraw, segments blobs with watershed and weighted PCA, and returns physical ellipse and calibrated pressure over eventfd. Core either locks palms and cancels pending taps retroactively or releases verified taps early, while failing open above 80 ms or past 4.0 mm travel.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .step-blue { fill: #eff6ff; stroke: #2563eb; stroke-width: 2; }
+      .step-teal { fill: #f0fdfa; stroke: #0d9488; stroke-width: 2; }
+      .step-white { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.75; }
+      .out-red { fill: #fef2f2; stroke: #dc2626; stroke-width: 1.75; }
+      .out-green { fill: #ecfdf5; stroke: #059669; stroke-width: 1.75; }
+      .rail { fill: #f1f5f9; stroke: #cbd5e1; stroke-width: 1.25; }
+      .h-blue { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #1e3a8a; }
+      .h-teal { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #115e59; }
+      .h-red { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #991b1b; }
+      .h-green { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #065f46; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #475569; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 600; fill: #1e293b; }
+      .edge-blue { fill: none; stroke: #2563eb; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .edge-teal { fill: none; stroke: #0d9488; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .edge-red { fill: none; stroke: #dc2626; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+      .edge-green { fill: none; stroke: #059669; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+      .lbl { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 9.5px; font-weight: 700; fill: #334155; text-anchor: middle; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="6" y="6" width="928" height="344" rx="14" />
+
+  <!-- Stage 1: Core demand -->
+  <rect class="step-blue" x="24" y="42" width="188" height="176" rx="10" />
+  <text class="h-blue" x="38" y="68">1. Core engine</text>
+  <text class="sub" x="38" y="86">Zero syscalls (-lm)</text>
+  <line x1="38" y1="96" x2="198" y2="96" stroke="#bfdbfe" stroke-width="1" />
+  <text class="sub" x="38" y="116">Unverified contact lands</text>
+  <text class="sub" x="38" y="133">or short tap is pending.</text>
+  <text class="mono" x="38" y="156">telemetry_demand()</text>
+  <text class="sub" x="38" y="176">Publishes (x, y) + deadline.</text>
+  <text class="sub" x="38" y="194">Zero bus traffic when idle.</text>
+
+  <!-- Stage 2: Assist worker -->
+  <rect class="step-teal" x="256" y="42" width="204" height="176" rx="10" />
+  <text class="h-teal" x="270" y="68">2. Assist worker thread</text>
+  <text class="sub" x="270" y="86">hidraw + flock (unlocked I/O)</text>
+  <line x1="270" y1="96" x2="446" y2="96" stroke="#99f6e4" stroke-width="1" />
+  <text class="sub" x="270" y="116">Reads row-capped SRAM</text>
+  <text class="sub" x="270" y="133">capacitance grid on demand.</text>
+  <text class="sub" x="270" y="156">Runs plausibility check,</text>
+  <text class="sub" x="270" y="173">watershed clustering, and</text>
+  <text class="sub" x="270" y="190">weighted PCA ellipse fit.</text>
+
+  <!-- Stage 3: Telemetry return -->
+  <rect class="step-white" x="504" y="42" width="166" height="176" rx="10" />
+  <text class="h" x="518" y="68">3. Physical metrics</text>
+  <text class="sub" x="518" y="86">Wakes loop via eventfd</text>
+  <line x1="518" y1="96" x2="656" y2="96" stroke="#e2e8f0" stroke-width="1" />
+  <text class="mono" x="518" y="118">major_mm, minor_mm</text>
+  <text class="mono" x="518" y="136">orientation_rad</text>
+  <text class="mono" x="518" y="154">pressure (1.0 = tip)</text>
+  <text class="mono" x="518" y="172">p95 tail latency</text>
+  <text class="sub" x="518" y="198">Never a palm boolean.</text>
+
+  <!-- Stage 4a: Palm locked -->
+  <rect class="out-red" x="716" y="32" width="200" height="90" rx="10" />
+  <text class="h-red" x="730" y="55">Palm or faint graze</text>
+  <text class="mono" x="730" y="73">major &gt;= 22 mm or p &lt; 0.26</text>
+  <text class="sub" x="730" y="93">Locks palm &amp; cancels tap</text>
+  <text class="sub" x="730" y="109">before BTN_LEFT fires.</text>
+
+  <!-- Stage 4b: Fingertip verified -->
+  <rect class="out-green" x="716" y="136" width="200" height="90" rx="10" />
+  <text class="h-green" x="730" y="159">Fingertip confirmed</text>
+  <text class="sub" x="730" y="179">Clears contact and fires</text>
+  <text class="sub" x="730" y="196">waiting taps immediately</text>
+  <text class="sub" x="730" y="212">(early release).</text>
+
+  <!-- Arrows -->
+  <line class="edge-blue" x1="212" y1="130" x2="248" y2="130" />
+  <polygon points="256,130 246,125 246,135" fill="#2563eb" />
+  <text class="lbl" x="234" y="119" style="fill:#1d4ed8">demand</text>
+
+  <line class="edge-teal" x1="460" y1="130" x2="496" y2="130" />
+  <polygon points="504,130 494,125 494,135" fill="#0d9488" />
+  <text class="lbl" x="482" y="119" style="fill:#0f766e">eventfd</text>
+
+  <path class="edge-red" d="M 670 108 L 692 108 L 692 77 L 708 77" />
+  <polygon points="716,77 706,72 706,82" fill="#dc2626" />
+
+  <path class="edge-green" d="M 670 152 L 692 152 L 692 181 L 708 181" />
+  <polygon points="716,181 706,176 706,186" fill="#059669" />
+
+  <!-- Safety guardrails footer -->
+  <rect class="rail" x="24" y="246" width="436" height="86" rx="9" />
+  <text class="h" x="40" y="270">Fail-open verify ceiling (80 ms)</text>
+  <text class="sub" x="40" y="290">Core caps verify wait at min(p95 + 12 ms, 80 ms). If hardware</text>
+  <text class="sub" x="40" y="307">latency exceeds 80 ms or read errors enter backoff, wait drops</text>
+  <text class="sub" x="40" y="322">to 0 ms so intentional clicks never stall.</text>
+
+  <rect class="rail" x="480" y="246" width="436" height="86" rx="9" />
+  <text class="h" x="496" y="270">Stale-read travel guard (4.0 mm)</text>
+  <text class="sub" x="496" y="290">Under bus load, a touchdown read can finish after a fast finger</text>
+  <text class="sub" x="496" y="307">has moved off its landing spot. Core skips async palm rejection</text>
+  <text class="sub" x="496" y="322">for non-tap contacts once travel reaches 4.0 mm.</text>
+</svg>

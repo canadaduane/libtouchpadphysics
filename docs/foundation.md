@@ -7,7 +7,7 @@ Use the companion guides for deeper task-specific work:
 * **Integrating into a Wayland compositor (C11 or Rust):** [compositor-integration.md](compositor-integration.md)
 * **Inside the physics algorithms, FSMs, and tuning API:** [physics-model.md](physics-model.md)
 * **Why these ecosystem choices were made:** [rationale.md](rationale.md)
-* **Hardware assist internals, PixArt `udev` setup, and adding drivers:** [hardware-assist.md](hardware-assist.md)
+* **Hardware assist architecture and adding drivers:** [hardware-assist.md](hardware-assist.md) (and [docs/hardware/pixart-pixa3854.md](hardware/pixart-pixa3854.md) for Framework 13 / PixArt setup)
 * **Decision logging, false-click forensics, and trace capture:** [logging-and-tracing.md](logging-and-tracing.md)
 * **Coding patterns, ABI hygiene, and verification:** [engineering-practices.md](engineering-practices.md)
 * **Plain-English term definitions:** [glossary.md](glossary.md)
@@ -225,7 +225,7 @@ The core model originated in `touchpad-quest` (part of [linuxtouchpad.org](https
 
 * **Clean-room macOS pointer and scroll parity (52 sessions):** `3.30 pt` RMSE and `+0.12%` / `+0.17%` aggregate scale across 441 single-finger strokes; `0.9991x` active scroll, `0.9941x` momentum coast, and `0.9959x` combined scroll distance (`4.00%` RMSE across 30 two-finger sessions); `1.0000x` momentum launch invariance across synthetic `40` to `240 Hz` sensors and `< 0.28%` distance drift across `60` to `240 Hz` and VRR displays.
 * **Live `cosmic-comp` KMS verification (`WL_POINTER_AXIS_SOURCE_FINGER`):** `92.9%` (`394/424`) single-event delivery per `16.7 ms` VSync frame (`0` bursts, `0` discrete wheel events), `293` simultaneous 2D panning frames with sub-pixel reversals down to `0.098 px`, and `1:1` scroll parity across Firefox, Zed, and WezTerm (see [rationale.md](rationale.md#finding-c-live-cosmic-comp-kms-verification-of-wl_pointer_axis_source_finger)).
-* **Framework 13 `PIXA3854` capacitive palm replay (3 everyday work sessions):** `7/7` (`100%`) accidental palm/thumb-heel typing clicks caught, `8/8` (`100%`) firmware palms caught, `0/24` (`0%`) intentional tap false positives, and `0/139` (`0%`) single-finger pointer false positives (see [hardware-assist.md](hardware-assist.md)).
+* **Framework 13 `PIXA3854` capacitive palm replay (3 everyday work sessions):** `7/7` (`100%`) accidental palm/thumb-heel typing clicks caught, `8/8` (`100%`) firmware palms caught, `0/24` (`0%`) intentional tap false positives, and `0/139` (`0%`) single-finger pointer false positives (see [docs/hardware/pixart-pixa3854.md](hardware/pixart-pixa3854.md)).
 * **`PIXA3854` `96 cpi` high-friction scroll replay (`firmware_deadband_mm = 0.40 mm`, `tau_s = 0.035 s`):** Frozen frames dropped from `5.8%` to `0.6%` (`free_scroll_2f`), `4.9%` to `0.0%` (`scroll_slow_2f`), and `3.7%` to `0.6%` (`scroll_med_2f`); velocity CV dropped across all continuous strokes with `0` backward recoil events on stops or reversals (see [rationale.md](rationale.md#7-why-add-lag-compensated-smoothing-for-stick-slip-scroll-friction)).
 
 ---

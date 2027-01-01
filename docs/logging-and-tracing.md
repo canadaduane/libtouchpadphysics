@@ -46,7 +46,7 @@ flowchart LR
 
 ## 1. Quick start for users and testers (COSMIC)
 
-If you are running `cosmic-comp` with `COSMIC_TOUCHPAD_ENGINE=tpp`, export the variables in your login shell profile (such as `~/.zprofile` or `~/.profile`, or a session wrapper sourced by your `wayland-sessions` launcher), then log out and back in. `/usr/bin/start-cosmic` launches `cosmic-session` and `cosmic-comp` directly through `${SHELL} -l`, so `~/.config/environment.d/` does not reach `cosmic-comp`.
+If you are running `cosmic-comp` with `COSMIC_TOUCHPAD_ENGINE=tpp`, export the variables in your login shell profile (such as `~/.zprofile` or `~/.profile`, or a session wrapper such as `/usr/local/bin/start-cosmic-tpp` from [installing.md](installing.md)), then log out and back in. `/usr/bin/start-cosmic` launches `cosmic-session` and `cosmic-comp` directly through `${SHELL} -l`, so `~/.config/environment.d/` does not reach `cosmic-comp`.
 
 ```sh
 export COSMIC_TOUCHPAD_ENGINE=tpp
@@ -181,7 +181,7 @@ Start at the unwanted `tap_committed` line (`cid=<id>`) and read the 2 to 5 line
 | `telemetry_cleared major=18.20 minor=11.40 pressure=0.310 ... anchor=true` -> `tap_committed path=early_release verified=true` | Hardware assist matched the contact, but its `major_mm` was below `palm.max_major_mm` (`22.0 mm`) and `pressure` was at least `palm.min_pressure` (`0.26`). Capture a raw trace to compare against real finger taps. |
 | `palm_locked reason=edge` (or `thumb_suppressed`) -> `contact_promoted reason=edge_escaped\|edge_paired\|thumb_cleared` -> `tap_committed` | The touch initially triggered non-sticky edge or thumb suppression, then escaped inward, paired within `pair_exempt_mm`, or left the thumb zone before lifting. |
 | `tap_committed ... dt_since_key=0.312s` or `dt_since_key=none` | The tap landed after `dwt_timeout_s` (`0.300 s` default) expired, a keystroke arrived *after* the `8.5 ms` lookback touchdown timestamp (`t_ns < last_key_ns` logs `none`), or typing activity was not forwarded via `tpp_notify_typing_activity()`. |
-| `assist_probe_fail step=open errno=13` on attach | The user lacks read/write access to `/dev/hidraw*` (`EACCES`). Install the `udev` `uaccess` rule in [hardware-assist.md](hardware-assist.md#2-enabling-pixart-pixa3854-on-linux-framework-laptops). |
+| `assist_probe_fail step=open errno=13` on attach | The user lacks read/write access to `/dev/hidraw*` (`EACCES`). Follow the `udev` setup in [docs/hardware/pixart-pixa3854.md](hardware/pixart-pixa3854.md#1-enable-hidraw-access-udev-rule). |
 | `assist_read_err reason=flock_busy` or `assist_backoff_changed in_backoff=true` | Another process holds the `hidraw` advisory lock or I2C feature reports are failing; the engine drops the tap-verify window to `0` until reads recover. |
 
 ### 2.3 Inside a saved `.jsonl` trace file
@@ -326,5 +326,6 @@ On attach, inspect `tpp_linux_device_assist_probe_result(dev, &status, &detail)`
 - [docs/foundation.md](foundation.md): Authoritative system theory, five-layer stack, invariants, and empirical basis.
 - [docs/compositor-integration.md](compositor-integration.md): Wayland compositor recipe, C11/Rust event loops, and `cosmic-comp` walkthrough.
 - [docs/physics-model.md](physics-model.md): Internal resampler, FSMs 1 through 5, tap/button arbiter, and tuning API.
-- [docs/hardware-assist.md](hardware-assist.md): PixArt PIXA3854 `udev` setup, heatmap segmentation details, and how to add new hardware assist drivers.
+- [docs/hardware-assist.md](hardware-assist.md): Shared heatmap segmentation, adaptive timing, and how to add new hardware assist drivers.
+- [docs/hardware/pixart-pixa3854.md](hardware/pixart-pixa3854.md): Framework 13 / PixArt `PIXA3854` `udev` setup and controller notes.
 - [docs/engineering-practices.md](engineering-practices.md): Zero-syscall enforcement, sanitizer verification, and ABI checking rules.

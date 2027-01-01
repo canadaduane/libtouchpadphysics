@@ -233,7 +233,7 @@ pthread_mutex_unlock(&px->mu);
   - Architecture, boundaries, invariants, or empirical datasets -> [foundation.md](foundation.md)
   - Resampler, FSM internals, smoothing math, or `tpp_params_t` -> [physics-model.md](physics-model.md)
   - Public C11/Rust APIs, compositor loop contracts, or Wayland dispatch -> [compositor-integration.md](compositor-integration.md)
-  - Hardware assist drivers, `sinks`, `flock`, or PixArt `udev` -> [hardware-assist.md](hardware-assist.md)
+  - Hardware assist architecture, `sinks`, or adding drivers -> [hardware-assist.md](hardware-assist.md); per-controller `udev` setup and quirks -> `docs/hardware/<controller>.md`
   - Log kinds, trace schema, or false-click diagnostics -> [logging-and-tracing.md](logging-and-tracing.md)
 - **Run release, no-hardware-assist, ASan+UBSan, Rust, and trace-replay verification:**
 

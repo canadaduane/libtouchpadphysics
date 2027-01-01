@@ -21,7 +21,7 @@ Integrating `libtouchpadphysics` does not require replacing `libinput` or modify
 
 ## 2. How a frame moves through your compositor
 
-Touchpad hardware fires asynchronously at `40` to `240 Hz`, while your display scans out at `60` to `240 Hz` or variable refresh rate. Aligning those two clocks is what removes beat stutter from scrolling and pointer movement.
+Touchpad hardware reports at its own rate (`40` to `240 Hz`), independent of your display (`60` to `240 Hz` or variable refresh rate). Without resampling, one display frame receives two touch packets and the next receives three, so even a steady finger drag surges and judders on screen. Resampling the touch stream to each VBlank removes that frame-pacing stutter.
 
 ![Life of a touchpad frame inside a Wayland compositor](images/compositor-frame-timeline.svg)
 

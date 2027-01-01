@@ -17,7 +17,7 @@ Toolkits genuinely own:
 Toolkits cannot own hardware and ergonomic physics for three concrete reasons:
 
 1. **Toolkits never see raw contacts.** On Wayland, clients only receive processed `wl_pointer` deltas, never `ABS_MT_*` finger coordinates, pad dimensions, edge zones, finger spans, or clickpad switches. Palm rejection, bezel holdoff, tap-to-click, multi-finger arbitration, direction-reversal cushion, and pointer ballistics cannot live in GTK, Qt, Gecko, or Iced.
-2. **Toolkits cannot pace raw sensors to VBlank or detect touchdown without motion.** An asynchronous `141 Hz` touchpad feeding a `59.94 Hz` display creates visible frame-to-frame beat stutter unless resampled against the display clock. And because `wl_pointer` sends no finger-down event when a finger rests still to catch momentum, Wayland had to add a separate `pointer-gesture-hold` protocol extension just so toolkits could stop their own kinetic scroll on touchdown.
+2. **Toolkits cannot pace raw sensors to VBlank or detect touchdown without motion.** An asynchronous `141 Hz` touchpad feeding a `59.94 Hz` display delivers uneven packet counts per frame (two packets on one frame, three on the next), creating visible frame-pacing stutter unless resampled against the display clock. And because `wl_pointer` sends no finger-down event when a finger rests still to catch momentum, Wayland had to add a separate `pointer-gesture-hold` protocol extension just so toolkits could stop their own kinetic scroll on touchdown.
 3. **Per-toolkit kinetic scrolling fragments the desktop.** Because Wayland stops at `wl_pointer::axis_stop`, toolkits that implement kinetic scrolling (GTK, Qt, Gecko, Iced) diverge in velocity windows, friction curves, and stop thresholds, while other runtimes (Chromium/Electron on Ozone Wayland, GPUI, SDL, JetBrains, and most terminals) either lack kinetic scrolling or behave inconsistently.
 
 macOS avoids this split by computing hardware hygiene, active scroll, and a default inertial momentum stream inside `IOHIDSystem` and `WindowServer`, tagging `CGEvent` deltas with separate `scrollPhase` and `momentumPhase`. Simple apps get uniform inertia automatically; rich toolkits inspect `momentumPhase` to handle rubber-banding and snap points.
@@ -39,7 +39,7 @@ Hosting `libtouchpadphysics` in the compositor gives the physics engine focus no
 
 Before committing to compositor integration, we built and measured two userspace `evdev` + `uinput` bridges (`tpq-daemon` in `touchpad-quest`) on a Framework laptop running Pop!_OS 24.04 COSMIC (`PIXA3854` `141.2 Hz` I2C touchpad, `libinput 1.25.0`, `59.94 Hz` `eDP-1` display) using a zero-overhead Wayland VSync oscilloscope (`vsync-watch`).
 
-### Finding A: Unaligned sensor and timer clocks cause beat stutter
+### Finding A: Unaligned sensor and timer clocks cause frame-pacing stutter
 
 Streaming `141.2 Hz` `evdev` active scroll frames and a `120 Hz` `timerfd` momentum timer into a `59.94 Hz` compositor caused `90.1%` of VSync frames to receive `2` to `4` scroll events (`43.1%` P75 frame-to-frame delta jitter and 50% mid-glide dips). Adding DRM VBlank locking with an `8.5 ms` lookback resampler and half-frame phase shift brought single-event VSync delivery to `98.0%`, proving VSync resampling is required for smooth Linux touchpad scrolling.
 
@@ -106,7 +106,7 @@ Many modern I2C touchpads (including the Framework 13's PixArt PIXA3854 `093A:02
 Putting shared 2D heatmap segmentation, adaptive 20-sample latency tracking, and vendor drivers into an optional companion library (`libtouchpadphysics-hardware`) solves all three constraints at once:
 
 * Core `libtouchpadphysics.so` stays strictly zero-syscall and communicates with any assist driver only through pure data (`tpp_telemetry_demand_t` and `tpp_contact_telemetry_t`).
-* Users on un-patched kernels get physical contact geometry today with a one-line `udev` `TAG+="uaccess"` rule instead of waiting for upstream kernel HID drivers (see [hardware-assist.md](hardware-assist.md)).
+* Users on un-patched kernels get physical contact geometry today with a one-line `udev` `TAG+="uaccess"` rule instead of waiting for upstream kernel HID drivers (see [docs/hardware/pixart-pixa3854.md](hardware/pixart-pixa3854.md)).
 * Whenever a kernel driver already provides native `ABS_MT_TOUCH_MAJOR` and `ABS_MT_TOUCH_MINOR` (or adds it in the future), `evdev_decoder.c` sets `TPP_CONTACT_HAS_ELLIPSE` directly on the contact and core `libtouchpadphysics` uses it with zero extra hardware polling.
 
 ---
