@@ -1,6 +1,7 @@
 #ifndef TPP_HARDWARE_ASSIST_INTERNAL_H
 #define TPP_HARDWARE_ASSIST_INTERNAL_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #endif
 
 #include "touchpadphysics-assist.h"
+#include "log_internal.h"
 #include "assist_raw_ring.h"
 
 static inline bool tpp_assist_is_valid_evdev_sysname(const char *sysname) {
@@ -33,24 +35,12 @@ typedef struct {
     _Atomic(bool) fast_raw_enabled;
 #endif
     int notify_fd;
-    uint32_t log_level;
-    uint32_t log_subsystem_mask;
-    uint32_t log_head;
-    uint32_t log_count;
-    uint32_t log_dropped;
-    tpp_log_record_t log_records[TPP_LOG_RING_CAPACITY];
+    tpp_log_ring_t log_ring;
     tpp_assist_raw_ring_t raw_ring;
 } tpp_assist_sinks_t;
 
 static inline tpp_log_record_t tpp_assist_make_log(uint64_t t_ns, uint32_t level, uint32_t kind) {
-    tpp_log_record_t rec;
-    memset(&rec, 0, sizeof(rec));
-    rec.t_ns = t_ns;
-    rec.level = level;
-    rec.subsystem = TPP_LOG_SUBSYS_ASSIST;
-    rec.kind = kind;
-    rec.contact_id = TPP_LOG_CONTACT_ID_NONE;
-    return rec;
+    return tpp_log_make_record(t_ns, level, TPP_LOG_SUBSYS_ASSIST, kind, TPP_LOG_CONTACT_ID_NONE);
 }
 
 static inline void tpp_assist_fill_probe_fail(tpp_log_record_t *diag_out,

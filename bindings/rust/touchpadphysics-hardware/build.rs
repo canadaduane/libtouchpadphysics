@@ -10,6 +10,7 @@ fn main() {
         .expect("touchpadphysics-hardware must live under bindings/rust/touchpadphysics-hardware");
 
     let core_inc = repo_root.join("include");
+    let core_src = repo_root.join("src");
     let hw_dir = repo_root.join("hardware");
     let hw_inc = hw_dir.join("include");
     let hw_src = hw_dir.join("src");
@@ -37,6 +38,7 @@ fn main() {
     let headers = [
         core_inc.join("touchpadphysics.h"),
         core_inc.join("touchpadphysics-log.h"),
+        core_src.join("log_internal.h"),
         hw_inc.join("touchpadphysics-heatmap.h"),
         hw_inc.join("touchpadphysics-assist.h"),
         hw_src.join("assist_internal.h"),
@@ -53,6 +55,7 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .include(&core_inc)
+        .include(&core_src)
         .include(&hw_inc)
         .flag_if_supported("-std=c11")
         .flag_if_supported("-Wall")

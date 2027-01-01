@@ -8,6 +8,11 @@
 
 #include "touchpadphysics-assist.h"
 
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(TPP_ASSIST_RAW_RING_CAPACITY > 0U,
+               "TPP_ASSIST_RAW_RING_CAPACITY must be positive");
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

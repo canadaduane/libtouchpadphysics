@@ -138,7 +138,7 @@ if get_option('hardware_assist')
   libtouchpadphysics_hardware = both_libraries(
     'touchpadphysics-hardware',
     hw_sources,
-    include_directories : [inc_dir, hw_inc_dir],
+    include_directories : [inc_dir, src_dir, hw_inc_dir],
     c_args : lib_c_args,
     dependencies : [libtouchpadphysics_dep, m_dep, threads_dep],
     version : meson.project_version(),
@@ -180,7 +180,7 @@ if get_option('hardware_assist')
   test_assist_internals = executable(
     'test_assist_internals',
     files('tests/test_assist_internals.c'),
-    include_directories : [inc_dir, hw_inc_dir, hw_src_dir],
+    include_directories : [inc_dir, src_dir, hw_inc_dir, hw_src_dir],
     link_with : [libtouchpadphysics_hardware.get_static_lib(), libtouchpadphysics.get_static_lib()],
     dependencies : [m_dep, threads_dep],
   )

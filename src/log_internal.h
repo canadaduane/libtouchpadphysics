@@ -48,10 +48,10 @@ static inline bool tpp_log_ring_enabled(const tpp_log_ring_t *ring,
            (ring->subsystem_mask & subsystem) != 0U;
 }
 
-static inline void tpp_log_ring_push(tpp_log_ring_t *ring,
+static inline bool tpp_log_ring_push(tpp_log_ring_t *ring,
                                      const tpp_log_record_t *rec) {
     if (!rec || !tpp_log_ring_enabled(ring, rec->level, rec->subsystem)) {
-        return;
+        return false;
     }
     if (ring->count == TPP_LOG_RING_CAPACITY) {
         ring->records[ring->head] = *rec;
@@ -64,6 +64,11 @@ static inline void tpp_log_ring_push(tpp_log_ring_t *ring,
         ring->records[tail] = *rec;
         ring->count++;
     }
+    return true;
+}
+
+static inline bool tpp_log_ring_has_pending(const tpp_log_ring_t *ring) {
+    return ring != NULL && ring->count > 0U;
 }
 
 static inline uint32_t tpp_log_ring_drain(tpp_log_ring_t *ring,
