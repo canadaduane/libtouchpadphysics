@@ -123,6 +123,7 @@ hardware/
   src/
     assist_internal.h           # Internal tpp_assist_driver_ops_t vtable
     assist_raw_ring.h           # Pure lazy 16-slot raw heatmap ring buffer
+    heatmap_internal.h          # Shared pure grid-index clamping helpers
     heatmap.c                   # Reusable across any capacitive heatmap touchpad
     assist_timing.c             # Reusable 20-sample p95 window, re-probe, and backoff
     assist_registry.c           # Driver table checked by tpp_assist_probe_evdev()

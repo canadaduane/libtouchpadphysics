@@ -71,6 +71,11 @@ void tpp_assist_probe_pick_best(tpp_assist_probe_status_t *best_status,
                                 tpp_log_record_t *best_diag,
                                 tpp_assist_probe_status_t cand_status,
                                 const tpp_log_record_t *cand_diag);
+bool tpp_assist_timing_plan_launch(const tpp_assist_timing_t *timing,
+                                   uint64_t now_ns,
+                                   uint64_t deadline_ns,
+                                   bool *is_reprobe_out,
+                                   uint64_t *reprobe_elapsed_ns_out);
 
 static inline void tpp_assist_log_push(tpp_assist_sinks_t *sinks, const tpp_log_record_t *rec) {
     if (rec) {

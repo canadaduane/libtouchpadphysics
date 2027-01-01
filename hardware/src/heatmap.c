@@ -1,4 +1,5 @@
 #include "touchpadphysics-heatmap.h"
+#include "heatmap_internal.h"
 
 #include <limits.h>
 #include <math.h>
@@ -264,21 +265,14 @@ static void fit_blob_ellipses(const int16_t *cells,
     }
 }
 
-static int clamp_grid_index(double scaled, int limit) {
-    if (!isfinite(scaled) || scaled <= 0.0) return 0;
-    if (scaled >= (double)(limit - 1)) return limit - 1;
-    return (int)floor(scaled);
-}
-
 static double sample_local_peak_3x3(const int16_t *cells,
                                     const tpp_heatmap_geometry_t *geom,
                                     double x_mm,
                                     double y_mm) {
     int cols = (int)geom->cols;
     int rows = (int)geom->rows;
-    double from_top = geom->origin_top_left ? (geom->height_mm - y_mm) : y_mm;
-    int col = clamp_grid_index((x_mm / geom->width_mm) * (double)cols, cols);
-    int row = clamp_grid_index((from_top / geom->height_mm) * (double)rows, rows);
+    int col = (int)tpp_heatmap_x_to_col(geom, x_mm);
+    int row = (int)tpp_heatmap_y_to_row(geom, y_mm);
 
     double best = 0.0;
     for (int dr = -1; dr <= 1; dr++) {

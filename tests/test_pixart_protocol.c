@@ -75,7 +75,7 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
         tpp_assist_timing_observe_ok(&timing, MS(100 + i * 100), MS(50));
     }
 
-    /* 1. Upper-pad contact (y = 66 mm -> row 1 + margin 3 = 5 rows = 290B -> 2 chunks). */
+    /* 1. Upper-pad contact (y = 66 mm -> row 1 + margin 3 = 5 rows = 290B -> 2 chunks = 512B = 8 complete rows). */
     tpp_telemetry_demand_t demand;
     memset(&demand, 0, sizeof(demand));
     demand.count = 2;
@@ -94,9 +94,9 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     TPP_CHECK(plan.should_read);
     TPP_CHECK(!plan.is_reprobe);
     TPP_CHECK_EQ_U64(plan.reprobe_elapsed_ns, 0ULL);
-    TPP_CHECK_EQ_I64(plan.n_targets, 1);
+    TPP_CHECK_EQ_U64(plan.n_targets, 1U);
     TPP_CHECK_EQ_I64(plan.targets[0].contact_id, 10);
-    TPP_CHECK_EQ_U64(plan.rows_read, 5U);
+    TPP_CHECK_EQ_U64(plan.rows_read, 8U);
     TPP_CHECK_EQ_U64(plan.n_chunks, 2U);
     TPP_CHECK_EQ_U64(plan.total_bytes, 512U);
 
@@ -104,7 +104,7 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
     TPP_CHECK(plan.should_read);
     TPP_CHECK(!plan.is_reprobe);
-    TPP_CHECK_EQ_I64(plan.n_targets, 2);
+    TPP_CHECK_EQ_U64(plan.n_targets, 2U);
     TPP_CHECK_EQ_U64(plan.rows_read, 19U);
     TPP_CHECK_EQ_U64(plan.n_chunks, 5U);
     TPP_CHECK_EQ_U64(plan.total_bytes, 1102U);
@@ -126,7 +126,7 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(510), &geom, &opts, &plan);
     TPP_CHECK(!plan.should_read);
     TPP_CHECK(!plan.is_reprobe);
-    TPP_CHECK_EQ_I64(plan.n_targets, 0);
+    TPP_CHECK_EQ_U64(plan.n_targets, 0U);
 
     demand.targets[0].deadline_ns = MS(5530);
     tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(5500), &geom, &opts, &plan);
@@ -162,12 +162,12 @@ static void test_pixart_read_planner_dedup_deadlines_and_partial_rows(void) {
     demand.targets[1].deadline_ns = MS(1000);
     tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
     TPP_CHECK(!plan.should_read);
-    TPP_CHECK_EQ_I64(plan.n_targets, 0);
+    TPP_CHECK_EQ_U64(plan.n_targets, 0U);
 
     demand.targets[1].y_mm = 66.0; /* Make target 21 valid */
     tpp_pixart_plan_read(&demand, NULL, 0, &timing, MS(600), &geom, &opts, &plan);
     TPP_CHECK(plan.should_read);
-    TPP_CHECK_EQ_I64(plan.n_targets, 1);
+    TPP_CHECK_EQ_U64(plan.n_targets, 1U);
     TPP_CHECK_EQ_I64(plan.targets[0].contact_id, 21);
 }
 
@@ -214,13 +214,86 @@ static void test_pixart_frame_plausibility_guard(void) {
 
 static void test_pixart_read_ok_log_level_promotion(void) {
     /* Idle reprobe (0 targets) and fully matched reads stay at TRACE. */
-    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(0, 0), TPP_LOG_TRACE);
-    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(1, 1), TPP_LOG_TRACE);
-    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2, 2), TPP_LOG_TRACE);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(0U, 0U), TPP_LOG_TRACE);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(1U, 1U), TPP_LOG_TRACE);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2U, 2U), TPP_LOG_TRACE);
     /* Zero-match and partial-match reads promote to DEBUG. */
-    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(1, 0), TPP_LOG_DEBUG);
-    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2, 0), TPP_LOG_DEBUG);
-    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2, 1), TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(1U, 0U), TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2U, 0U), TPP_LOG_DEBUG);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2U, 1U), TPP_LOG_DEBUG);
+}
+
+static void encode_sram_cell_le(uint8_t *raw, uint32_t idx, int16_t val) {
+    uint16_t u = (uint16_t)val;
+    raw[2U * idx] = (uint8_t)(u & 0xFFU);
+    raw[2U * idx + 1U] = (uint8_t)(u >> 8);
+}
+
+static void test_pixart_blob_match_counting_and_debug_promotion(void) {
+    tpp_heatmap_geometry_t geom = {
+        .rows = 19,
+        .cols = 29,
+        .width_mm = 111.42,
+        .height_mm = 73.0,
+        .origin_top_left = true,
+    };
+    tpp_heatmap_params_t params;
+    tpp_heatmap_params_default(&params);
+
+    uint8_t raw[19U * 29U * 2U];
+    int16_t cells[TPP_HEATMAP_MAX_CELLS];
+    tpp_heatmap_blob_t blobs[TPP_HEATMAP_MAX_BLOBS];
+    tpp_contact_telemetry_t items[TPP_MAX_CONTACTS];
+    uint32_t decoded = 0U;
+
+    tpp_telemetry_target_t targets[2];
+    memset(targets, 0, sizeof(targets));
+    /* Row 4, col 8 -> x ~ 32.7 mm, y ~ 55.7 mm. */
+    targets[0].contact_id = 101;
+    targets[0].x_mm = 32.7;
+    targets[0].y_mm = 55.7;
+    /* Row 12, col 20 -> x ~ 78.8 mm, y ~ 25.0 mm. */
+    targets[1].contact_id = 102;
+    targets[1].x_mm = 78.8;
+    targets[1].y_mm = 25.0;
+
+    /* 1. Blank heatmap + 1 target: 3x3 fallback emits 1 pressure-only item, 0 blob matches -> DEBUG. */
+    memset(raw, 0, sizeof(raw));
+    TPP_REQUIRE(tpp_pixart_unpack_sram(raw, sizeof(raw), geom.rows, geom.cols, cells, &decoded) == 551U);
+    int n_blobs = tpp_heatmap_segment(cells, &geom, &params, blobs, TPP_HEATMAP_MAX_BLOBS);
+    int n_items = tpp_heatmap_match_targets(cells, &geom, &params, blobs, n_blobs,
+                                            targets, 1, MS(100), items, TPP_MAX_CONTACTS);
+    TPP_CHECK_EQ_I64(n_blobs, 0);
+    TPP_CHECK_EQ_I64(n_items, 1);
+    TPP_CHECK_EQ_U64(items[0].flags, TPP_CONTACT_HAS_PRESSURE);
+    uint32_t matched = tpp_pixart_count_blob_matches(items, n_items);
+    TPP_CHECK_EQ_U64(matched, 0U);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(1U, matched), TPP_LOG_DEBUG);
+
+    /* 2. 1 real finger blob + 1 faint sub-threshold graze (40 < 70): 2 items, 1 match -> DEBUG. */
+    encode_sram_cell_le(raw, 4U * 29U + 8U, 1900);
+    encode_sram_cell_le(raw, 12U * 29U + 20U, 40);
+    TPP_REQUIRE(tpp_pixart_unpack_sram(raw, sizeof(raw), geom.rows, geom.cols, cells, &decoded) == 551U);
+    n_blobs = tpp_heatmap_segment(cells, &geom, &params, blobs, TPP_HEATMAP_MAX_BLOBS);
+    n_items = tpp_heatmap_match_targets(cells, &geom, &params, blobs, n_blobs,
+                                        targets, 2, MS(200), items, TPP_MAX_CONTACTS);
+    TPP_CHECK_EQ_I64(n_blobs, 1);
+    TPP_CHECK_EQ_I64(n_items, 2);
+    matched = tpp_pixart_count_blob_matches(items, n_items);
+    TPP_CHECK_EQ_U64(matched, 1U);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2U, matched), TPP_LOG_DEBUG);
+
+    /* 3. 2 matched blobs: 2 items, 2 matches -> TRACE. */
+    encode_sram_cell_le(raw, 12U * 29U + 20U, 1850);
+    TPP_REQUIRE(tpp_pixart_unpack_sram(raw, sizeof(raw), geom.rows, geom.cols, cells, &decoded) == 551U);
+    n_blobs = tpp_heatmap_segment(cells, &geom, &params, blobs, TPP_HEATMAP_MAX_BLOBS);
+    n_items = tpp_heatmap_match_targets(cells, &geom, &params, blobs, n_blobs,
+                                        targets, 2, MS(300), items, TPP_MAX_CONTACTS);
+    TPP_CHECK_EQ_I64(n_blobs, 2);
+    TPP_CHECK_EQ_I64(n_items, 2);
+    matched = tpp_pixart_count_blob_matches(items, n_items);
+    TPP_CHECK_EQ_U64(matched, 2U);
+    TPP_CHECK_EQ_U64(tpp_pixart_read_ok_log_level(2U, matched), TPP_LOG_TRACE);
 }
 
 int main(void) {
@@ -228,5 +301,6 @@ int main(void) {
     TPP_RUN_TEST(test_pixart_read_planner_dedup_deadlines_and_partial_rows);
     TPP_RUN_TEST(test_pixart_frame_plausibility_guard);
     TPP_RUN_TEST(test_pixart_read_ok_log_level_promotion);
+    TPP_RUN_TEST(test_pixart_blob_match_counting_and_debug_promotion);
     return tpp_test_finish();
 }

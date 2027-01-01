@@ -3,6 +3,9 @@
 #include <math.h>
 #include <string.h>
 
+#include "../../src/assist_internal.h"
+#include "../../src/heatmap_internal.h"
+
 _Static_assert(TPP_HEATMAP_MAX_CELLS * 2U <= TPP_PIXART_MAX_CHUNKS * TPP_PIXART_BURST_PAYLOAD,
                "max heatmap fits in PixArt burst chunks");
 
@@ -101,14 +104,6 @@ static bool id_in_list(const int32_t *ids, int count, int32_t id) {
     return false;
 }
 
-static uint32_t target_row_index(const tpp_heatmap_geometry_t *geom, double y_mm) {
-    double from_top = geom->origin_top_left ? (geom->height_mm - y_mm) : y_mm;
-    double scaled = (from_top / geom->height_mm) * (double)geom->rows;
-    if (!isfinite(scaled) || scaled <= 0.0) return 0U;
-    if (scaled >= (double)(geom->rows - 1U)) return geom->rows - 1U;
-    return (uint32_t)floor(scaled);
-}
-
 void tpp_pixart_plan_read(const tpp_telemetry_demand_t *demand,
                           const int32_t *fulfilled_ids,
                           int n_fulfilled,
@@ -143,27 +138,20 @@ void tpp_pixart_plan_read(const tpp_telemetry_demand_t *demand,
         if (t->deadline_ns > best_deadline) {
             best_deadline = t->deadline_ns;
         }
-        uint32_t r = target_row_index(geom, t->y_mm);
+        uint32_t r = tpp_heatmap_y_to_row(geom, t->y_mm);
         if (r > max_row) {
             max_row = r;
         }
     }
 
-    if (plan_out->n_targets == 0) {
+    if (plan_out->n_targets == 0U) {
         return;
     }
-    if (!tpp_assist_timing_should_launch(timing, now_ns, best_deadline)) {
-        plan_out->n_targets = 0;
+    if (!tpp_assist_timing_plan_launch(timing, now_ns, best_deadline,
+                                       &plan_out->is_reprobe,
+                                       &plan_out->reprobe_elapsed_ns)) {
+        plan_out->n_targets = 0U;
         return;
-    }
-
-    uint64_t remaining = best_deadline - now_ns;
-    uint64_t min_ns = tpp_assist_timing_observed_min_ns(timing);
-    if (remaining < min_ns) {
-        plan_out->is_reprobe = true;
-        plan_out->reprobe_elapsed_ns =
-            (timing->has_attempt && now_ns >= timing->last_attempt_ns)
-                ? (now_ns - timing->last_attempt_ns) : 0ULL;
     }
 
     uint32_t rows_to_read = geom->rows;
@@ -181,10 +169,13 @@ void tpp_pixart_plan_read(const tpp_telemetry_demand_t *demand,
     uint32_t capped_bytes = n_chunks * TPP_PIXART_BURST_PAYLOAD;
     if (capped_bytes > full_bytes) capped_bytes = full_bytes;
 
+    uint32_t full_rows = (capped_bytes / 2U) / geom->cols;
+    if (full_rows > geom->rows) full_rows = geom->rows;
+
     plan_out->should_read = true;
     plan_out->n_chunks = n_chunks;
     plan_out->total_bytes = capped_bytes;
-    plan_out->rows_read = rows_to_read;
+    plan_out->rows_read = full_rows;
 }
 
 uint32_t tpp_pixart_unpack_sram(const uint8_t *raw_bytes,
@@ -241,8 +232,19 @@ bool tpp_pixart_frame_is_plausible(const int16_t *cells,
     return true;
 }
 
-uint32_t tpp_pixart_read_ok_log_level(int n_targets, int n_matched) {
-    if (n_targets > 0 && n_matched < n_targets) {
+uint32_t tpp_pixart_count_blob_matches(const tpp_contact_telemetry_t *items, int n_items) {
+    if (!items || n_items <= 0) return 0U;
+    uint32_t matched = 0U;
+    for (int i = 0; i < n_items; i++) {
+        if ((items[i].flags & TPP_CONTACT_HAS_ELLIPSE) != 0U) {
+            matched++;
+        }
+    }
+    return matched;
+}
+
+uint32_t tpp_pixart_read_ok_log_level(uint32_t n_targets, uint32_t n_matched) {
+    if (n_targets > 0U && n_matched < n_targets) {
         return TPP_LOG_DEBUG;
     }
     return TPP_LOG_TRACE;

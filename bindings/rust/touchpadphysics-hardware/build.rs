@@ -40,6 +40,8 @@ fn main() {
         hw_inc.join("touchpadphysics-heatmap.h"),
         hw_inc.join("touchpadphysics-assist.h"),
         hw_src.join("assist_internal.h"),
+        hw_src.join("assist_raw_ring.h"),
+        hw_src.join("heatmap_internal.h"),
         pixart_dir.join("pixart_protocol.h"),
         abi_check_hdr,
     ];

@@ -64,11 +64,11 @@ typedef struct {
     uint64_t t_start_ns;                              /* host CLOCK_MONOTONIC read start */
     uint64_t t_end_ns;                                /* host CLOCK_MONOTONIC read end */
     tpp_heatmap_geometry_t geom;                      /* 32 bytes: rows, cols, width_mm, height_mm, origin_top_left */
-    uint32_t rows_read;                               /* actual rows read in partial burst (<= geom.rows) */
+    uint32_t rows_read;                               /* complete rows backed by burst bytes (<= geom.rows) */
     uint32_t decoded_cells;                           /* bytes-backed cells (trailing cells zero-filled) */
     uint32_t n_targets;                               /* demanded targets snapshotted for this read */
     uint32_t n_blobs;                                 /* segmented blobs */
-    uint32_t n_matched;                               /* matched telemetry items */
+    uint32_t n_matched;                               /* targets matched to segmented blobs */
     bool is_reprobe;                                  /* true when triggered by idle reprobe */
     uint8_t reserved[3];                              /* always 0 */
     tpp_telemetry_target_t targets[TPP_MAX_CONTACTS]; /* 480 bytes: exact worker demand snapshot */

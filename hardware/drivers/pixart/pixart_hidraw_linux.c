@@ -482,6 +482,8 @@ static void *pixart_worker_main(void *arg) {
 
         int n_blobs = 0;
         int n_items = 0;
+        uint32_t blobs_u32 = 0U;
+        uint32_t matched_u32 = 0U;
         uint32_t decoded_cells = 0U;
         uint32_t n_cells = 0U;
         if (ok) {
@@ -499,8 +501,10 @@ static void *pixart_worker_main(void *arg) {
                                               blobs, TPP_HEATMAP_MAX_BLOBS);
                 n_items = tpp_heatmap_match_targets(cells, &geom, &heatmap_params,
                                                     blobs, n_blobs,
-                                                    plan.targets, plan.n_targets,
+                                                    plan.targets, (int)plan.n_targets,
                                                     t_end, items, TPP_MAX_CONTACTS);
+                blobs_u32 = (n_blobs > 0) ? (uint32_t)n_blobs : 0U;
+                matched_u32 = tpp_pixart_count_blob_matches(items, n_items);
             }
         }
 
@@ -513,11 +517,10 @@ static void *pixart_worker_main(void *arg) {
             raw_frame.geom = geom;
             raw_frame.rows_read = plan.rows_read;
             raw_frame.decoded_cells = decoded_cells;
-            uint32_t nt = (plan.n_targets > 0) ? (uint32_t)plan.n_targets : 0U;
-            if (nt > TPP_MAX_CONTACTS) nt = TPP_MAX_CONTACTS;
+            uint32_t nt = (plan.n_targets <= TPP_MAX_CONTACTS) ? plan.n_targets : TPP_MAX_CONTACTS;
             raw_frame.n_targets = nt;
-            raw_frame.n_blobs = (n_blobs > 0) ? (uint32_t)n_blobs : 0U;
-            raw_frame.n_matched = (n_items > 0) ? (uint32_t)n_items : 0U;
+            raw_frame.n_blobs = blobs_u32;
+            raw_frame.n_matched = matched_u32;
             raw_frame.is_reprobe = plan.is_reprobe;
             if (nt > 0U) {
                 memcpy(raw_frame.targets, plan.targets, nt * sizeof(tpp_telemetry_target_t));
@@ -557,13 +560,13 @@ static void *pixart_worker_main(void *arg) {
                 }
                 tpp_log_record_t rrec = tpp_assist_make_log(
                     t_end,
-                    tpp_pixart_read_ok_log_level(plan.n_targets, n_items),
+                    tpp_pixart_read_ok_log_level(plan.n_targets, matched_u32),
                     TPP_LOG_ASSIST_READ_OK);
                 rrec.data.assist_read.duration_ns = dur_ns;
                 rrec.data.assist_read.rows_read = plan.rows_read;
-                rrec.data.assist_read.n_blobs = (uint32_t)n_blobs;
-                rrec.data.assist_read.n_matched = (uint32_t)n_items;
-                rrec.data.assist_read.n_targets = (plan.n_targets > 0) ? (uint32_t)plan.n_targets : 0U;
+                rrec.data.assist_read.n_blobs = blobs_u32;
+                rrec.data.assist_read.n_matched = matched_u32;
+                rrec.data.assist_read.n_targets = plan.n_targets;
                 pending_logs[n_pending_logs++] = rrec;
             } else {
                 tpp_assist_timing_observe_err(&px->timing, t_end);
@@ -578,7 +581,7 @@ static void *pixart_worker_main(void *arg) {
                 erec.data.assist_read.reason = err_reason;
                 erec.data.assist_read.os_errno = (int32_t)err_no;
                 erec.data.assist_read.consecutive_errors = errs;
-                erec.data.assist_read.n_targets = (plan.n_targets > 0) ? (uint32_t)plan.n_targets : 0U;
+                erec.data.assist_read.n_targets = plan.n_targets;
                 pending_logs[n_pending_logs++] = erec;
 
                 if (!was_in_backoff && now_in_backoff) {

@@ -1,4 +1,5 @@
 #include "touchpadphysics-assist.h"
+#include "assist_internal.h"
 
 #include <string.h>
 
@@ -154,9 +155,13 @@ uint64_t tpp_assist_timing_observed_min_ns(const tpp_assist_timing_t *timing) {
     return floor_ns;
 }
 
-bool tpp_assist_timing_should_launch(const tpp_assist_timing_t *timing,
-                                     uint64_t now_ns,
-                                     uint64_t deadline_ns) {
+bool tpp_assist_timing_plan_launch(const tpp_assist_timing_t *timing,
+                                   uint64_t now_ns,
+                                   uint64_t deadline_ns,
+                                   bool *is_reprobe_out,
+                                   uint64_t *reprobe_elapsed_ns_out) {
+    if (is_reprobe_out) *is_reprobe_out = false;
+    if (reprobe_elapsed_ns_out) *reprobe_elapsed_ns_out = 0ULL;
     if (!timing) return false;
     if (deadline_ns <= now_ns) return false;
     if (timing_in_backoff(timing) && now_ns < timing->backoff_until_ns) {
@@ -174,9 +179,21 @@ bool tpp_assist_timing_should_launch(const tpp_assist_timing_t *timing,
         (!timing->has_attempt ||
          (now_ns >= timing->last_attempt_ns &&
           (now_ns - timing->last_attempt_ns) >= timing->params.reprobe_interval_ns))) {
+        if (is_reprobe_out) *is_reprobe_out = true;
+        if (reprobe_elapsed_ns_out) {
+            *reprobe_elapsed_ns_out =
+                (timing->has_attempt && now_ns >= timing->last_attempt_ns)
+                    ? (now_ns - timing->last_attempt_ns) : 0ULL;
+        }
         return true;
     }
     return false;
+}
+
+bool tpp_assist_timing_should_launch(const tpp_assist_timing_t *timing,
+                                     uint64_t now_ns,
+                                     uint64_t deadline_ns) {
+    return tpp_assist_timing_plan_launch(timing, now_ns, deadline_ns, NULL, NULL);
 }
 
 void tpp_assist_timing_reset(tpp_assist_timing_t *timing) {

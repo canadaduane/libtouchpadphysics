@@ -50,7 +50,7 @@ typedef struct {
     uint32_t n_chunks;
     uint32_t total_bytes;
     uint32_t rows_read;
-    int n_targets;
+    uint32_t n_targets;
     bool should_read;
     bool is_reprobe;
     uint64_t reprobe_elapsed_ns;
@@ -113,7 +113,10 @@ bool tpp_pixart_frame_is_plausible(const int16_t *cells,
                                    uint32_t decoded_cells,
                                    uint32_t total_cells);
 
+/* Count telemetry items matched to segmented blobs (excluding 3x3 pressure-only fallbacks). */
+uint32_t tpp_pixart_count_blob_matches(const tpp_contact_telemetry_t *items, int n_items);
+
 /* Return TPP_LOG_DEBUG when requested targets went unmatched, else TPP_LOG_TRACE. */
-uint32_t tpp_pixart_read_ok_log_level(int n_targets, int n_matched);
+uint32_t tpp_pixart_read_ok_log_level(uint32_t n_targets, uint32_t n_matched);
 
 #endif /* TPP_HARDWARE_PIXART_PROTOCOL_H */
