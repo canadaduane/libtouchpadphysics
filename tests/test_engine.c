@@ -4264,12 +4264,49 @@ static void test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id(v
     tpp_engine_destroy(eng);
 }
 
+static void test_resampler_lookback_future_key_does_not_log_zero_dt(void) {
+    tpp_config_t cfg;
+    tpp_config_default(&cfg);
+    cfg.tap_drag = false;
+    cfg.disable_while_typing = false;
+    tpp_engine_t *eng = create_default_engine(true, &cfg);
+    TPP_REQUIRE(eng != NULL);
+    tpp_engine_set_log_filter(eng, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP);
+
+    /* Touchdown at t0, typing event at t0 + 5 ms, lift at t0 + 12 ms, VSync drains at t0 + 25 ms.
+     * The resampler evaluates touchdown at t0 < last_key_ns, so has_last_key must be false. */
+    uint64_t t0 = 1000000000ULL;
+    tpp_contact_t down = tpp_make_contact(50, TPP_CONTACT_MAKE_TOUCH, 50.0, 35.0, 0.5);
+    tpp_push_contacts(eng, t0, t0, &down, 1);
+    tpp_notify_typing_activity(eng, t0 + 5000000ULL);
+    tpp_push_contacts(eng, t0 + 12000000ULL, t0 + 12000000ULL, NULL, 0);
+    tpp_event_batch_t b = tick_vsync_at(eng, t0 + 25000000ULL);
+    TPP_CHECK_EQ_I64(batch_count_type(&b, TPP_EVENT_BUTTON), 2);
+
+    tpp_log_record_t recs[32];
+    uint32_t dropped = 0U;
+    uint32_t n = tpp_engine_drain_logs(eng, recs, 32U, &dropped);
+    TPP_CHECK_EQ_U64(dropped, 0U);
+    int commit_logs = 0;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (recs[i].kind == TPP_LOG_TAP_COMMITTED && recs[i].contact_id == 50) {
+            commit_logs++;
+            TPP_CHECK(!recs[i].data.tap_commit.has_last_key);
+            TPP_CHECK_NEAR(recs[i].data.tap_commit.dt_since_key_s, 0.0, 1e-9);
+        }
+    }
+    TPP_CHECK_EQ_I64(commit_logs, 1);
+
+    tpp_engine_destroy(eng);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_create_validation_and_defaults);
     TPP_RUN_TEST(test_config_validation_and_version_macros);
     TPP_RUN_TEST(test_log_ring_filter_overflow_reset_and_formatter);
     TPP_RUN_TEST(test_core_fsm_structured_log_events);
     TPP_RUN_TEST(test_lifted_async_palms_never_saturate_dedup_or_suppress_reused_id);
+    TPP_RUN_TEST(test_resampler_lookback_future_key_does_not_log_zero_dt);
     TPP_RUN_TEST(test_scroll_friction_hot_reload);
     TPP_RUN_TEST(test_pinch_lifecycle_coalescing_and_cancellation);
     TPP_RUN_TEST(test_click_methods_left_handed_and_middle_emulation);

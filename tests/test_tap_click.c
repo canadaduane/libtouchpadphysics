@@ -1562,6 +1562,169 @@ static void test_tap_click_standalone_log_records(void) {
     TPP_CHECK_EQ_U64(recs[0].data.tap_commit.commit_path, TPP_LOG_TAP_COMMIT_FLUSHED);
 }
 
+static void test_tap_cancel_logging_button_travel_and_config(void) {
+    tpp_tap_click_t tap;
+    tpp_log_ring_t ring;
+    tpp_log_ring_init(&ring);
+    tpp_log_ring_set_filter(&ring, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP);
+    tpp_tap_click_init(&tap);
+    tpp_tap_click_set_log(&tap, &ring);
+
+    tpp_config_t cfg = make_cfg(false);
+    tpp_tap_frame_ctx_t ctx1 = make_ctx(1);
+    tpp_tap_frame_ctx_t ctx0 = make_ctx(0);
+    tpp_event_button_t btns[4];
+    tpp_log_record_t recs[16];
+    uint32_t dropped = 0U;
+
+    /* 1. Physical click during TOUCHING logs CANCEL_BUTTON with real travel_mm and duration_s. */
+    tpp_contact_t c1 = tpp_make_contact(20, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_contact_t c1_step = tpp_make_contact(20, TPP_CONTACT_TOUCHING, 50.8, 40.0, 0.5);
+    tpp_tap_button_ctx_t pad_1f = make_btn_ctx(1, true, &c1_step, 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(100), &c1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(120), &c1_step, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(
+        tpp_tap_click_step_button(&tap, &cfg, MS(145), &pad_1f, TPP_BTN_LEFT, true, btns, 4, NULL), 1);
+    TPP_CHECK_EQ_I64(
+        tpp_tap_click_step_button(&tap, &cfg, MS(160), &pad_1f, TPP_BTN_LEFT, false, btns, 4, NULL), 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(170), NULL, 0, &ctx0, btns, 4), 0);
+
+    uint32_t n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 1U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, 20);
+    TPP_CHECK_EQ_U64(recs[0].t_ns, MS(145));
+    TPP_CHECK_EQ_U64(recs[0].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_BUTTON);
+    TPP_CHECK_NEAR(recs[0].data.tap_cancel.travel_mm, 0.8, 1e-6);
+    TPP_CHECK_NEAR(recs[0].data.tap_cancel.duration_s, 0.045, 1e-6);
+
+    /* 2. Absorbed physical left click during TAPPED logs CANCEL_BUTTON (not COMMITTED). */
+    tpp_config_t cfg_drag = make_cfg(true);
+    tpp_contact_t c2 = tpp_make_contact(21, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_tap_button_ctx_t nonpad = make_btn_ctx(0, false, NULL, 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, MS(200), &c2, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, MS(220), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(
+        tpp_tap_click_step_button(&tap, &cfg_drag, MS(250), &nonpad, TPP_BTN_LEFT, true, btns, 4, NULL), 1);
+    TPP_CHECK_EQ_I64(
+        tpp_tap_click_step_button(&tap, &cfg_drag, MS(260), &nonpad, TPP_BTN_LEFT, false, btns, 4, NULL), 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_drag, MS(270), NULL, 0, &ctx0, btns, 4), 0);
+
+    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 1U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, 21);
+    TPP_CHECK_EQ_U64(recs[0].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_BUTTON);
+
+    /* 3. Absorbed physical left click during VERIFY_WAIT logs CANCEL_BUTTON. */
+    ctx1.verify_window_ns = MS(65);
+    ctx0.verify_window_ns = MS(65);
+    tpp_contact_t c3 = tpp_make_contact(22, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(300), &c3, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(320), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(
+        tpp_tap_click_step_button(&tap, &cfg, MS(335), &nonpad, TPP_BTN_LEFT, true, btns, 4, NULL), 1);
+    TPP_CHECK_EQ_I64(
+        tpp_tap_click_step_button(&tap, &cfg, MS(345), &nonpad, TPP_BTN_LEFT, false, btns, 4, NULL), 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(355), NULL, 0, &ctx0, btns, 4), 0);
+
+    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 2U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_VERIFY_WAIT);
+    TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[1].contact_id, 22);
+    TPP_CHECK_EQ_U64(recs[1].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_BUTTON);
+
+    /* 4. Middle-button emulation MAYBE during TOUCHING logs CANCEL_BUTTON once. */
+    ctx1.verify_window_ns = 0ULL;
+    ctx0.verify_window_ns = 0ULL;
+    tpp_config_t cfg_mid = cfg;
+    cfg_mid.middle_button_emulation = true;
+    tpp_contact_t c4 = tpp_make_contact(23, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_tap_button_ctx_t nonpad_1f = make_btn_ctx(1, false, &c4, 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_mid, MS(400), &c4, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(
+        tpp_tap_click_step_button(&tap, &cfg_mid, MS(415), &nonpad_1f, TPP_BTN_LEFT, true, btns, 4, NULL), 0);
+    /* Releasing flushes apply_resolved_press from DEAD and must not log a second cancel. */
+    TPP_CHECK_EQ_I64(
+        tpp_tap_click_step_button(&tap, &cfg_mid, MS(425), &nonpad_1f, TPP_BTN_LEFT, false, btns, 4, NULL), 2);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_mid, MS(435), NULL, 0, &ctx0, btns, 4), 0);
+
+    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 1U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_I64(recs[0].contact_id, 23);
+    TPP_CHECK_EQ_U64(recs[0].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_BUTTON);
+
+    /* 5. Duration and palm cancels preserve real travel_mm from anchors. */
+    tpp_contact_t c5 = tpp_make_contact(24, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_contact_t c5_move = tpp_make_contact(24, TPP_CONTACT_TOUCHING, 50.6, 40.0, 0.5);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(500), &c5, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(520), &c5_move, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(750), &c5_move, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(760), NULL, 0, &ctx0, btns, 4), 0);
+
+    tpp_contact_t c6 = tpp_make_contact(25, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_contact_t c6_move = tpp_make_contact(25, TPP_CONTACT_TOUCHING, 50.9, 40.0, 0.5);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(800), &c6, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg, MS(820), &c6_move, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_telemetry(&tap, MS(830), 25, true, false, NULL, btns, 4), 0);
+
+    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 2U);
+    TPP_CHECK_EQ_U64(recs[0].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_DURATION);
+    TPP_CHECK_NEAR(recs[0].data.tap_cancel.travel_mm, 0.6, 1e-6);
+    TPP_CHECK_EQ_U64(recs[1].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_ASYNC_PALM);
+    TPP_CHECK_NEAR(recs[1].data.tap_cancel.travel_mm, 0.9, 1e-6);
+
+    /* 6. Disabling tap_drag while dragging and tap_drag_lock during DRAGGING_WAIT log CANCEL_CONFIG. */
+    tpp_config_t cfg_lock = make_cfg(true);
+    cfg_lock.tap_drag_lock = TPP_DRAG_LOCK_TIMEOUT;
+    cfg_lock.tap_drag_lock_timeout_s = 0.5;
+    tpp_contact_t g1 = tpp_make_contact(26, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_contact_t g2 = tpp_make_contact(27, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_contact_t g2_drag = tpp_make_contact(27, TPP_CONTACT_TOUCHING, 56.0, 40.0, 0.5);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1000), &g1, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1020), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1060), &g2, 1, &ctx1, btns, 4), 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1080), &g2_drag, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING);
+
+    tpp_config_t cfg_nodrag = cfg_lock;
+    cfg_nodrag.tap_drag = false;
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_nodrag, true, btns, 4), 1);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DEAD);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1100), NULL, 0, &ctx0, btns, 4), 0);
+
+    /* Re-enter DRAGGING then lift into DRAGGING_WAIT, then disable tap_drag_lock. */
+    tpp_contact_t g3 = tpp_make_contact(28, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_contact_t g4 = tpp_make_contact(29, TPP_CONTACT_MAKE_TOUCH, 50.0, 40.0, 0.5);
+    tpp_contact_t g4_drag = tpp_make_contact(29, TPP_CONTACT_TOUCHING, 56.0, 40.0, 0.5);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1200), &g3, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1220), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1260), &g4, 1, &ctx1, btns, 4), 1);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1280), &g4_drag, 1, &ctx1, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tpp_tap_click_step_contacts(&tap, &cfg_lock, MS(1300), NULL, 0, &ctx0, btns, 4), 0);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_DRAGGING_WAIT);
+
+    tpp_config_t cfg_nolock = cfg_lock;
+    cfg_nolock.tap_drag_lock = TPP_DRAG_LOCK_NONE;
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_nolock, false, btns, 4), 1);
+    TPP_CHECK_EQ_I64(tap.state, TPP_TAP_IDLE);
+
+    /* Disabling tap_to_click while already IDLE must not log a spurious cancel. */
+    tpp_config_t cfg_off = cfg_lock;
+    cfg_off.tap_to_click = false;
+    TPP_CHECK_EQ_I64(tpp_tap_click_on_config_change(&tap, &cfg_off, false, btns, 4), 0);
+
+    n = tpp_log_ring_drain(&ring, recs, 16U, &dropped);
+    TPP_REQUIRE(n == 2U);
+    TPP_CHECK_EQ_U64(recs[0].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_U64(recs[0].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_CONFIG);
+    TPP_CHECK_EQ_U64(recs[1].kind, TPP_LOG_TAP_CANCELLED);
+    TPP_CHECK_EQ_U64(recs[1].data.tap_cancel.reason, TPP_LOG_TAP_CANCEL_CONFIG);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_tap_thresholds_mapping_and_disqualification);
     TPP_RUN_TEST(test_deferred_tap_drag_multitap_and_config_guards);
@@ -1576,6 +1739,7 @@ int main(void) {
     TPP_RUN_TEST(test_dead_state_clears_anchors_and_nonfinite_guards);
     TPP_RUN_TEST(test_pending_verify_info_and_query_helpers);
     TPP_RUN_TEST(test_tap_click_standalone_log_records);
+    TPP_RUN_TEST(test_tap_cancel_logging_button_travel_and_config);
 
     int rc = tpp_test_finish();
     if (rc == 0) {

@@ -677,6 +677,7 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
     int32_t palm_locked_ids[TPP_MAX_CONTACTS];
     int n_palm_locked = tpp_model_collect_palm_locked_ids(
         &engine->model, palm_locked_ids, TPP_MAX_CONTACTS);
+    bool has_prior_key = engine->has_last_key && (t_ns >= engine->last_key_ns);
     tpp_tap_frame_ctx_t tap_ctx = {
         .eligible_fingers = tpp_model_eligible_fingers(&engine->model),
         .scroll_active = tpp_model_scroll_active(&engine->model),
@@ -686,8 +687,8 @@ static void step_tap_click_for_frame(tpp_engine_t *engine,
         .palm_locked_ids = palm_locked_ids,
         .n_palm_locked = n_palm_locked,
         .verify_window_ns = engine->active_verify_window_ns,
-        .has_last_key = engine->has_last_key,
-        .dt_since_key_s = engine->has_last_key ? tpp_ns_diff_s(t_ns, engine->last_key_ns) : 0.0,
+        .has_last_key = has_prior_key,
+        .dt_since_key_s = has_prior_key ? tpp_ns_diff_s(t_ns, engine->last_key_ns) : 0.0,
     };
     tpp_event_button_t btns[TPP_ENGINE_MAX_STEP_BUTTONS];
     int n_btns = tpp_tap_click_step_contacts(&engine->tap_click,

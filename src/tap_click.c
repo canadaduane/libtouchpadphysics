@@ -369,18 +369,39 @@ static int abort_held_drag(tpp_tap_click_t *tap,
 static void tap_log_cancel(tpp_tap_click_t *tap,
                            uint64_t t_ns,
                            int32_t contact_id,
-                           tpp_log_tap_cancel_reason_t reason,
-                           double travel_mm,
-                           double duration_s,
-                           uint32_t fingers) {
+                           tpp_log_tap_cancel_reason_t reason) {
     if (!tpp_log_ring_enabled(tap->log, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP)) return;
+    double dur_s = (t_ns > 0ULL && tap->touchdown_ns > 0ULL && t_ns >= tap->touchdown_ns)
+        ? tpp_ns_diff_s(t_ns, tap->touchdown_ns) : 0.0;
+    uint32_t fingers = (tap->max_fingers > 0) ? (uint32_t)tap->max_fingers : 0U;
     tpp_log_record_t rec = tpp_log_make_record(
         t_ns, TPP_LOG_DEBUG, TPP_LOG_SUBSYS_TAP, TPP_LOG_TAP_CANCELLED, contact_id);
-    rec.data.tap_cancel.travel_mm = travel_mm;
-    rec.data.tap_cancel.duration_s = duration_s;
+    rec.data.tap_cancel.travel_mm = tap_anchors_max_travel_mm(tap);
+    rec.data.tap_cancel.duration_s = dur_s;
     rec.data.tap_cancel.reason = (uint32_t)reason;
     rec.data.tap_cancel.fingers = fingers;
     tpp_log_ring_push(tap->log, &rec);
+}
+
+static int tap_cancel_to_state(tpp_tap_click_t *tap,
+                               uint64_t t_ns,
+                               int32_t contact_id,
+                               tpp_log_tap_cancel_reason_t reason,
+                               bool consume_touch,
+                               tpp_event_button_t *out_btns,
+                               int max_btns,
+                               int n_out) {
+    bool release_left = tap_is_holding_tap_drag_left(tap->state);
+    tap_log_cancel(tap, t_ns, contact_id, reason);
+    if (release_left) {
+        return abort_held_drag(tap, consume_touch, out_btns, max_btns, n_out);
+    }
+    if (consume_touch) {
+        enter_dead_state(tap);
+    } else {
+        reset_tap_tracking(tap);
+    }
+    return n_out;
 }
 
 static void tap_log_verify_wait(tpp_tap_click_t *tap,
@@ -418,28 +439,16 @@ static int cancel_anchored_tap_state(tpp_tap_click_t *tap,
                                      int max_btns,
                                      bool *handled) {
     if (handled) *handled = false;
-    uint32_t fingers = (tap->max_fingers > 0) ? (uint32_t)tap->max_fingers : 0U;
-    double dur_s = (t_ns > 0ULL && t_ns >= tap->touchdown_ns)
-        ? tpp_ns_diff_s(t_ns, tap->touchdown_ns) : 0.0;
     switch (tap->state) {
     case TPP_TAP_TOUCHING:
     case TPP_TAP_TAPPED:
     case TPP_TAP_VERIFY_WAIT:
-        tap_log_cancel(tap, t_ns, contact_id, reason, 0.0, dur_s, fingers);
-        if (has_live_non_palm) {
-            enter_dead_state(tap);
-        } else {
-            reset_tap_tracking(tap);
-        }
-        if (handled) *handled = true;
-        return 0;
-
     case TPP_TAP_DRAGGING_OR_DOUBLETAP:
     case TPP_TAP_DRAGGING:
     case TPP_TAP_DRAGGING_OR_RELEASE:
-        tap_log_cancel(tap, t_ns, contact_id, reason, 0.0, dur_s, fingers);
         if (handled) *handled = true;
-        return abort_held_drag(tap, has_live_non_palm, out_btns, max_btns, 0);
+        return tap_cancel_to_state(tap, t_ns, contact_id, reason, has_live_non_palm,
+                                   out_btns, max_btns, 0);
 
     case TPP_TAP_IDLE:
     case TPP_TAP_DEAD:
@@ -574,9 +583,13 @@ static int apply_resolved_press(tpp_tap_click_t *tap,
         return n_out;
     }
 
-    if (tap->state == TPP_TAP_TAPPED || tap->state == TPP_TAP_VERIFY_WAIT) {
+    if (tap->state == TPP_TAP_TOUCHING) {
+        tap_log_cancel(tap, t_ns, tap_primary_anchor_id(tap), TPP_LOG_TAP_CANCEL_BUTTON);
+    } else if (tap->state == TPP_TAP_TAPPED || tap->state == TPP_TAP_VERIFY_WAIT) {
         uint32_t pending_btn = pending_click_button(tap);
-        if (pending_btn != 0U && !(pending_btn == TPP_BTN_LEFT && virtual_btn == TPP_BTN_LEFT)) {
+        if (pending_btn == TPP_BTN_LEFT && virtual_btn == TPP_BTN_LEFT) {
+            tap_log_cancel(tap, t_ns, tap_primary_anchor_id(tap), TPP_LOG_TAP_CANCEL_BUTTON);
+        } else if (pending_btn != 0U) {
             n_out = emit_tap_click(tap, t_ns, TPP_LOG_TAP_COMMIT_FLUSHED, pending_btn,
                                    out_btns, max_btns, n_out);
         }
@@ -628,13 +641,10 @@ void tpp_tap_click_set_log(tpp_tap_click_t *tap, tpp_log_ring_t *log) {
     tap->log = log;
 }
 
-static tpp_log_tap_cancel_reason_t disqualify_reason(const tpp_tap_click_t *tap,
-                                                     const tpp_tap_frame_ctx_t *ctx,
-                                                     bool phys_held) {
+static tpp_log_tap_cancel_reason_t disqualify_reason(const tpp_tap_frame_ctx_t *ctx) {
     if (ctx->had_momentum_before || ctx->momentum_cancelled) return TPP_LOG_TAP_CANCEL_MOMENTUM;
     if (ctx->scroll_active) return TPP_LOG_TAP_CANCEL_SCROLL;
     if (ctx->pinch_active) return TPP_LOG_TAP_CANCEL_PINCH;
-    if (phys_held || tap_middle_emu_waiting(tap)) return TPP_LOG_TAP_CANCEL_BUTTON;
     return TPP_LOG_TAP_CANCEL_BUTTON;
 }
 
@@ -691,33 +701,32 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
 
     case TPP_TAP_TOUCHING:
         if (n_non_palm == 0) {
-            if (!tap_exceeded_duration(tap, t_ns)) {
-                if (tap->max_fingers == 1 && tap_drag_enabled(cfg)) {
-                    /* Preserve anchors and touchdown_ns so async telemetry can still cancel. */
-                    enter_tapped_state(tap, t_ns);
+            if (tap_exceeded_duration(tap, t_ns)) {
+                return tap_cancel_to_state(tap, t_ns, tap_primary_anchor_id(tap),
+                                           TPP_LOG_TAP_CANCEL_DURATION, false,
+                                           out_btns, max_btns, n_out);
+            }
+            if (tap->max_fingers == 1 && tap_drag_enabled(cfg)) {
+                /* Preserve anchors and touchdown_ns so async telemetry can still cancel. */
+                enter_tapped_state(tap, t_ns);
+                return 0;
+            }
+            uint32_t btn = resolve_tap_button(tap->max_fingers, cfg->tap_button_map);
+            if (btn != 0U) {
+                uint64_t deadline = tpp_add_ns_sat(tap->touchdown_ns, ctx->verify_window_ns);
+                if (ctx->verify_window_ns > 0ULL &&
+                    tap_has_unverified_anchor(tap) &&
+                    t_ns < deadline) {
+                    tap->state = TPP_TAP_VERIFY_WAIT;
+                    tap->lift_ns = t_ns;
+                    tap->verify_deadline_ns = deadline;
+                    tap->verify_button_code = btn;
+                    tap_log_verify_wait(tap, t_ns, tap_primary_anchor_id(tap), deadline, btn);
                     return 0;
                 }
-                uint32_t btn = resolve_tap_button(tap->max_fingers, cfg->tap_button_map);
-                if (btn != 0U) {
-                    uint64_t deadline = tpp_add_ns_sat(tap->touchdown_ns, ctx->verify_window_ns);
-                    if (ctx->verify_window_ns > 0ULL &&
-                        tap_has_unverified_anchor(tap) &&
-                        t_ns < deadline) {
-                        tap->state = TPP_TAP_VERIFY_WAIT;
-                        tap->lift_ns = t_ns;
-                        tap->verify_deadline_ns = deadline;
-                        tap->verify_button_code = btn;
-                        tap_log_verify_wait(tap, t_ns, tap_primary_anchor_id(tap), deadline, btn);
-                        return 0;
-                    }
-                    tap->lift_ns = t_ns;
-                    n_out = emit_tap_click(tap, t_ns, TPP_LOG_TAP_COMMIT_IMMEDIATE, btn,
-                                           out_btns, max_btns, n_out);
-                }
-            } else {
-                tap_log_cancel(tap, t_ns, tap_primary_anchor_id(tap), TPP_LOG_TAP_CANCEL_DURATION,
-                               0.0, tpp_ns_diff_s(t_ns, tap->touchdown_ns),
-                               (uint32_t)tap->max_fingers);
+                tap->lift_ns = t_ns;
+                n_out = emit_tap_click(tap, t_ns, TPP_LOG_TAP_COMMIT_IMMEDIATE, btn,
+                                       out_btns, max_btns, n_out);
             }
             reset_tap_tracking(tap);
             return n_out;
@@ -725,13 +734,10 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
 
         if (disqualify || tap_exceeded_duration(tap, t_ns)) {
             tpp_log_tap_cancel_reason_t reason = disqualify
-                ? disqualify_reason(tap, ctx, phys_held)
+                ? disqualify_reason(ctx)
                 : TPP_LOG_TAP_CANCEL_DURATION;
-            tap_log_cancel(tap, t_ns, tap_primary_anchor_id(tap), reason, 0.0,
-                           tpp_ns_diff_s(t_ns, tap->touchdown_ns),
-                           (uint32_t)tap->max_fingers);
-            enter_dead_state(tap);
-            return 0;
+            return tap_cancel_to_state(tap, t_ns, tap_primary_anchor_id(tap), reason, true,
+                                       out_btns, max_btns, n_out);
         }
 
         if (effective_fingers > tap->max_fingers) {
@@ -739,11 +745,9 @@ int tpp_tap_click_step_contacts(tpp_tap_click_t *tap,
         }
 
         if (update_tap_anchors(tap, non_palm_contacts, n_non_palm, true)) {
-            tap_log_cancel(tap, t_ns, tap_primary_anchor_id(tap), TPP_LOG_TAP_CANCEL_MOVE,
-                           tap_anchors_max_travel_mm(tap),
-                           tpp_ns_diff_s(t_ns, tap->touchdown_ns),
-                           (uint32_t)tap->max_fingers);
-            enter_dead_state(tap);
+            return tap_cancel_to_state(tap, t_ns, tap_primary_anchor_id(tap),
+                                       TPP_LOG_TAP_CANCEL_MOVE, true,
+                                       out_btns, max_btns, n_out);
         }
         return 0;
 
@@ -915,7 +919,9 @@ int tpp_tap_click_step_button(tpp_tap_click_t *tap,
                 tap->middle_emu_pending_virtual =
                     map_physical_button(phys_btn_code, cfg->left_handed);
                 if (tap->state == TPP_TAP_TOUCHING) {
-                    enter_dead_state(tap);
+                    n_out = tap_cancel_to_state(tap, t_ns, tap_primary_anchor_id(tap),
+                                                TPP_LOG_TAP_CANCEL_BUTTON, true,
+                                                out_btns, max_btns, n_out);
                 }
                 return n_out;
             }
@@ -1062,25 +1068,26 @@ int tpp_tap_click_on_config_change(tpp_tap_click_t *tap,
                 tap->state == TPP_TAP_TAPPED ||
                 tap->state == TPP_TAP_VERIFY_WAIT ||
                 tap_is_holding_tap_drag_left(tap->state)) {
-                tap_log_cancel(tap, 0ULL, tap_primary_anchor_id(tap), TPP_LOG_TAP_CANCEL_CONFIG,
-                               0.0, 0.0, (uint32_t)tap->max_fingers);
+                n_out = tap_cancel_to_state(tap, 0ULL, tap_primary_anchor_id(tap),
+                                            TPP_LOG_TAP_CANCEL_CONFIG, false,
+                                            out_btns, max_btns, n_out);
+            } else {
+                reset_tap_tracking(tap);
             }
-            if (tap_is_holding_tap_drag_left(tap->state)) {
-                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
-            }
-            reset_tap_tracking(tap);
         } else if (!tap_drag_enabled(cfg)) {
             if (tap->state == TPP_TAP_TAPPED) {
                 n_out = flush_pending_click(tap, 0ULL, TPP_LOG_TAP_COMMIT_FLUSHED,
                                             out_btns, max_btns, n_out);
             } else if (tap_is_holding_tap_drag_left(tap->state)) {
-                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
-                reset_tap_tracking(tap);
+                n_out = tap_cancel_to_state(tap, 0ULL, tap_primary_anchor_id(tap),
+                                            TPP_LOG_TAP_CANCEL_CONFIG, false,
+                                            out_btns, max_btns, n_out);
             }
         } else if (!tap_drag_lock_enabled(cfg)) {
             if (tap->state == TPP_TAP_DRAGGING_WAIT) {
-                n_out = push_btn(out_btns, max_btns, n_out, TPP_BTN_LEFT, false);
-                reset_tap_tracking(tap);
+                n_out = tap_cancel_to_state(tap, 0ULL, tap_primary_anchor_id(tap),
+                                            TPP_LOG_TAP_CANCEL_CONFIG, false,
+                                            out_btns, max_btns, n_out);
             } else if (tap->state == TPP_TAP_DRAGGING_OR_RELEASE) {
                 tap->state = TPP_TAP_DRAGGING;
             }
