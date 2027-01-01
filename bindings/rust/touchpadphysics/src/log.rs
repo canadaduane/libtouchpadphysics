@@ -1,9 +1,9 @@
 use core::fmt;
-use core::iter::FusedIterator;
+use core::mem::MaybeUninit;
 
 use touchpadphysics_sys as sys;
 
-use crate::inline_buf::{InlineBuf, InlineBufIntoIter};
+use crate::inline_buf::InlineBuf;
 use crate::{ContactFlags, ScrollStopReason};
 
 pub const LOG_RING_CAPACITY: usize = sys::TPP_LOG_RING_CAPACITY;
@@ -366,6 +366,38 @@ pub enum LogPayload {
     },
 }
 
+impl LogPayload {
+    /// Returns the canonical lowercase C `tpp_log_kind_name()` string for this payload kind.
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::ConfigRejected => "config_rejected",
+            Self::EventBatchOverflow { .. } => "event_batch_overflow",
+            Self::TelemetryWindowChanged { .. } => "telemetry_window_changed",
+            Self::EngineReset => "engine_reset",
+            Self::PalmLocked { .. } => "palm_locked",
+            Self::ThumbSuppressed { .. } => "thumb_suppressed",
+            Self::PairSpanDropped { .. } => "pair_span_dropped",
+            Self::TelemetryCleared { .. } => "telemetry_cleared",
+            Self::ContactPromoted { .. } => "contact_promoted",
+            Self::TapCancelled { .. } => "tap_cancelled",
+            Self::TapVerifyWait { .. } => "tap_verify_wait",
+            Self::TapCommitted { .. } => "tap_committed",
+            Self::DwtSuppressed { .. } => "dwt_suppressed",
+            Self::ModeChanged { .. } => "mode_changed",
+            Self::ScrollMomentumLaunch { .. } => "scroll_momentum_launch",
+            Self::ScrollMomentumCancel { .. } => "scroll_momentum_cancel",
+            Self::PinchClassified { .. } => "pinch_classified",
+            Self::MultifingerDragState { .. } => "multifinger_drag_state",
+            Self::AssistProbeFail { .. } => "assist_probe_fail",
+            Self::AssistReadOk { .. } => "assist_read_ok",
+            Self::AssistReadErr { .. } => "assist_read_err",
+            Self::AssistBackoffChanged { .. } => "assist_backoff_changed",
+            Self::AssistReprobe { .. } => "assist_reprobe",
+            Self::Unknown { .. } => "unknown",
+        }
+    }
+}
+
 /// One structured diagnostic record drained from [`crate::Engine`] or hardware assist.
 #[non_exhaustive]
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -602,10 +634,11 @@ impl fmt::Display for LogRecord {
         if let Some(cid) = self.contact_id {
             write!(f, "cid={cid} ")?;
         }
+        f.write_str(self.payload.kind_name())?;
         match self.payload {
-            LogPayload::ConfigRejected => f.write_str("config_rejected"),
+            LogPayload::ConfigRejected | LogPayload::EngineReset => Ok(()),
             LogPayload::EventBatchOverflow { dropped_event_type } => {
-                write!(f, "event_batch_overflow dropped_event_type={dropped_event_type}")
+                write!(f, " dropped_event_type={dropped_event_type}")
             }
             LogPayload::TelemetryWindowChanged {
                 observed_tail_ns,
@@ -615,9 +648,8 @@ impl fmt::Display for LogRecord {
                 failed_open,
             } => write!(
                 f,
-                "telemetry_window_changed tail_ns={observed_tail_ns} margin_ns={margin_ns} window_ns={verify_window_ns} ceiling_ns={ceiling_ns} failed_open={failed_open}"
+                " tail_ns={observed_tail_ns} margin_ns={margin_ns} window_ns={verify_window_ns} ceiling_ns={ceiling_ns} failed_open={failed_open}"
             ),
-            LogPayload::EngineReset => f.write_str("engine_reset"),
             LogPayload::PalmLocked {
                 reason,
                 from_async_telemetry,
@@ -628,7 +660,7 @@ impl fmt::Display for LogRecord {
                 flags,
             } => write!(
                 f,
-                "palm_locked reason={} async={from_async_telemetry} x={x_mm:.2} y={y_mm:.2} major={major_mm:.2} pressure={pressure:.3} flags={:#x}",
+                " reason={} async={from_async_telemetry} x={x_mm:.2} y={y_mm:.2} major={major_mm:.2} pressure={pressure:.3} flags={:#x}",
                 reason.map_or("unknown", PalmLogReason::as_str),
                 flags.bits()
             ),
@@ -639,7 +671,7 @@ impl fmt::Display for LogRecord {
                 flags,
             } => write!(
                 f,
-                "thumb_suppressed reason={} x={x_mm:.2} y={y_mm:.2} flags={:#x}",
+                " reason={} x={x_mm:.2} y={y_mm:.2} flags={:#x}",
                 reason.map_or("unknown", PalmLogReason::as_str),
                 flags.bits()
             ),
@@ -650,7 +682,7 @@ impl fmt::Display for LogRecord {
                 kept_contact_id,
             } => write!(
                 f,
-                "pair_span_dropped span={span_mm:.2} max={max_span_mm:.2} dropped={dropped_contact_id} kept={kept_contact_id}"
+                " span={span_mm:.2} max={max_span_mm:.2} dropped={dropped_contact_id} kept={kept_contact_id}"
             ),
             LogPayload::TelemetryCleared {
                 age_ns,
@@ -663,7 +695,7 @@ impl fmt::Display for LogRecord {
                 has_tap_anchor,
             } => write!(
                 f,
-                "telemetry_cleared major={major_mm:.2} minor={minor_mm:.2} pressure={pressure:.3} x={x_mm:.2} y={y_mm:.2} flags={:#x} age_ns={age_ns} anchor={has_tap_anchor}",
+                " major={major_mm:.2} minor={minor_mm:.2} pressure={pressure:.3} x={x_mm:.2} y={y_mm:.2} flags={:#x} age_ns={age_ns} anchor={has_tap_anchor}",
                 flags.bits()
             ),
             LogPayload::ContactPromoted {
@@ -673,7 +705,7 @@ impl fmt::Display for LogRecord {
                 flags,
             } => write!(
                 f,
-                "contact_promoted reason={} x={x_mm:.2} y={y_mm:.2} flags={:#x}",
+                " reason={} x={x_mm:.2} y={y_mm:.2} flags={:#x}",
                 reason.map_or("unknown", ContactPromoteReason::as_str),
                 flags.bits()
             ),
@@ -684,16 +716,13 @@ impl fmt::Display for LogRecord {
                 fingers,
             } => write!(
                 f,
-                "tap_cancelled reason={} fingers={fingers} travel={travel_mm:.2} duration={duration_s:.3}s",
+                " reason={} fingers={fingers} travel={travel_mm:.2} duration={duration_s:.3}s",
                 reason.map_or("unknown", TapCancelReason::as_str)
             ),
             LogPayload::TapVerifyWait {
                 deadline_ns,
                 button_code,
-            } => write!(
-                f,
-                "tap_verify_wait btn={button_code:#x} deadline_ns={deadline_ns}"
-            ),
+            } => write!(f, " btn={button_code:#x} deadline_ns={deadline_ns}"),
             LogPayload::TapCommitted {
                 commit_path,
                 button_code,
@@ -710,7 +739,7 @@ impl fmt::Display for LogRecord {
             } => {
                 write!(
                     f,
-                    "tap_committed path={} btn={button_code:#x} fingers={fingers} verified={verified} x={x_mm:.2} y={y_mm:.2} major={major_mm:.2} pressure={pressure:.3} travel={travel_mm:.2} duration={duration_s:.3}s",
+                    " path={} btn={button_code:#x} fingers={fingers} verified={verified} x={x_mm:.2} y={y_mm:.2} major={major_mm:.2} pressure={pressure:.3} travel={travel_mm:.2} duration={duration_s:.3}s",
                     commit_path.map_or("unknown", TapCommitPath::as_str)
                 )?;
                 if let Some(dt) = dt_since_key_s {
@@ -721,27 +750,21 @@ impl fmt::Display for LogRecord {
                 write!(f, " flags={:#x}", flags.bits())
             }
             LogPayload::DwtSuppressed { dt_since_key_s } => {
-                write!(f, "dwt_suppressed dt_since_key={dt_since_key_s:.3}s")
+                write!(f, " dt_since_key={dt_since_key_s:.3}s")
             }
             LogPayload::ModeChanged { from, to, fingers } => {
-                write!(f, "mode_changed {from}->{to} fingers={fingers}")
+                write!(f, " {from}->{to} fingers={fingers}")
             }
             LogPayload::ScrollMomentumLaunch {
                 vx_pt_s,
                 vy_pt_s,
                 speed_pt_s,
-            } => write!(
-                f,
-                "scroll_momentum_launch vx={vx_pt_s:.1} vy={vy_pt_s:.1} speed={speed_pt_s:.1}"
-            ),
+            } => write!(f, " vx={vx_pt_s:.1} vy={vy_pt_s:.1} speed={speed_pt_s:.1}"),
             LogPayload::ScrollMomentumCancel {
                 reason,
                 speed_pt_s,
                 ..
-            } => write!(
-                f,
-                "scroll_momentum_cancel reason={reason:?} speed={speed_pt_s:.1}"
-            ),
+            } => write!(f, " reason={reason:?} speed={speed_pt_s:.1}"),
             LogPayload::PinchClassified {
                 is_pinch,
                 span_delta_mm,
@@ -750,10 +773,10 @@ impl fmt::Display for LogRecord {
                 rel_mm,
             } => write!(
                 f,
-                "pinch_classified is_pinch={is_pinch} span_delta={span_delta_mm:.2} angle={angle_deg:.2} centroid={centroid_mm:.2} rel={rel_mm:.2}"
+                " is_pinch={is_pinch} span_delta={span_delta_mm:.2} angle={angle_deg:.2} centroid={centroid_mm:.2} rel={rel_mm:.2}"
             ),
             LogPayload::MultifingerDragState { from, to, fingers } => {
-                write!(f, "multifinger_drag_state {from}->{to} fingers={fingers}")
+                write!(f, " {from}->{to} fingers={fingers}")
             }
             LogPayload::AssistProbeFail {
                 step,
@@ -763,7 +786,7 @@ impl fmt::Display for LogRecord {
                 cols,
             } => write!(
                 f,
-                "assist_probe_fail step={} errno={os_errno} part={part_id:#x} grid={rows}x{cols}",
+                " step={} errno={os_errno} part={part_id:#x} grid={rows}x{cols}",
                 step.map_or("unknown", AssistProbeStep::as_str)
             ),
             LogPayload::AssistReadOk {
@@ -774,7 +797,7 @@ impl fmt::Display for LogRecord {
                 n_matched,
             } => write!(
                 f,
-                "assist_read_ok dur_ns={duration_ns} rows={rows_read} targets={n_targets} blobs={n_blobs} matched={n_matched}"
+                " dur_ns={duration_ns} rows={rows_read} targets={n_targets} blobs={n_blobs} matched={n_matched}"
             ),
             LogPayload::AssistReadErr {
                 reason,
@@ -784,7 +807,7 @@ impl fmt::Display for LogRecord {
                 consecutive_errors,
             } => write!(
                 f,
-                "assist_read_err reason={} errno={os_errno} dur_ns={duration_ns} targets={n_targets} errors={consecutive_errors}",
+                " reason={} errno={os_errno} dur_ns={duration_ns} targets={n_targets} errors={consecutive_errors}",
                 reason.map_or("unknown", AssistErrorReason::as_str)
             ),
             LogPayload::AssistBackoffChanged {
@@ -793,12 +816,12 @@ impl fmt::Display for LogRecord {
                 backoff_ns,
             } => write!(
                 f,
-                "assist_backoff_changed in_backoff={in_backoff} errors={consecutive_errors} backoff_ns={backoff_ns}"
+                " in_backoff={in_backoff} errors={consecutive_errors} backoff_ns={backoff_ns}"
             ),
             LogPayload::AssistReprobe { elapsed_ns } => {
-                write!(f, "assist_reprobe elapsed_ns={elapsed_ns}")
+                write!(f, " elapsed_ns={elapsed_ns}")
             }
-            LogPayload::Unknown { kind } => write!(f, "unknown kind={kind}"),
+            LogPayload::Unknown { kind } => write!(f, " kind={kind}"),
         }
     }
 }
@@ -824,67 +847,38 @@ impl LogBatch {
         Self { records, dropped }
     }
 
-    pub fn len(&self) -> usize {
-        self.records.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
-    }
-
-    pub fn as_slice(&self) -> &[LogRecord] {
-        self.records.as_slice()
-    }
-
-    pub fn iter(&self) -> core::slice::Iter<'_, LogRecord> {
-        self.records.as_slice().iter()
-    }
-}
-
-impl AsRef<[LogRecord]> for LogBatch {
-    fn as_ref(&self) -> &[LogRecord] {
-        self.as_slice()
-    }
-}
-
-/// By-value iterator over a [`LogBatch`].
-#[derive(Debug, Clone)]
-pub struct LogBatchIntoIter(InlineBufIntoIter<LogRecord, { sys::TPP_LOG_RING_CAPACITY }>);
-
-impl Iterator for LogBatchIntoIter {
-    type Item = LogRecord;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
+    /// Drains raw C log records into a stack buffer using `fill` and decodes them into a
+    /// [`LogBatch`].
+    ///
+    /// # Safety
+    /// `fill(out_ptr, cap, dropped_out)` must not write past `cap` elements at `out_ptr`, must
+    /// initialize `out_ptr[0..min(returned_count, cap)]` with valid C [`sys::tpp_log_record_t`]
+    /// values (in particular any `bool` field in the active union arm for `kind` must hold `0` or
+    /// `1`), and must leave `dropped_out` validly initialized.
+    pub unsafe fn drain_with(
+        fill: impl FnOnce(*mut sys::tpp_log_record_t, u32, *mut u32) -> u32,
+    ) -> Self {
+        let mut raw = [const { MaybeUninit::<sys::tpp_log_record_t>::uninit() };
+            sys::TPP_LOG_RING_CAPACITY];
+        let mut dropped = 0u32;
+        let count = fill(
+            raw.as_mut_ptr() as *mut sys::tpp_log_record_t,
+            sys::TPP_LOG_RING_CAPACITY as u32,
+            &mut dropped,
+        ) as usize;
+        let count = count.min(sys::TPP_LOG_RING_CAPACITY);
+        let initialized = unsafe {
+            core::slice::from_raw_parts(raw.as_ptr() as *const sys::tpp_log_record_t, count)
+        };
+        Self::from_raw_slice(initialized, dropped)
     }
 }
 
-impl ExactSizeIterator for LogBatchIntoIter {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
-impl FusedIterator for LogBatchIntoIter {}
-
-impl IntoIterator for LogBatch {
-    type Item = LogRecord;
-    type IntoIter = LogBatchIntoIter;
-
-    fn into_iter(self) -> Self::IntoIter {
-        LogBatchIntoIter(self.records.into_iter())
-    }
-}
-
-impl<'a> IntoIterator for &'a LogBatch {
-    type Item = &'a LogRecord;
-    type IntoIter = core::slice::Iter<'a, LogRecord>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
+impl_inline_batch!(
+    LogBatch,
+    LogBatchIntoIter,
+    LogRecord,
+    records,
+    { sys::TPP_LOG_RING_CAPACITY },
+    "log records"
+);

@@ -3,14 +3,8 @@
 
 #include "../../abi_check_common.h"
 
-_Static_assert(sizeof(tpp_log_contact_promote_reason_t) == sizeof(uint32_t),
-               "tpp_log_contact_promote_reason_t size");
-_Static_assert(_Alignof(tpp_log_contact_promote_reason_t) == _Alignof(uint32_t),
-               "tpp_log_contact_promote_reason_t align");
-_Static_assert(sizeof(tpp_log_tap_commit_path_t) == sizeof(uint32_t),
-               "tpp_log_tap_commit_path_t size");
-_Static_assert(_Alignof(tpp_log_tap_commit_path_t) == _Alignof(uint32_t),
-               "tpp_log_tap_commit_path_t align");
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_contact_promote_reason_t);
+TPP_ABI_ASSERT_U32_ENUM(tpp_log_tap_commit_path_t);
 
 static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_device_info_t, width_mm),

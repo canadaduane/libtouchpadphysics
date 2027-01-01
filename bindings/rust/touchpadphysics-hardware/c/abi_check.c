@@ -2,10 +2,7 @@
 
 #include "../../abi_check_common.h"
 
-_Static_assert(sizeof(tpp_assist_probe_status_t) == sizeof(uint32_t),
-               "tpp_assist_probe_status_t size must match Rust u32");
-_Static_assert(_Alignof(tpp_assist_probe_status_t) == _Alignof(uint32_t),
-               "tpp_assist_probe_status_t alignment must match Rust u32");
+TPP_ABI_ASSERT_U32_ENUM(tpp_assist_probe_status_t);
 
 static const tpp_abi_field_t k_hw_abi_fields[] = {
     TPP_ABI_FIELD(tpp_heatmap_geometry_t, rows),

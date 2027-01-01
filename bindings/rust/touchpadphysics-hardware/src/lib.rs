@@ -592,22 +592,13 @@ impl HardwareAssist {
     /// Canonical `notify_fd` wakeup order: [`Self::poll_into`], then [`Self::latency`], then
     /// `drain_logs`, then [`Self::drain_raw_frames`].
     pub fn drain_logs(&mut self) -> LogBatch {
-        let mut raw = [const { MaybeUninit::<sys::tpp_log_record_t>::uninit() };
-            sys::TPP_LOG_RING_CAPACITY];
-        let mut dropped = 0u32;
-        let count = unsafe {
-            ffi::tpp_assist_drain_logs(
-                self.ptr.as_ptr(),
-                raw.as_mut_ptr() as *mut sys::tpp_log_record_t,
-                sys::TPP_LOG_RING_CAPACITY as u32,
-                &mut dropped,
-            )
-        } as usize;
-        let count = count.min(sys::TPP_LOG_RING_CAPACITY);
-        let initialized = unsafe {
-            core::slice::from_raw_parts(raw.as_ptr() as *const sys::tpp_log_record_t, count)
-        };
-        LogBatch::from_raw_slice(initialized, dropped)
+        // SAFETY: `tpp_assist_drain_logs` writes at most `cap` initialized C `tpp_log_record_t`
+        // values into `out_ptr` and writes the overflow count into `dropped_out`.
+        unsafe {
+            LogBatch::drain_with(|out_ptr, cap, dropped_out| {
+                ffi::tpp_assist_drain_logs(self.ptr.as_ptr(), out_ptr, cap, dropped_out)
+            })
+        }
     }
 
     /// Enables or disables opt-in raw heatmap frame capture on the assist worker (default: `false`).

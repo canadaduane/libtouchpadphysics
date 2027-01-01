@@ -4,17 +4,17 @@
 //! multitouch decoding, and Linux `evdev` ioctl helpers for capability probing and slot sync.
 
 mod evdev;
+#[macro_use]
 mod inline_buf;
 
 use core::fmt;
-use core::iter::FusedIterator;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use touchpadphysics_sys as sys;
 
 pub use evdev::*;
-use inline_buf::{InlineBuf, InlineBufIntoIter};
+use inline_buf::InlineBuf;
 
 pub const MAX_CONTACTS: usize = sys::TPP_MAX_CONTACTS;
 pub const BTN_LEFT: u32 = sys::TPP_BTN_LEFT;
@@ -490,7 +490,7 @@ fn set_fw_palm_flag(flags: &mut u32, is_palm: bool) {
 pub struct Contact(sys::tpp_contact_t);
 
 impl Contact {
-    pub(crate) fn from_raw(raw: sys::tpp_contact_t) -> Self {
+    pub(crate) const fn from_raw(raw: sys::tpp_contact_t) -> Self {
         Self(raw)
     }
 
@@ -715,7 +715,7 @@ impl TelemetryDemand {
 pub struct ContactTelemetry(sys::tpp_contact_telemetry_t);
 
 impl ContactTelemetry {
-    pub fn from_raw(raw: sys::tpp_contact_telemetry_t) -> Self {
+    pub const fn from_raw(raw: sys::tpp_contact_telemetry_t) -> Self {
         Self(raw)
     }
 
@@ -1006,75 +1006,14 @@ pub struct EventBatch {
     pub need_vsync_tick: bool,
 }
 
-impl EventBatch {
-    /// Returns the number of events in this batch.
-    pub fn len(&self) -> usize {
-        self.events.len()
-    }
-
-    /// Returns `true` when this batch contains no events.
-    pub fn is_empty(&self) -> bool {
-        self.events.is_empty()
-    }
-
-    /// Returns the events in this batch as a slice.
-    pub fn as_slice(&self) -> &[Event] {
-        self.events.as_slice()
-    }
-
-    /// Returns a borrowing iterator over the events in this batch.
-    pub fn iter(&self) -> core::slice::Iter<'_, Event> {
-        self.events.as_slice().iter()
-    }
-}
-
-impl AsRef<[Event]> for EventBatch {
-    fn as_ref(&self) -> &[Event] {
-        self.as_slice()
-    }
-}
-
-/// By-value iterator over an [`EventBatch`].
-#[derive(Debug, Clone)]
-pub struct EventBatchIntoIter(InlineBufIntoIter<Event, { sys::TPP_MAX_EVENTS }>);
-
-impl Iterator for EventBatchIntoIter {
-    type Item = Event;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
-    }
-}
-
-impl ExactSizeIterator for EventBatchIntoIter {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
-impl FusedIterator for EventBatchIntoIter {}
-
-impl IntoIterator for EventBatch {
-    type Item = Event;
-    type IntoIter = EventBatchIntoIter;
-
-    fn into_iter(self) -> Self::IntoIter {
-        EventBatchIntoIter(self.events.into_iter())
-    }
-}
-
-impl<'a> IntoIterator for &'a EventBatch {
-    type Item = &'a Event;
-    type IntoIter = core::slice::Iter<'a, Event>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
+impl_inline_batch!(
+    EventBatch,
+    EventBatchIntoIter,
+    Event,
+    events,
+    { sys::TPP_MAX_EVENTS },
+    "events"
+);
 
 impl From<sys::tpp_event_batch_t> for EventBatch {
     fn from(raw: sys::tpp_event_batch_t) -> Self {
@@ -1279,21 +1218,13 @@ impl Engine {
 
     /// Drains buffered structured log records into a stack-allocated [`LogBatch`].
     pub fn drain_logs(&mut self) -> LogBatch {
-        let mut raw = [const { MaybeUninit::<sys::tpp_log_record_t>::uninit() };
-            sys::TPP_LOG_RING_CAPACITY];
-        let mut dropped = 0u32;
-        let count = unsafe {
-            sys::tpp_engine_drain_logs(
-                self.ptr.as_ptr(),
-                raw.as_mut_ptr() as *mut sys::tpp_log_record_t,
-                sys::TPP_LOG_RING_CAPACITY as u32,
-                &mut dropped,
-            )
-        } as usize;
-        let count = count.min(sys::TPP_LOG_RING_CAPACITY);
-        let initialized =
-            unsafe { core::slice::from_raw_parts(raw.as_ptr() as *const sys::tpp_log_record_t, count) };
-        LogBatch::from_raw_slice(initialized, dropped)
+        // SAFETY: `tpp_engine_drain_logs` writes at most `cap` initialized C `tpp_log_record_t`
+        // values into `out_ptr` and writes the overflow count into `dropped_out`.
+        unsafe {
+            LogBatch::drain_with(|out_ptr, cap, dropped_out| {
+                sys::tpp_engine_drain_logs(self.ptr.as_ptr(), out_ptr, cap, dropped_out)
+            })
+        }
     }
 }
 

@@ -17,10 +17,13 @@ impl<T: Copy, const N: usize> InlineBuf<T, N> {
         }
     }
 
-    pub(crate) fn push(&mut self, value: T) {
+    pub(crate) fn push(&mut self, value: T) -> bool {
         if self.len < N {
             self.buf[self.len].write(value);
             self.len += 1;
+            true
+        } else {
+            false
         }
     }
 
@@ -106,6 +109,80 @@ impl<T: Copy, const N: usize> ExactSizeIterator for InlineBufIntoIter<T, N> {
 
 impl<T: Copy, const N: usize> FusedIterator for InlineBufIntoIter<T, N> {}
 
+macro_rules! impl_inline_batch {
+    ($batch:ident, $iter:ident, $item:ty, $field:ident, $cap:expr, $noun:literal) => {
+        impl $batch {
+            #[doc = concat!("Returns the number of ", $noun, " in this batch.")]
+            pub fn len(&self) -> usize {
+                self.$field.len()
+            }
+
+            #[doc = concat!("Returns `true` when this batch contains no ", $noun, ".")]
+            pub fn is_empty(&self) -> bool {
+                self.$field.is_empty()
+            }
+
+            #[doc = concat!("Returns the ", $noun, " in this batch as a slice.")]
+            pub fn as_slice(&self) -> &[$item] {
+                self.$field.as_slice()
+            }
+
+            #[doc = concat!("Returns a borrowing iterator over the ", $noun, " in this batch.")]
+            pub fn iter(&self) -> core::slice::Iter<'_, $item> {
+                self.$field.as_slice().iter()
+            }
+        }
+
+        impl AsRef<[$item]> for $batch {
+            fn as_ref(&self) -> &[$item] {
+                self.as_slice()
+            }
+        }
+
+        #[doc = concat!("By-value iterator over a [`", stringify!($batch), "`].")]
+        #[derive(Debug, Clone)]
+        pub struct $iter(crate::inline_buf::InlineBufIntoIter<$item, $cap>);
+
+        impl Iterator for $iter {
+            type Item = $item;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                self.0.next()
+            }
+
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.0.size_hint()
+            }
+        }
+
+        impl ExactSizeIterator for $iter {
+            fn len(&self) -> usize {
+                self.0.len()
+            }
+        }
+
+        impl core::iter::FusedIterator for $iter {}
+
+        impl IntoIterator for $batch {
+            type Item = $item;
+            type IntoIter = $iter;
+
+            fn into_iter(self) -> Self::IntoIter {
+                $iter(self.$field.into_iter())
+            }
+        }
+
+        impl<'a> IntoIterator for &'a $batch {
+            type Item = &'a $item;
+            type IntoIter = core::slice::Iter<'a, $item>;
+
+            fn into_iter(self) -> Self::IntoIter {
+                self.iter()
+            }
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,10 +194,10 @@ mod tests {
         assert_eq!(buf.len(), 0);
         assert_eq!(buf.as_slice(), &[]);
 
-        buf.push(10);
-        buf.push(20);
-        buf.push(30);
-        buf.push(40);
+        assert!(buf.push(10));
+        assert!(buf.push(20));
+        assert!(buf.push(30));
+        assert!(!buf.push(40));
         assert!(!buf.is_empty());
         assert_eq!(buf.len(), 3);
         assert_eq!(buf.as_slice(), &[10, 20, 30]);

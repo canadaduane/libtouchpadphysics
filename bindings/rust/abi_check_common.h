@@ -37,4 +37,8 @@ typedef struct {
 #define TPP_ABI_I64(C) { #C, (int64_t)(C) }
 #define TPP_ABI_F64(C) { #C, (double)(C) }
 
+#define TPP_ABI_ASSERT_U32_ENUM(T)                                                     \
+    _Static_assert(sizeof(T) == sizeof(uint32_t), #T " size must match Rust u32");     \
+    _Static_assert(_Alignof(T) == _Alignof(uint32_t), #T " align must match Rust u32")
+
 #endif /* TPP_RUST_ABI_CHECK_COMMON_H */
