@@ -25,7 +25,7 @@ Each layer therefore isolates one OS, privilege, or toolkit constraint behind a 
 | **1. Below `evdev` (optional firmware fix)** | [contrib/hid-bpf/pixart-pixa3854-hires/](../contrib/hid-bpf/pixart-pixa3854-hires/README.md) (`GPL-2.0`, root / `bpffs`) | Unlocks native `96 cpi` (`10704 x 7016`) on PixArt `PIXA3854` via kernel HID-BPF `struct_ops` with zero extra I2C traffic. | Pure `evdev` axis spans (`x_counts`, `y_counts`). Core has zero awareness of HID-BPF; when `step_mm <= 0.025 mm`, FSM 1 bypasses coarse smoothing automatically. Shares `hidraw` MCU registers with hardware assist solely via advisory `flock`. |
 | **2. Core physics (`libtouchpadphysics.so`)** | `include/`, `src/` (`MIT`, `-lm` only, zero syscalls) | Deterministic VSync lookback resampling, 7-FSM contact/pointer/scroll/pinch/drag/tap arbitration, pure `evdev` Type B decoding, and pull-based logging. | Pure C11 value types and explicit clocks (`t_ns`, `hw_t_ns`, `target_present_ns`). Opens no files, spawns no threads, never calls `clock_gettime()` or `stdio`. |
 | **3. Beside `evdev` (optional capacitive assist)** | `hardware/`, `libtouchpadphysics-hardware` (`MIT`, `uaccess` + worker thread) | Demand-driven capacitance heatmap reads over `hidraw`, 2D watershed/PCA segmentation, adaptive 20-sample p95 latency tracking, firmware deadband reporting, and opt-in raw heatmap capture. | Pull-driven temporal contract (`tpp_telemetry_demand_t` -> `tpp_contact_telemetry_t`, observed p95 latency, `firmware_deadband_mm`, `eventfd`). Drivers report physical measurements, never driver-local palm booleans. |
-| **4. Compositor shell and Rust crates** | Wayland compositor + `bindings/rust/` (`MIT`) | Seat fd lifecycle (`logind`/`seatd`), `libinput` muting, DRM VBlank pacing, focus and keyboard mapping onto `tpp_physics_flags_t`, `WL_POINTER_AXIS_SOURCE_FINGER` delivery, and rolling `.jsonl` trace capture. | `tpp_event_batch_t` ordered output batches, semantic physics flags, and zero-alloc `cc`-bundled Rust crates verified directly against C11 headers. |
+| **4. Runtime, trace, and compositor shells** | `linux/`, `trace/`, `bindings/rust/`, Wayland compositor (`MIT`) | `libtouchpadphysics-linux` wraps `evdev` reads, `CLOCK_MONOTONIC`, `SYN_DROPPED`, optional assist multiplexing, and the fallback tick pacer (`timerfd`) behind one `epoll` fd; `libtouchpadphysics-trace` owns the OS-independent rolling binary ring and `schema_version: 1` `.jsonl` serializer; the compositor owns seat fd lifecycle (`logind`/`seatd`), `libinput` muting, DRM VBlank pacing, focus and keyboard mapping onto `tpp_physics_flags_t`, and `WL_POINTER_AXIS_SOURCE_FINGER` delivery. | `tpp_event_batch_t` ordered output batches, single-fd `epoll` dispatch, semantic physics flags, and zero-alloc `cc`-bundled Rust crates verified directly against C11 headers. |
 | **5. Above Wayland (toolkits and optional shim)** | Toolkits (GTK, Qt, Iced, Gecko, Blink, GPUI) + [contrib/gtk-scroll-shim/](../contrib/gtk-scroll-shim/README.md) (`MIT`) | Content-aware rubber-banding, nested scroll chaining, and CSS `scroll-snap`. Optional 3-symbol `LD_PRELOAD` shim normalizes WebKit2GTK 4.x (`4x` speed + un-cancellable kinetic fling), WebKitGTK 6.0, and opt-in GTK 3 while unconditionally bypassing Gecko (`libxul.so`). | Wayland `WL_POINTER_AXIS_SOURCE_FINGER`, per-axis `wl_pointer::axis_stop`, and `zwp_pointer_gesture_hold_v1` cancellation. Keeps per-app quirks out of core and compositors. |
 
 Only the Wayland compositor has simultaneous access to raw `evdev` contacts, the DRM VBlank clock, active window focus, global keyboard state, and `WL_POINTER_AXIS_SOURCE_FINGER`. For the empirical `uinput` and `axis_source` proof, see [rationale.md](rationale.md).
@@ -46,6 +46,7 @@ libtouchpadphysics/
   src/
     tpp_internal.h                # Shared core math, pi constants, saturating ns helpers, contact predicates
     log_internal.h                # Header-only 64-slot ring buffer (shared with hardware/src/assist_internal.h)
+    lazy_ring_internal.h          # Header-only lazy SPSC ring macro (shared with hardware/ and linux/)
     resampler.c / _internal.h     # VSync lookback resampler and idle-only VSync lead tracker
     physics_model.c / _internal.h # FSMs 1 to 5 + gesture FSM in pure physical kinematics (macOS scroll signs)
     tap_click.c / _internal.h     # Sole button arbiter: 10-state tap/drag/verify + 6-state middle-button emu
@@ -58,7 +59,7 @@ libtouchpadphysics/
       touchpadphysics-assist.h    # Adaptive 20-sample p95 timing tracker, options, raw frame, probe/poll API
     src/
       assist_internal.h           # Driver vtable, shared tpp_assist_sinks_t (atomic guards + src/log_internal.h)
-      assist_raw_ring.h           # Lazy 16-slot 4648-byte raw heatmap ring buffer
+      assist_raw_ring.h           # Lazy 16-slot 4648-byte raw heatmap ring buffer (via src/lazy_ring_internal.h)
       heatmap_internal.h          # Pure grid-index clamping helpers
       heatmap.c                   # Zero-syscall stack-allocated watershed + weighted PCA
       assist_timing.c             # 20-sample p95 window, 5 s reprobe escape, exponential error backoff
@@ -67,19 +68,34 @@ libtouchpadphysics/
       pixart/
         pixart_protocol.h/.c      # Zero-syscall 0x41/0x42/0x43 codec, uevent parser, row-capped read planner
         pixart_hidraw_linux.c     # Thin Linux sysfs + hidraw + flock + pthread + eventfd worker shell
+  linux/
+    include/
+      touchpadphysics-linux.h     # Per-device Linux single-fd epoll reactor, fallback tick pacer, capture rings
+    src/
+      linux_logic.h/.c            # Pure zero-syscall option validation, fallback tick pacer FSM, evdev time math
+      capture_rings.h             # Opt-in lazy 32-slot evdev and applied-telemetry rings (via src/lazy_ring_internal.h)
+      linux_device_internal.h     # Internal epoll reactor state
+      linux_device.c              # Thin Linux epoll + evdev + timerfd + optional assist shell
+  trace/
+    include/
+      touchpadphysics-trace.h     # OS-independent rolling binary trace ring and schema_version 1 JSONL writer
+    src/
+      trace_recorder.c            # Linked-list ring with time/byte eviction, note sanitizer, JSONL serializer
   bindings/rust/
     abi_check_common.h/.rs        # Shared C-vs-Rust compiled header layout and constant verification
     touchpadphysics-sys/          # #![no_std] cc-bundled core C11 + Linux ioctl wrapper (MSRV 1.79)
     touchpadphysics/              # Safe, Smithay-free, zero-alloc InlineBuf Rust wrapper
     touchpadphysics-hardware/     # Optional safe Rust companion crate with lazy full-ring raw_scratch
+    touchpadphysics-linux/        # Recommended Linux single-fd LinuxDevice<F> wrapper (re-exports core types)
+    touchpadphysics-trace/        # Optional OS-independent Rust TraceRecorder wrapper
   contrib/
     gtk-scroll-shim/              # Optional standalone MIT LD_PRELOAD shim for WebKitGTK 4.x/6.0 and GTK 3
     hid-bpf/pixart-pixa3854-hires/# Optional standalone GPL-2.0 Linux 6.12+ HID-BPF 96 cpi unlock + CLI
-  tests/                          # Native C11 unit/FSM/ABI tests (tpp_test.h) + check_zero_syscalls.py
+  tests/                          # Native C11 unit/FSM/ABI tests + check_zero_syscalls.py + check_symbol_prefix.py
   tools/                          # Optional macOS JSONL trace replay (-Dtrace_replay=true)
 ```
 
-**Header-sharing boundary between `src/` and `hardware/`:** `hardware/src/assist_internal.h` includes core's zero-syscall, header-only [src/log_internal.h](../src/log_internal.h) so both `tpp_engine_t` and `tpp_assist_t` share one ring implementation. `hardware/` never includes core physics, resampler, or tap-click internals (`src/tpp_internal.h`, `src/physics_model_internal.h`, `src/resampler_internal.h`, `src/tap_click_internal.h`) and links only public `TPP_API` exports.
+**Header-sharing boundary between `src/` and companion libraries:** `hardware/src/assist_internal.h` includes core's zero-syscall, header-only [src/log_internal.h](../src/log_internal.h), and both `hardware/src/assist_raw_ring.h` and `linux/src/capture_rings.h` include header-only [src/lazy_ring_internal.h](../src/lazy_ring_internal.h) so all lazy capture rings share one implementation. `hardware/`, `linux/`, and `trace/` never include core physics, resampler, or tap-click internals (`src/tpp_internal.h`, `src/physics_model_internal.h`, `src/resampler_internal.h`, `src/tap_click_internal.h`) and link only public `TPP_API` exports.
 
 ---
 
@@ -181,7 +197,7 @@ Both hardware assist and diagnostic logging avoid blocking I/O and cross-thread 
 * **Mandatory monotonic `evdev` clock:** `EVIOCSCLOCKID(CLOCK_MONOTONIC)` must succeed; `EV_MSC`/`MSC_TIMESTAMP` is never used.
 * **Transition and bijection preservation:** `tpp_resampler_sample()` returns early on `max_out` before advancing `fed_seq` or `last_fed_hw_ns`, preserves same-timestamp topology changes, and matches frame pairs by a 1-to-1 `(id, state)` bijection (`_Static_assert(TPP_MAX_CONTACTS <= 32)`).
 * **Lookback vs. future keystroke guard:** DWT and `dt_since_key` comparisons require `t_ns >= last_key_ns` so keystrokes arriving during the `8.5 ms` lookback window do not fabricate zero-delta suppression or logs.
-* **Damage-driven pacing:** Compositors wake outputs only on the `false -> true` edge of `tpp_need_vsync_tick()` and pass `target_present_ns = now_ns + refresh_period_ns` on fallback timers so fallback ticks stay on the VBlank timeline.
+* **Damage-driven pacing:** Compositors wake outputs only on the `false -> true` edge of `tpp_need_vsync_tick()` (surfaced as `res.wake_vsync` in `libtouchpadphysics-linux`) and run a fallback tick pacer passing `target_present_ns = now_ns + refresh_period_ns` when VBlanks are suppressed so fallback ticks stay on the VBlank timeline.
 
 ### Cross-FSM arbitration, tap, and Wayland ordering
 * **Ordered batch barriers:** Adjacent `POINTER_MOTION`, `SCROLL` (merging phases with `ENDED` dominant), same-finger `SWIPE_UPDATE`, and same-finger `PINCH_UPDATE` coalesce; `BUTTON`, `SCROLL_STOP`, `*_BEGIN`, and `*_END` never coalesce and preserve exact temporal order.
@@ -199,7 +215,7 @@ Both hardware assist and diagnostic logging avoid blocking I/O and cross-thread 
 ### ABI, safety, and audit guarantees
 * **Atomic validation and `out == NULL` parity:** Validators reject invalid inputs before mutating state; `out == NULL` executes the identical state path; evolving structs (`tpp_params_t`, `tpp_assist_options_t`, `tpp_assist_probe_result_t`) enforce explicit `size_t` guards.
 * **Fail-safe reset:** `tpp_engine_reset()` emits cleanup events and resets `physics_flags` to `TPP_PHYSICS_FLAG_NONE` while preserving `tpp_params_t`, unread logs, log filter, and assist latency estimates.
-* **Automated zero-syscall and export audit:** [check_zero_syscalls.py](../tests/check_zero_syscalls.py) verifies `libtouchpadphysics.so` against an exact 21-symbol `nm -D -u` allowlist (C11 allocators, `libm`, ELF glue) and enforces the `tpp_` prefix on all exported dynamic symbols.
+* **Automated zero-syscall and export audit:** [check_zero_syscalls.py](../tests/check_zero_syscalls.py) verifies `libtouchpadphysics.so` against an exact 21-symbol `nm -D -u` allowlist (C11 allocators, `libm`, ELF glue) and enforces the `tpp_` prefix on all exported dynamic symbols. [check_symbol_prefix.py](../tests/check_symbol_prefix.py) enforces `tpp_linux_` on `libtouchpadphysics-linux.so` and `tpp_trace_` on `libtouchpadphysics-trace.so`.
 
 ---
 

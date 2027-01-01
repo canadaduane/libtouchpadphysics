@@ -94,9 +94,11 @@ On Linux `6.12+` with `CONFIG_HID_BPF=y`, an optional standalone GPL-2.0 HID-BPF
 
 ## 3. Compositor event-loop wiring
 
-Compositors wire `libtouchpadphysics-hardware` on the same main loop that reads `evdev`: probe before `tpp_engine_create()` to copy `firmware_deadband_mm` and initial latency, publish `tpp_engine_telemetry_demand()` on `SYN_REPORT` and VSync, drain `notify_fd` in the canonical order (`poll` -> `get_latency` -> `set_telemetry_latency` -> `drain_logs` -> `drain_raw_frames` -> `push_contact_telemetry`), zero engine latency before `tpp_assist_pause()` on VT switch/suspend, and remove `notify_fd` before `tpp_assist_destroy()`.
+Compositors that link `libtouchpadphysics-linux` (`touchpadphysics-linux` in Rust) get hardware-assist probing, `firmware_deadband_mm` propagation, `notify_fd` multiplexing inside the device's `epoll` fd, demand pumping, latency sync, and pause/resume/reset coordination automatically. Use `tpp_linux_device_assist_probe_result()` (`LinuxDevice::assist_probe_result()` in Rust) for startup logging and `tpp_linux_device_set_assist_raw_capture()` / `tpp_linux_device_drain_assist_raw_frames()` for trace capture.
 
-See [compositor-integration.md](compositor-integration.md#7-optional-hardware-assist-and-structured-logs) for the complete 5-step compositor lifecycle contract and Rust bindings summary.
+Compositors driving core `tpp_engine_t` and `libtouchpadphysics-hardware` directly without `libtouchpadphysics-linux` wire `libtouchpadphysics-hardware` on the same main loop that reads `evdev`: probe before `tpp_engine_create()` to copy `firmware_deadband_mm` and initial latency, publish `tpp_engine_telemetry_demand()` on `SYN_REPORT` and VSync, drain `notify_fd` in the canonical order (`poll` -> `get_latency` -> `set_telemetry_latency` -> `drain_logs` -> `drain_raw_frames` -> `push_contact_telemetry`), zero engine latency before `tpp_assist_pause()` on VT switch/suspend, and remove `notify_fd` before `tpp_assist_destroy()`.
+
+See [compositor-integration.md](compositor-integration.md#7-optional-hardware-assist-and-structured-logs) for both wiring paths and the Rust bindings summary.
 
 ---
 
@@ -123,7 +125,7 @@ hardware/
     touchpadphysics-assist.h    # Shared timing tracker, options, and generic probe/poll API
   src/
     assist_internal.h           # Internal tpp_assist_driver_ops_t vtable and shared log/raw sinks (reuses src/log_internal.h)
-    assist_raw_ring.h           # Pure lazy 16-slot raw heatmap ring buffer
+    assist_raw_ring.h           # Pure lazy 16-slot raw heatmap ring buffer (via src/lazy_ring_internal.h)
     heatmap_internal.h          # Shared pure grid-index clamping helpers
     heatmap.c                   # Reusable across any capacitive heatmap touchpad
     assist_timing.c             # Reusable 20-sample p95 window, re-probe, and backoff

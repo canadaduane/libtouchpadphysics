@@ -7,7 +7,7 @@ This guide records the architectural boundaries, C11 and Rust FFI patterns, and 
 | Layer | Location | Owns | Forbidden |
 | --- | --- | --- | --- |
 | **Core C11** | `include/touchpadphysics*.h`, `src/` | Deterministic physics, resampling, tap/click, evdev decoding | OS syscalls, I/O, threads, `clock_gettime()`, external libs beyond `libm` |
-| **OS shells & assists** | `include/touchpadphysics-evdev-linux.h`, `hardware/`, `contrib/` | Linux `ioctl`/`hidraw`/`bpffs` I/O, worker threads, vendor protocols | Including core physics/FSM internals (`hardware/src/assist_internal.h` shares only header-only `src/log_internal.h`) |
+| **OS shells, runtime & trace** | `include/touchpadphysics-evdev-linux.h`, `hardware/`, `linux/`, `trace/`, `contrib/` | Linux `ioctl`/`epoll`/`timerfd`/`hidraw`/`bpffs` I/O, worker threads, vendor protocols, rolling trace serialization | Including core physics/FSM internals (companion libraries share only header-only `src/log_internal.h` and `src/lazy_ring_internal.h`) |
 | **Rust FFI & compositors** | `bindings/rust/`, Wayland compositor backends | Safe Rust wrappers, ABI checks, session fd lifecycle, DRM VBlank, Wayland dispatch | Hardcoded C struct offsets, hot-path heap allocation, synchronous Wayland emission from seat hooks |
 | **Build & tests** | `meson.build`, `Makefile`, `tests/`, `tools/` | Native C11 unit tests, ASan/UBSan, symbol audits, trace replay | Overriding caller build flags, bare `assert()` in tests or Python |
 
@@ -17,7 +17,7 @@ This guide records the architectural boundaries, C11 and Rust FFI patterns, and 
 
 Keep `libtouchpadphysics.so` a pure functional core with zero OS syscalls, linking only `libm`. Push every syscall, device probe, timer, and display hook into thin imperative shells.
 
-- **Enforce zero syscalls automatically.** [check_zero_syscalls.py](../tests/check_zero_syscalls.py) inspects `nm -D -u` on `libtouchpadphysics.so` against an explicit allowlist of C11 allocator and `libm` symbols and verifies that every exported dynamic symbol starts with `tpp_`.
+- **Enforce zero syscalls and symbol prefixes automatically.** [check_zero_syscalls.py](../tests/check_zero_syscalls.py) inspects `nm -D -u` on `libtouchpadphysics.so` against an explicit allowlist of C11 allocator and `libm` symbols and verifies that every exported dynamic symbol starts with `tpp_`. [check_symbol_prefix.py](../tests/check_symbol_prefix.py) enforces `tpp_linux_` on `libtouchpadphysics-linux.so` and `tpp_trace_` on `libtouchpadphysics-trace.so`.
 - **Pass clocks explicitly and keep clock domains pure.** Never call `clock_gettime()` inside the core. Accept `t_ns` only on functions that measure or integrate elapsed time (`tpp_push_contacts`, `tpp_push_button`, `tpp_tick_vsync`, `tpp_notify_typing_activity`, `tpp_tap_click_step_button`), and omit `t_ns` on instantaneous transitions (`tpp_set_physics_flags`, `tpp_notify_focus_changed`, `tpp_engine_set_config`, `tpp_engine_reset`).
 - **Enforce `CLOCK_MONOTONIC` and avoid raw `MSC_TIMESTAMP`.** Fail device attach or resume if `EVIOCSCLOCKID(CLOCK_MONOTONIC)` fails. Pass kernel `CLOCK_MONOTONIC` `frame.ev_time_ns` for both `t_ns` and `hw_t_ns` instead of raw `EV_MSC`/`MSC_TIMESTAMP`, whose 16-bit scan clock wraps every `6.5536 s` and omits non-touch reports.
 - **Follow `gather -> override -> construct -> register`.** Do not duplicate `libinput` quirks or `60-evdev.hwdb` inside `libtouchpadphysics`. Gather raw kernel capabilities (`tpp_evdev_caps_from_fd`), apply higher-authority overrides (`libinput_device_get_size()` and `tpp_assist_firmware_deadband_mm()`), pass one resolved `tpp_device_info_t` into both `EvdevDecoder` and `Engine`, and register event-loop sources only after construction succeeds so early failures leak nothing.
@@ -169,8 +169,8 @@ _Static_assert(_Alignof(tpp_assist_probe_status_t) == _Alignof(uint32_t),
                "C enum must match Rust #[repr(u32)] alignment");
 ```
 
-- **Make C ABI layouts explicit and header-owned.** Use fixed-width integer fields (`int32_t`, `uint32_t`, `uint64_t`) and explicit `reserved` padding fields so struct sizes match on 32-bit and 64-bit targets. Keep each header's C11 `_Static_assert` layout suite at the bottom of the header itself ([touchpadphysics.h](../include/touchpadphysics.h), [touchpadphysics-log.h](../include/touchpadphysics-log.h), [touchpadphysics-evdev.h](../include/touchpadphysics-evdev.h), [touchpadphysics-heatmap.h](../hardware/include/touchpadphysics-heatmap.h), [touchpadphysics-assist.h](../hardware/include/touchpadphysics-assist.h), and [pixart_hires_rdesc.h](../contrib/hid-bpf/pixart-pixa3854-hires/pixart_hires_rdesc.h)). Keep `stdio`-based formatting isolated in the optional header-only [touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h) so core `libtouchpadphysics.so` stays free of `snprintf` imports.
-- **Verify Rust FFI layouts directly against C headers.** Both `touchpadphysics-sys` and `touchpadphysics-hardware` compile `abi_check.c` against the real C11 headers using [abi_check_common.h](../bindings/rust/abi_check_common.h) and [abi_check_common.rs](../bindings/rust/abi_check_common.rs) to verify every struct size, alignment, field offset, field size, and `TPP_*` constant (bitwise `to_bits()` for `f64`). Never hardcode numeric offsets in Rust tests.
+- **Make C ABI layouts explicit and header-owned.** Use fixed-width integer fields (`int32_t`, `uint32_t`, `uint64_t`) and explicit `reserved` padding fields so struct sizes match on 32-bit and 64-bit targets. Keep each header's C11 `_Static_assert` layout suite at the bottom of the header itself ([touchpadphysics.h](../include/touchpadphysics.h), [touchpadphysics-log.h](../include/touchpadphysics-log.h), [touchpadphysics-evdev.h](../include/touchpadphysics-evdev.h), [touchpadphysics-heatmap.h](../hardware/include/touchpadphysics-heatmap.h), [touchpadphysics-assist.h](../hardware/include/touchpadphysics-assist.h), [touchpadphysics-linux.h](../linux/include/touchpadphysics-linux.h), [touchpadphysics-trace.h](../trace/include/touchpadphysics-trace.h), and [pixart_hires_rdesc.h](../contrib/hid-bpf/pixart-pixa3854-hires/pixart_hires_rdesc.h)). Keep `stdio`-based formatting isolated in the optional header-only [touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h) so core `libtouchpadphysics.so` stays free of `snprintf` imports.
+- **Verify Rust FFI layouts directly against C headers.** `touchpadphysics-sys`, `touchpadphysics-hardware`, `touchpadphysics-linux`, and `touchpadphysics-trace` each compile `abi_check.c` against the real C11 headers using [abi_check_common.h](../bindings/rust/abi_check_common.h) and [abi_check_common.rs](../bindings/rust/abi_check_common.rs) to verify every struct size, alignment, field offset, field size, and `TPP_*` constant (bitwise `to_bits()` for `f64`). Never hardcode numeric offsets in Rust tests.
 - **Keep FFI crates lean and track headers in `build.rs`.** Keep `touchpadphysics-sys` `#![no_std]`, do not mirror unused C structs such as `tpp_params_t` without callers, and emit `cargo:rerun-if-changed` for every included C header in `build.rs`.
 - **Keep Rust hot paths allocation-free and `unsafe` localized.** Back `EventBatch`, `LogBatch`, and `EvdevFrame` with one private, unit-tested `InlineBuf<T, N>` (using safe `[const { MaybeUninit::uninit() }; N]` under MSRV `1.79`) so `141 Hz` `SYN_REPORT`s and `60` to `240 Hz` VSync ticks do zero heap allocations. Never pass `-1` to `BorrowedFd::borrow_raw()` in tests; use a real non-evdev fd such as `/dev/null`.
 - **Enforce idiomatic Rust API safety.** Mask `from_bits` and `!` on `u32` bitflags (`bitflags_u32!`), clear flags and zero payload fields when a builder receives invalid inputs, mark `EventBatch` and `HardwareAssist::poll_into()` as `#[must_use]`, and implement `Display` and `std::error::Error` on public error enums such as `AssistProbeError`.
@@ -214,7 +214,7 @@ pthread_mutex_unlock(&px->mu);
 
 - **Honor Linux Type B per-slot caching.** The kernel caches `ABS_MT_*` axes per slot across tracking IDs and omits unchanged values. On `TRACKING_ID` transitions, reset only slot phase (`INACTIVE`/`NEW`), and in `tpp_evdev_decoder_sync_slot()` copy synced axes unconditionally even for inactive slots (`tracking_id < 0`) so `SYN_DROPPED` recovery stays aligned with `EVIOCGMTSLOTS`.
 - **Never dispatch Wayland events synchronously from seat or keyboard hooks.** Mutate C engine state synchronously to cancel momentum, then defer Wayland emission via an idle callback (`calloop::insert_idle`) so callbacks like `SeatHandler::focus_changed` never re-lock non-reentrant compositor mutexes.
-- **Mute before opening under `logind` and deduplicate VSync ticks.** Mute the `libinput` device (`SendEventsMode::DISABLED`) before opening the devnode via `SessionFd::open_monotonic()` inside an inner scope so `EVIOCSCLOCKID(CLOCK_MONOTONIC)` is enforced and `LibSeatSession::close` always runs before re-enabling `libinput` on error. Deduplicate frame notifications by VSync sequence number when a backend emits multiple ticks per VBlank.
+- **Mute before opening under `logind` and deduplicate VSync ticks.** Mute the `libinput` device (`SendEventsMode::DISABLED`) before opening the devnode via `SessionFd::open()` and passing it into `LinuxDevice::new()` inside an inner scope so `EVIOCSCLOCKID(CLOCK_MONOTONIC)` is enforced and `LibSeatSession::close` always runs after `epoll` removal and before re-enabling `libinput` on error. Deduplicate frame notifications by VSync sequence number when a backend emits multiple ticks per VBlank.
 
 ---
 
@@ -235,15 +235,20 @@ pthread_mutex_unlock(&px->mu);
   - Public C11/Rust APIs, compositor loop contracts, or Wayland dispatch -> [compositor-integration.md](compositor-integration.md)
   - Hardware assist drivers, `sinks`, `flock`, or PixArt `udev` -> [hardware-assist.md](hardware-assist.md)
   - Log kinds, trace schema, or false-click diagnostics -> [logging-and-tracing.md](logging-and-tracing.md)
-- **Run release, ASan+UBSan, Rust, and trace-replay verification:**
+- **Run release, no-hardware-assist, ASan+UBSan, Rust, and trace-replay verification:**
 
 ```bash
 meson setup build --wipe && meson compile -C build && meson test -C build -v
+
+meson setup build-nohw --wipe -Dhardware_assist=false
+meson compile -C build-nohw && meson test -C build-nohw -v
 
 meson setup build-san --wipe -Db_sanitize=address,undefined
 meson compile -C build-san && meson test -C build-san -v
 
 cargo test --manifest-path bindings/rust/Cargo.toml --workspace
+cargo test --manifest-path bindings/rust/Cargo.toml -p touchpadphysics-linux --no-default-features
+cargo test --manifest-path bindings/rust/Cargo.toml -p touchpadphysics-trace --no-default-features
 
 meson configure build -Dtrace_replay=true && meson compile -C build
 python3 tools/replay_traces.py --lib build/libtpp_model_test.so --traces-dir ../touchpad-quest/data

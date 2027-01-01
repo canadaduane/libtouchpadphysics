@@ -7,7 +7,7 @@
 | **Decision logging** (`COSMIC_TOUCHPAD_LOG` / `drain_logs`) | "Why did the current engine accept, reject, or cancel this touch?" | Small (discrete state transitions only; zero lines during steady pointer movement) | Compositor log (`systemd-journald`) |
 | **Raw trace recording** (`COSMIC_TOUCHPAD_TRACE` / `drain_raw_frames`) | "What did the touchpad and capacitance sensor actually report so we can replay and improve the algorithm?" | Rolling in-RAM buffer (default 5 minutes, capped at 16 MiB) | Atomic `.jsonl` file written on demand |
 
-Both tools are pull-based and default to zero or minimal overhead: core `libtouchpadphysics.so` never opens files, formats strings, or makes OS syscalls. The compositor shell owns log formatting, `journald` output, in-memory trace buffering, and disk writes.
+Both tools are pull-based and default to zero or minimal overhead: core `libtouchpadphysics.so` never opens files, formats strings, or makes OS syscalls. `libtouchpadphysics-linux` provides unified log draining and opt-in lazy capture rings for `evdev`, applied telemetry, and hardware-assist heatmaps. `libtouchpadphysics-trace` owns the OS-independent rolling binary trace ring and canonical `schema_version: 1` `.jsonl` serializer. The compositor shell owns only `journald` output, the trigger socket, rate limiting, and atomic file creation.
 
 ```mermaid
 flowchart LR
@@ -17,18 +17,28 @@ flowchart LR
 
     subgraph Hw["libtouchpadphysics-hardware (worker thread)"]
         SRAM["Capacitance SRAM read"] --> HwLog["64-slot log ring"]
-        SRAM -->|"when raw capture enabled"| HwRaw["16-slot raw heatmap ring"]
+        SRAM -->|"when capture enabled"| HwRaw["16-slot raw heatmap ring"]
+    end
+
+    subgraph Linux["libtouchpadphysics-linux (1 epoll fd)"]
+        EvIn["evdev + timerfd"] --> Eng
+        EvIn -->|"when capture enabled"| EvRing["32-slot evdev + telemetry rings"]
+        EngLog --> LogDrain["Unified drain_logs()"]
+        HwLog --> LogDrain
+        HwRaw --> RawDrain["drain_assist_raw_frames()"]
+    end
+
+    subgraph Trace["libtouchpadphysics-trace (OS-independent)"]
+        LogDrain -->|"when trace enabled"| Buf["Rolling RAM ring (5 min / 16 MiB)"]
+        EvRing --> Buf
+        RawDrain --> Buf
+        Buf --> Ser["schema_version: 1 JSONL serializer"]
     end
 
     subgraph Shell["Compositor shell (for example cosmic-comp)"]
-        EngLog --> Journal["tracing -> systemd-journald"]
-        HwLog --> Journal
-        EngLog -->|"when trace enabled"| Buf["Rolling RAM trace buffer (5 min / 16 MiB)"]
-        HwLog -->|"when trace enabled"| Buf
-        HwRaw -->|"when trace enabled"| Buf
-        Evdev["evdev contacts + typing timestamps + VSync"] -->|"when trace enabled"| Buf
+        LogDrain --> Journal["tracing -> systemd-journald"]
         Sock["Unix socket: dump [note]"] --> File["Atomic .jsonl file"]
-        Buf --> File
+        Ser --> File
     end
 ```
 
@@ -149,7 +159,7 @@ cid=<contact_id> <kind> key=value ...
 - **`<kind>`**: discrete event name such as `tap_committed`, `palm_locked`, `telemetry_cleared`, `contact_promoted`, `dwt_suppressed`, or `assist_read_err`.
 - **`TARGET`, `LEVEL`, `DEVICE`, `T_NS`**: attached as structured `journald` fields (and as top-level JSON fields on `tpp_log` entries inside `.jsonl` traces), where `TARGET` is `libtouchpadphysics::<subsystem>` and `T_NS` is host `CLOCK_MONOTONIC` time in nanoseconds.
 
-All 23 non-zero payload kinds emit identical field names, enum strings, hex prefixes, and float precisions in C and Rust. The C header formatter `tpp_log_record_format()` in Section 3.3 differs from Rust's `LogRecord::Display` in three ways: it prepends `[LEVEL][subsystem] `, places `cid=<id>` after `<kind>` (`[LEVEL][subsystem] <kind> cid=<id> ...`) rather than before it, and prints booleans as `1`/`0` instead of `true`/`false`.
+All 23 non-zero payload kinds emit identical field names, enum strings, hex prefixes, and float precisions in C and Rust. In [touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h), `tpp_log_record_format_body()` matches Rust's `LogRecord::Display` byte-for-byte (`cid=<id> <kind> ... true/false`) and powers `libtouchpadphysics-trace`'s `tpp_log.message` field. The prefixed `tpp_log_record_format()` helper differs in three ways for standalone C log lines: it prepends `[LEVEL][subsystem] `, places `cid=<id>` after `<kind>` (`[LEVEL][subsystem] <kind> cid=<id> ...`), and prints booleans as `1`/`0`.
 
 Example sequence from a live `cosmic-comp` session showing an intentional tap cleared by PixArt hardware assist:
 
@@ -201,87 +211,101 @@ Each `heatmap_frame` stores the exact `targets` list the worker matched against 
 - **No re-entrancy or cross-thread callbacks.** Draining happens on the compositor's main loop after engine calls and on `notify_fd` wakeups, never mid-transition and never from the hardware assist worker thread.
 - **Zero cost when off.** `TPP_LOG_OFF` skips log writes with one branch check, and raw heatmap capture defaults to `false` with zero allocated ring memory and zero cell copies.
 
-### 3.2 Rust compositor example
+### 3.2 Rust compositor example (`touchpadphysics-linux` + `touchpadphysics-trace`)
 
-Configure filters on attach, enable raw capture only when tracing is active, and drain logs after engine calls plus in the canonical 4-step `notify_fd` wakeup order:
+Configure filters on attach, enable capture rings only when tracing is active, and drain logs plus capture rings inside your single `LinuxDevice::dispatch()` loop:
 
 ```rust
-use touchpadphysics::{ContactTelemetry, Engine, LogLevel, LogSubsystems};
-use touchpadphysics_hardware::{HardwareAssist, HeatmapFrame};
+use touchpadphysics_linux::{
+    AppliedTelemetryRecord, EvdevFrame, HeatmapFrame, LinuxDevice, LinuxDispatchStatus,
+    LogLevel, LogSubsystems,
+};
+use touchpadphysics_trace::{DEFAULT_MAX_BYTES, TraceRecorder};
 
 // 1. On touchpad attach:
-engine.set_log_filter(LogLevel::Debug, LogSubsystems::ALL);
-if let Some(hw) = assist.as_mut() {
-    hw.set_log_filter(LogLevel::Debug, LogSubsystems::ALL);
-    if trace_enabled {
-        let _ = hw.set_raw_capture(true);
-    }
-}
-
-// 2. On notify_fd readable wakeup (canonical 4-step order):
-let mut items = [ContactTelemetry::default(); touchpadphysics::MAX_CONTACTS];
-let n = hw.poll_into(&mut items);
-let (tail_ns, margin_ns) = hw.latency();
-engine.set_telemetry_latency(tail_ns, margin_ns);
-
-let hw_logs = hw.drain_logs();
-for rec in &hw_logs {
-    // Emit to your logger; rec implements Display with zero heap allocations.
-    eprintln!("{rec}");
-}
-
+dev.set_log_filter(LogLevel::Debug, LogSubsystems::ALL);
 if trace_enabled {
-    let mut frames: Vec<HeatmapFrame> = Vec::new();
-    let dropped_frames = hw.drain_raw_frames(&mut frames);
-    // Append frames to your rolling trace buffer.
-    let _ = dropped_frames;
+    let _ = dev.set_evdev_capture(true);
+    let _ = dev.set_telemetry_capture(true);
+    let _ = dev.set_assist_raw_capture(true);
 }
+let mut recorder = TraceRecorder::new(300, DEFAULT_MAX_BYTES).expect("trace recorder");
 
-if n > 0 {
-    let batch = engine.push_contact_telemetry(&items[..n]);
+// 2. When dev.as_fd() is readable:
+let mut evdev_frames: Vec<EvdevFrame> = Vec::new();
+let mut applied_telem: Vec<AppliedTelemetryRecord> = Vec::new();
+let mut raw_frames: Vec<HeatmapFrame> = Vec::new();
+loop {
+    let (res, batch) = dev.dispatch();
+    if trace_enabled {
+        evdev_frames.clear();
+        let _ = dev.drain_evdev_frames(&mut evdev_frames);
+        for f in &evdev_frames {
+            recorder.record_evdev_frame(f.ev_time_ns, "event6", f.syn_dropped, f.contacts(), f.buttons());
+        }
+        applied_telem.clear();
+        let _ = dev.drain_applied_telemetry(&mut applied_telem);
+        // Group consecutive items sharing applied_t_ns and call recorder.record_telemetry_applied(...)
+        raw_frames.clear();
+        let _ = dev.drain_assist_raw_frames(&mut raw_frames);
+        for hm in &raw_frames {
+            recorder.record_heatmap_frame_assist("event6", hm);
+        }
+        if res.from_fallback {
+            recorder.record_vsync_tick(res.fallback_present_ns, res.event_time_ns);
+        }
+        recorder.record_tpp_events(res.event_time_ns, "event6", &batch);
+    }
+    dev.drain_logs_all(|log_batch| {
+        for rec in &log_batch {
+            eprintln!("{rec}");
+            if trace_enabled {
+                recorder.record_log("event6", rec, res.event_time_ns);
+            }
+        }
+    });
     dispatch_events(batch);
-}
-
-for rec in &engine.drain_logs() {
-    eprintln!("{rec}");
+    if res.status != LinuxDispatchStatus::More {
+        break;
+    }
 }
 ```
 
 **Release-build note for `tracing` users:** If your compositor builds with `tracing`'s `release_max_level_info` feature (as `cosmic-comp` does), `tracing::debug!` and `tracing::trace!` are stripped at compile time in release builds. Keep `release_max_level_info` intact for compositor performance, gate emission in the engine via `set_log_filter()`, and emit drained `Info`/`Debug`/`Trace` records through `tracing::info!` with a `level = %rec.level` field under the `libtouchpadphysics` target.
 
-### 3.3 C11 compositor example
+### 3.3 C11 compositor example (`libtouchpadphysics-linux` + `libtouchpadphysics-trace`)
 
-Include `touchpadphysics-log-fmt.h` in your C/C++ compositor shell (never inside `libtouchpadphysics.so`) to format drained records with `tpp_log_record_format()`:
+Include `touchpadphysics-log-fmt.h` in your C/C++ compositor shell (never inside `libtouchpadphysics.so`) to format drained records, and use `tpp_trace_recorder_t` to buffer and stream `schema_version: 1` `.jsonl` dumps:
 
 ```c
-#include "touchpadphysics.h"
+#include "touchpadphysics-linux.h"
 #include "touchpadphysics-log-fmt.h"
-#include "touchpadphysics-assist.h"
+#include "touchpadphysics-trace.h"
 
-static void flush_logs(tpp_engine_t *eng, tpp_assist_t *assist) {
+static void flush_logs(tpp_linux_device_t *dev,
+                       tpp_trace_recorder_t *trace,
+                       uint64_t fallback_t_ns) {
     tpp_log_record_t recs[TPP_LOG_RING_CAPACITY];
     uint32_t dropped = 0U;
+    bool more = false;
     char line[256];
 
-    uint32_t n = tpp_engine_drain_logs(eng, recs, TPP_LOG_RING_CAPACITY, &dropped);
-    for (uint32_t i = 0U; i < n; i++) {
-        if (tpp_log_record_format(&recs[i], line, sizeof(line)) > 0) {
-            fprintf(stderr, "%s\n", line);
-        }
-    }
-
-    if (assist) {
-        n = tpp_assist_drain_logs(assist, recs, TPP_LOG_RING_CAPACITY, &dropped);
+    do {
+        uint32_t n = tpp_linux_device_drain_logs(
+            dev, recs, TPP_LOG_RING_CAPACITY, &dropped, &more);
         for (uint32_t i = 0U; i < n; i++) {
             if (tpp_log_record_format(&recs[i], line, sizeof(line)) > 0) {
                 fprintf(stderr, "%s\n", line);
             }
+            if (trace) {
+                tpp_trace_record_log(trace, "event6", &recs[i], fallback_t_ns);
+            }
         }
-    }
+    } while (more);
 }
 ```
 
-On `tpp_assist_probe_evdev()` failure, pass a `tpp_assist_probe_result_t` (`sizeof(result)`) and format `result.detail` when `result.detail.kind != 0` to see the failing step (`open`, `flock`, `reg_read`, `unsupported_part`, `sram_init`, `eventfd`, `thread`, or `alloc`) and `errno`. When trace capture is enabled, call `tpp_assist_set_raw_capture(assist, true)` on attach and drain `tpp_assist_heatmap_frame_t` snapshots via `tpp_assist_drain_raw_frames()` right after `tpp_assist_drain_logs()`.
+On attach, inspect `tpp_linux_device_assist_probe_result(dev, &status, &detail)` (or `tpp_assist_probe_evdev()` when using core directly) and format `detail` when `detail.kind != 0` to see the failing step (`open`, `flock`, `reg_read`, `unsupported_part`, `sram_init`, `eventfd`, `thread`, or `alloc`) and `errno`. When trace capture is enabled, enable `tpp_linux_device_set_evdev_capture()`, `tpp_linux_device_set_telemetry_capture()`, and `tpp_linux_device_set_assist_raw_capture()` on attach, drain them on each `dispatch()` turn into `tpp_trace_recorder_t`, and stream the `.jsonl` file on demand via `tpp_trace_dump_jsonl()`.
 
 ---
 

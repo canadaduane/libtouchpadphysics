@@ -1,6 +1,6 @@
 # Wayland compositor integration and API guide
 
-`libtouchpadphysics` runs alongside `libinput` inside your Wayland compositor. You keep `libinput` for mice, keyboards, trackpoints, and tablets, and route only touchpads through `libtouchpadphysics`. Your main loop feeds it raw `evdev` packets and ticks it once per display VBlank; it returns an ordered list of Wayland pointer, button, scroll, and gesture events.
+`libtouchpadphysics` runs alongside `libinput` inside your Wayland compositor. You keep `libinput` for mice, keyboards, trackpoints, and tablets, and route only touchpads through `libtouchpadphysics`. With the companion `libtouchpadphysics-linux` runtime (`touchpadphysics-linux` in Rust), you hand it a seat-opened touchpad `evdev` file descriptor, add its single `epoll` file descriptor to your event loop, and tick it once per display VBlank. It returns an ordered list of Wayland pointer, button, scroll, and gesture events.
 
 For the deeper system theory and invariants behind these contracts, see [foundation.md](foundation.md). For internal physics algorithms, see [physics-model.md](physics-model.md).
 
@@ -10,11 +10,12 @@ For the deeper system theory and invariants behind these contracts, see [foundat
 
 ![How libtouchpadphysics fits inside a Wayland compositor](images/compositor-architecture.svg)
 
-Integrating `libtouchpadphysics` does not require replacing `libinput` or modifying Wayland clients. Three properties keep the integration localized to one module in your compositor:
+Integrating `libtouchpadphysics` does not require replacing `libinput` or modifying Wayland clients. Four properties keep the integration localized to one module in your compositor:
 
-* **Side-by-side with `libinput`.** When a touchpad appears, you mute that single device in `libinput` and open its `evdev` device node yourself. Mice, keyboards, trackpoints, and tablets continue flowing through `libinput` unchanged.
-* **Zero I/O, zero threads, zero ambient clocks.** Core `libtouchpadphysics.so` links only `libm`. Your compositor stays in full control of `logind` or `seatd` file descriptors, `CLOCK_MONOTONIC` timestamps, DRM VBlanks, and Wayland sockets.
-* **One ordered event stream.** Every mutating engine call writes tagged events into a stack-allocated `tpp_event_batch_t`. You loop through the batch in order and emit standard Wayland pointer and gesture events.
+* **Side-by-side with `libinput`.** When a touchpad appears, you mute that single device in `libinput` and open its `evdev` device node through `logind` or `seatd`. Mice, keyboards, trackpoints, and tablets continue flowing through `libinput` unchanged.
+* **Single-fd Linux runtime (`libtouchpadphysics-linux`).** For Linux Wayland compositors, `tpp_linux_device_t` (`LinuxDevice<F>` in Rust) owns `evdev` reading, `CLOCK_MONOTONIC` enforcement, `SYN_DROPPED` recovery, optional `libtouchpadphysics-hardware` assist wiring, and the fallback tick pacer (`timerfd`) behind one pollable `epoll` file descriptor.
+* **Zero-syscall core underneath.** Core `libtouchpadphysics.so` still links only `libm`, with no files, threads, or ambient clocks. Compositors with custom threading models and offline replay tools can drive `tpp_evdev_decoder_t` and `tpp_engine_t` directly without `libtouchpadphysics-linux`.
+* **One ordered event stream.** Every mutating call writes tagged events into a stack-allocated `tpp_event_batch_t`. You loop through the batch in order and emit standard Wayland pointer and gesture events.
 
 ---
 
@@ -32,37 +33,35 @@ Every input event takes one of three paths:
 
 ---
 
-## 3. Four steps to wire it in
+## 3. Four steps to wire it in (`libtouchpadphysics-linux`)
 
 ### Step 1. Claim touchpads without replacing `libinput`
 
-Follow the sequence `gather -> override -> construct -> register` when a touchpad attaches:
+1. Read `libinput_device_get_size()` if you want to honor `libinput` physical size quirks, and copy those dimensions into `tpp_linux_device_options_t` (`width_mm_override`, `height_mm_override`). Set `vsync_refresh_period_ns` to your active output refresh period to enable the built-in fallback tick pacer.
+2. Mute the touchpad in `libinput` with `SendEventsMode::DISABLED` **before** opening `/dev/input/<sysname>` through `logind` or `seatd`. `systemd-logind`'s `TakeDevice` allows only one active handle per session, so `libinput` must close its file descriptor first. If opening or device creation fails, close the seat file descriptor and re-enable `SendEventsMode::ENABLED` to fall back to `libinput`.
+3. Call `tpp_linux_device_create(evdev_fd, sysname, &opts, sizeof(opts), &cfg, &err)` (`LinuxDevice::new(session_fd, sysname, opts, Some(cfg))` in Rust). Internally this enforces `EVIOCSCLOCKID(CLOCK_MONOTONIC)`, probes `evdev` capabilities, applies your size override, probes optional `libtouchpadphysics-hardware` assist and copies `firmware_deadband_mm`, syncs initial `ABS_MT_*` slots, creates the `Engine`, and registers `evdev_fd`, optional `assist_fd`, and optional fallback `timerfd` inside one internal `epoll` instance.
+4. Register `tpp_linux_device_get_fd(dev)` in your compositor event loop. In Rust, `LinuxDevice<F>` owns your `AsFd` wrapper `F` (such as `SessionFd`) so `tpp_linux_device_destroy()` removes `evdev_fd` from internal `epoll` strictly before `F` drops and closes the handle through `libseat`.
 
-1. Read `libinput_device_get_size()` if you want to honor `libinput` physical size quirks.
-2. Mute the touchpad in `libinput` with `SendEventsMode::DISABLED` **before** opening `/dev/input/<sysname>` through `logind` or `seatd`. `systemd-logind`'s `TakeDevice` allows only one active handle per session, so `libinput` must close its file descriptor first. If opening or probing fails, re-enable `SendEventsMode::ENABLED` to fall back to `libinput`.
-3. Call `tpp_evdev_set_monotonic_clock(fd)` to enforce `EVIOCSCLOCKID(CLOCK_MONOTONIC)`. Fail attach if this fails; never fall back to `EV_MSC` / `MSC_TIMESTAMP`.
-4. Read kernel capabilities with `tpp_evdev_caps_from_fd(fd, &caps, &dev)` and apply any size quirk override onto `dev`. If you support optional hardware assist, probe `tpp_assist_probe_evdev()` now and copy `tpp_assist_firmware_deadband_mm(assist)` into `dev.firmware_deadband_mm`.
-5. Pass that single resolved `tpp_device_info_t` into both `tpp_evdev_decoder_create(&caps, &dev)` and `tpp_engine_create(&dev, &cfg)`. Register your event-loop file descriptor only after both succeed.
+### Step 2. Dispatch the single `epoll` fd when readable
 
-### Step 2. Feed raw `evdev` frames on the main input loop
+Whenever `tpp_linux_device_get_fd(dev)` becomes readable, loop `tpp_linux_device_dispatch(dev, &batch)` while `res.status == TPP_LINUX_DISPATCH_MORE`:
 
-Feed every `input_event` into `tpp_evdev_decoder_feed()`. When it returns `true` on `SYN_REPORT`:
-
-* **Handle `SYN_DROPPED` first.** If `frame.syn_dropped` is true, resync slots with `tpp_evdev_sync_from_fd()`, call `tpp_engine_reset()` and dispatch its cleanup batch, reset any attached hardware assist, re-push your current seat flags via `tpp_set_physics_flags()`, and skip pushing the stale pre-resync `frame`.
-* **Push contacts before buttons.** Call `tpp_push_contacts(eng, frame.ev_time_ns, frame.ev_time_ns, frame.contacts, frame.n_contacts)` first, then loop over `frame.buttons` calling `tpp_push_button()`.
-* **Wake the output only on the rising edge.** Check `was_armed = tpp_need_vsync_tick(eng)` before pushing and wake the output holding the pointer only when `need_vsync_tick` transitions from `false` to `true`. Requesting a redraw on every active `evdev` report can starve estimated-VBlank callbacks on damage-driven compositors before the first tick emits motion.
+* Each call returns at most one ordered `tpp_event_batch_t` with its exact `res.event_time_ns` (button transitions, `SYN_DROPPED` cleanup, hardware-assist cancellation, or a fallback tick).
+* Wake the cursor's output whenever `res.wake_vsync` is true (which fires only on the `false -> true` edge of `need_vsync_tick` so damage-driven compositors do not starve VBlank callbacks).
+* If `res.status` is `TPP_LINUX_DISPATCH_DEVICE_REMOVED` or `TPP_LINUX_DISPATCH_IO_ERROR`, dispatch any returned cleanup batch and disable or remove the event-loop source.
+* On VT switch or suspend, call `tpp_linux_device_suspend(dev, &batch)` before closing the seat `evdev_fd`; on resume, reopen the node and pass the new fd to `tpp_linux_device_resume(dev, new_fd, &err)`.
 
 ### Step 3. Wire keyboard, physics flags, and focus hooks
 
-* **Typing activity:** On every non-modifier key press, call `tpp_notify_typing_activity(eng, t_ns)`. This arms disable-while-typing without interrupting active drags or scrolls, and emits no events.
-* **Semantic physics flags:** Map compositor keyboard modifiers, bindings, or seat states onto `tpp_physics_flags_t` and call `tpp_set_physics_flags(eng, flags, &batch)`. The recommended default sets `TPP_PHYSICS_FLAG_MOMENTUM_BRAKE` whenever `Ctrl`, `Alt`, or `Super` is held while excluding `Shift` so `Shift+scroll` keeps inertial coasting. `FINE_POINTER` and `FINE_SCROLL` are opt-in precision modes for compositor bindings.
-* **Focus changes and surface unmaps:** Call `tpp_notify_focus_changed(eng, &batch)` synchronously to stop momentum, then dispatch `batch` on an idle turn. Active drags remain held across focus changes so dragging windows or text across surfaces keeps `BTN_LEFT` pressed.
+* **Typing activity:** On every non-modifier key press, call `tpp_linux_device_notify_typing(dev, t_ns)`. This arms disable-while-typing without interrupting active drags or scrolls, and emits no events.
+* **Semantic physics flags:** Map compositor keyboard modifiers, bindings, or seat states onto `tpp_physics_flags_t` and call `tpp_linux_device_set_physics_flags(dev, flags, &batch)`. The recommended default sets `TPP_PHYSICS_FLAG_MOMENTUM_BRAKE` whenever `Ctrl`, `Alt`, or `Super` is held while excluding `Shift` so `Shift+scroll` keeps inertial coasting. `FINE_POINTER` and `FINE_SCROLL` are opt-in precision modes for compositor bindings.
+* **Focus changes and surface unmaps:** Call `tpp_linux_device_notify_focus_changed(dev, &batch)` synchronously to stop momentum, then dispatch `batch` on an idle turn. Active drags remain held across focus changes so dragging windows or text across surfaces keeps `BTN_LEFT` pressed.
 
 ### Step 4. Tick once per VBlank right before `wl_surface::frame`
 
-On the output currently holding the pointer, call `tpp_tick_vsync(eng, target_present_ns, now_ns, &batch)` while `tpp_need_vsync_tick(eng)` is true. Dispatch every event in `batch` before sending `wl_surface::frame` callbacks to clients.
+On the output currently holding the pointer, call `tpp_linux_device_tick_vsync(dev, target_present_ns, now_ns, &batch)` while `tpp_linux_device_need_vsync_tick(dev)` is true, and update `tpp_linux_device_set_refresh_period(dev, refresh_period_ns)` when the active output refresh rate changes. Dispatch every event in `batch` before sending `wl_surface::frame` callbacks to clients.
 
-Add a fallback watchdog timer in case DPMS, output mirroring, or empty-frame throttling suppresses VBlank callbacks. Arm it at roughly `1.25x` the output refresh period and step at `1.0x` once active. Always pass `target_present_ns = now_ns + refresh_period_ns` on fallback ticks; passing `now_ns` shifts the lookback timeline and causes half-speed cursor movement.
+When `vsync_refresh_period_ns > 0`, `libtouchpadphysics-linux` runs its built-in fallback tick pacer (`timerfd`) automatically in case DPMS, output mirroring, or empty-frame throttling suppresses VBlank callbacks. It arms at `1.25x` the output refresh period while waiting for VBlank, steps at `1.0x` once fallback activates with `target_present_ns = now_ns + refresh_period_ns`, and sets `res.from_fallback = true` and `res.fallback_present_ns` on fallback batches. If you drive core `tpp_engine_t` directly without `libtouchpadphysics-linux`, implement this same fallback tick pacer on your compositor timer loop and always pass `target_present_ns = now_ns + refresh_period_ns` on fallback ticks (passing `now_ns` shifts the lookback timeline and causes half-speed cursor movement).
 
 ---
 
@@ -109,8 +108,10 @@ The public headers are the single source of truth for exact struct definitions, 
 
 * [include/touchpadphysics.h](../include/touchpadphysics.h): Core engine, `tpp_device_info_t` (`48` B), `tpp_config_t` (`128` B), `tpp_contact_t` (`72` B), `tpp_telemetry_demand_t` (`488` B), `tpp_contact_telemetry_t` (`48` B), `tpp_physics_flags_t`, and `tpp_event_batch_t` (`776` B, up to `16` tagged `48`-byte events).
 * [include/touchpadphysics-evdev.h](../include/touchpadphysics-evdev.h) and [include/touchpadphysics-evdev-linux.h](../include/touchpadphysics-evdev-linux.h): Zero-syscall Type B `evdev` slot decoder plus header-only `static inline` Linux `ioctl` helpers.
-* [include/touchpadphysics-log.h](../include/touchpadphysics-log.h) and [include/touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h): Fixed `64`-byte `tpp_log_record_t`, zero-syscall enum name lookups, and optional header-only `snprintf` formatter.
+* [include/touchpadphysics-log.h](../include/touchpadphysics-log.h) and [include/touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h): Fixed `64`-byte `tpp_log_record_t`, zero-syscall enum name lookups, and optional header-only `snprintf` formatters (`tpp_log_record_format()` and `tpp_log_record_format_body()`).
 * [include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h): `sizeof`-guarded low-level `tpp_params_t` tuning API (see [physics-model.md](physics-model.md#8-portable-deadband-compensation-and-low-level-tuning)).
+* [linux/include/touchpadphysics-linux.h](../linux/include/touchpadphysics-linux.h): Per-device Linux single-fd `epoll` reactor (`tpp_linux_device_t`), `tpp_linux_device_options_t`, `tpp_linux_dispatch_result_t`, fallback tick pacer, unified log drain, and opt-in capture rings for trace recording.
+* [trace/include/touchpadphysics-trace.h](../trace/include/touchpadphysics-trace.h): OS-independent rolling binary trace ring (`tpp_trace_recorder_t`), note sanitizer (`tpp_trace_sanitize_note()`), and `schema_version: 1` JSONL streaming serializer (`tpp_trace_dump_jsonl()`).
 
 ### Core function contracts
 
@@ -126,75 +127,56 @@ Every mutating call taking `tpp_event_batch_t *out` accepts `out == NULL` withou
 | `tpp_engine_telemetry_demand`, `tpp_engine_set_telemetry_latency`, `tpp_push_contact_telemetry` | Demand carries host monotonic `touchdown_ns` and `deadline_ns`. Ingress masks flags against `TPP_CONTACT_TELEMETRY_FLAGS_MASK` (ignoring `TPP_CONTACT_HAS_SIZE`), strips non-finite metrics, and skips async palm rejection once a non-tap contact has moved `>= 4.0 mm`. |
 | `tpp_engine_set_log_filter`, `tpp_engine_drain_logs` | Default `TPP_LOG_OFF`. Levels above `TPP_LOG_TRACE` clamp to `TPP_LOG_OFF`. Passing `out_records == NULL` or `max_records == 0` is a non-destructive no-op. |
 
-### Complete C11 setup and event loop
+### Complete C11 setup and event loop (`libtouchpadphysics-linux`)
 
 ```c
-#include <touchpadphysics.h>
-#include <touchpadphysics-evdev.h>
-#include <touchpadphysics-evdev-linux.h>
+#include <touchpadphysics-linux.h>
 
-/* 1. Configure monotonic timestamps and probe capabilities on a compositor-opened evdev fd. */
-if (tpp_evdev_set_monotonic_clock(fd) < 0) {
-    return;
-}
-
-tpp_evdev_caps_t caps;
-tpp_device_info_t dev;
-if (tpp_evdev_caps_from_fd(fd, &caps, &dev) < 0) {
-    return;
-}
-/* Optional: apply libinput_device_get_size() and tpp_assist_firmware_deadband_mm() to dev here. */
-
-tpp_evdev_decoder_t *dec = tpp_evdev_decoder_create(&caps, &dev);
-if (!dec) {
-    return;
-}
-tpp_evdev_sync_from_fd(fd, &caps, dec);
+/* 1. Create the per-device Linux runtime around a seat-opened, O_NONBLOCK evdev fd. */
+tpp_linux_device_options_t opts;
+tpp_linux_device_options_default(&opts, sizeof(opts));
+opts.vsync_refresh_period_ns = active_output_refresh_ns;
+/* Optional: set opts.width_mm_override / height_mm_override from libinput_device_get_size(). */
 
 tpp_config_t cfg;
 tpp_config_default(&cfg);
-tpp_engine_t *eng = tpp_engine_create(&dev, &cfg);
-if (!eng) {
-    tpp_evdev_decoder_destroy(dec);
+
+tpp_linux_error_t err;
+tpp_linux_device_t *dev =
+    tpp_linux_device_create(fd, sysname, &opts, sizeof(opts), &cfg, &err);
+if (!dev) {
+    /* Close fd through logind/seatd and re-enable libinput. */
     return;
 }
 
-/* 2. On each input_event from the evdev fd: */
-tpp_evdev_frame_t frame;
-if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame)) {
-    if (frame.syn_dropped) {
-        tpp_event_batch_t cleanup;
-        tpp_evdev_sync_from_fd(fd, &caps, dec);
-        tpp_engine_reset(eng, &cleanup);
-        /* Dispatch cleanup events immediately, then re-push seat flags and skip this stale frame. */
-        tpp_set_physics_flags(eng, current_seat_physics_flags, NULL);
-        continue;
-    }
+/* Add tpp_linux_device_get_fd(dev) to your compositor event loop (level-triggered READ). */
 
-    bool was_armed = tpp_need_vsync_tick(eng);
-    bool arm_vsync = tpp_push_contacts(eng, frame.ev_time_ns, frame.ev_time_ns,
-                                       frame.contacts, frame.n_contacts);
-    for (int i = 0; i < frame.n_buttons; i++) {
-        tpp_event_batch_t batch;
-        arm_vsync = tpp_push_button(eng, frame.buttons[i].t_ns,
-                                    frame.buttons[i].code, frame.buttons[i].pressed, &batch);
-        /* Dispatch batch.events[0..batch.count-1] in order immediately. */
-    }
-    if (!was_armed && arm_vsync) {
+/* 2. When tpp_linux_device_get_fd(dev) becomes readable: */
+tpp_linux_dispatch_result_t res;
+tpp_event_batch_t batch;
+do {
+    res = tpp_linux_device_dispatch(dev, &batch);
+    dispatch_wayland_batch(&batch, res.event_time_ns);
+    if (res.wake_vsync) {
         /* Wake the cursor's output once on the false -> true transition. */
     }
-}
+    if (res.status == TPP_LINUX_DISPATCH_DEVICE_REMOVED ||
+        res.status == TPP_LINUX_DISPATCH_IO_ERROR) {
+        /* Remove tpp_linux_device_get_fd(dev) from the event loop. */
+        break;
+    }
+} while (res.status == TPP_LINUX_DISPATCH_MORE);
 
 /* 3. Keyboard and focus context hooks:
- * - Non-modifier key press: tpp_notify_typing_activity(eng, key_time_ns);
- * - Modifier / precision flag change: tpp_set_physics_flags(eng, flags, &batch); (defer dispatch)
- * - Focus change / surface unmap: tpp_notify_focus_changed(eng, &batch); (defer dispatch via idle)
+ * - Non-modifier key press: tpp_linux_device_notify_typing(dev, key_time_ns);
+ * - Modifier / precision flag change: tpp_linux_device_set_physics_flags(dev, flags, &batch); (defer dispatch)
+ * - Focus change / surface unmap: tpp_linux_device_notify_focus_changed(dev, &batch); (defer dispatch via idle)
  */
 
 /* 4. Once per VBlank right before sending wl_surface::frame callbacks: */
-if (tpp_need_vsync_tick(eng)) {
-    tpp_event_batch_t batch;
-    bool keep_ticking = tpp_tick_vsync(eng, target_present_ns, now_ns, &batch);
+if (tpp_linux_device_need_vsync_tick(dev)) {
+    bool keep_ticking =
+        tpp_linux_device_tick_vsync(dev, target_present_ns, now_ns, &batch);
     bool prev_momentum_ended = false;
     for (uint32_t i = 0; i < batch.count; i++) {
         const tpp_event_t *e = &batch.events[i];
@@ -225,14 +207,20 @@ if (tpp_need_vsync_tick(eng)) {
 }
 ```
 
+### Direct core API (custom event loops and offline replay)
+
+Compositors with custom threading models (such as a dedicated input thread calling `tpp_push_contacts()` under a short lock while the render thread calls `tpp_tick_vsync()`) and offline replay tools can bypass `libtouchpadphysics-linux` and drive the zero-syscall core directly. Follow `gather -> override -> construct -> register`: call `tpp_evdev_set_monotonic_clock(fd)`, read capabilities via `tpp_evdev_caps_from_fd(fd, &caps, &dev)`, apply `libinput_device_get_size()` and `tpp_assist_firmware_deadband_mm()` overrides, construct `tpp_evdev_decoder_t` and `tpp_engine_t`, feed `input_event` records into `tpp_evdev_decoder_feed()` (pushing contacts before buttons, handling `SYN_DROPPED` via `tpp_evdev_sync_from_fd()` + `tpp_engine_reset()` + re-pushing seat flags), and tick `tpp_tick_vsync()` once per VBlank with a fallback tick pacer.
+
 ### Rust bindings (`bindings/rust/`)
 
-Three Cargo crates compile the bundled C11 sources via `cc` with zero external system dependencies (MSRV `1.79`):
+Five Cargo crates compile the bundled C11 sources via `cc` with zero external system dependencies (edition `2021`, MSRV `1.79`):
 
 * **`touchpadphysics-sys` (`#![no_std]`):** Builds the core C11 sources with `-std=c11 -Wall -Wextra -Werror`, links `-lm`, and on Linux compiles `c/linux_evdev_helper.c` for the `ioctl` helpers. Intentionally omits `tpp_params_t`.
-* **`touchpadphysics`:** Safe, Smithay-free Rust wrapper (`Send`, `!Sync`). `EventBatch`, `LogBatch`, and `EvdevFrame` live on the stack via `InlineBuf<T, N>` for zero heap allocations on hot paths. `Contact`, `TelemetryTarget`, `TelemetryDemand`, and `ContactTelemetry` are `#[repr(transparent)]` FFI wrappers, and raw C tagged-union decoders (`from_raw`) are `unsafe fn`. Linux `evdev_*` helpers take `BorrowedFd` and return `std::io::Result`.
-* **`touchpadphysics-hardware`:** Optional companion crate building `hardware/` with `-pthread`. `HardwareAssist` keeps a lazy `raw_scratch` buffer of exact ring capacity (`16`) only while raw capture is enabled, avoiding `74 KB` stack frames and partial-drain wakeups.
-* **Header-verified ABI:** `cargo test` compiles `abi_check.c` against the live C11 headers to check every struct size, alignment, field offset, enum size, and constant value.
+* **`touchpadphysics`:** Safe, Smithay-free Rust wrapper (`Send`, `!Sync`) over the zero-syscall core. `EventBatch`, `LogBatch`, and `EvdevFrame` live on the stack via `InlineBuf<T, N>` for zero heap allocations on hot paths. `Contact`, `TelemetryTarget`, `TelemetryDemand`, and `ContactTelemetry` are `#[repr(transparent)]` FFI wrappers, and raw C tagged-union decoders (`from_raw`) are `unsafe fn`.
+* **`touchpadphysics-hardware`:** Optional companion crate building `hardware/` with `-pthread`. `HardwareAssist` keeps a lazy `raw_scratch` buffer of exact ring capacity (`16`) only while raw capture is enabled.
+* **`touchpadphysics-linux` (`default = ["hardware-assist"]`):** Recommended Linux compositor runtime crate. `LinuxDevice<F: AsFd>` owns your seat fd wrapper `F` so `tpp_linux_device_destroy()` unregisters `evdev_fd` from internal `epoll` strictly before `F` drops, re-exports core `touchpadphysics` types (plus `HeatmapFrame` and `HeatmapGeometry` under `hardware-assist`), and provides opt-in lazy capture ring drains for tracing.
+* **`touchpadphysics-trace` (`default = ["hardware-assist"]`):** OS-independent rolling binary trace ring and canonical `schema_version: 1` JSONL writer (`TraceRecorder`, `TraceDeviceMeta`, `sanitize_note`), usable in Rust or C11 without duplicating `serde` schemas.
+* **Header-verified ABI:** `cargo test` compiles `abi_check.c` against the live C11 headers across all four C libraries to check every struct size, alignment, field offset, enum size, and constant value.
 
 ---
 
@@ -240,7 +228,9 @@ Three Cargo crates compile the bundled C11 sources via `cc` with zero external s
 
 ### Wiring optional hardware assist
 
-When linking `libtouchpadphysics-hardware` (or `touchpadphysics-hardware` in Rust), add five hook points on your main loop (see [hardware-assist.md](hardware-assist.md) for driver architecture and `udev` rules):
+When using `libtouchpadphysics-linux` (default `-Dhardware_assist=true` in Meson and `default = ["hardware-assist"]` in Rust), hardware assist probing, `firmware_deadband_mm` propagation, `notify_fd` multiplexing, demand pumping, latency sync, and pause/resume/reset coordination happen automatically inside `tpp_linux_device_t`. Call `tpp_linux_device_assist_probe_result()` (`LinuxDevice::assist_probe_result()` in Rust) on attach for startup diagnostics, and `tpp_linux_device_set_assist_raw_capture()` / `tpp_linux_device_drain_assist_raw_frames()` when recording traces.
+
+If you link `libtouchpadphysics-hardware` directly alongside core `tpp_engine_t` without `libtouchpadphysics-linux`, wire five hook points on your main loop (see [hardware-assist.md](hardware-assist.md) for driver architecture and `udev` rules):
 
 1. **Attach before `tpp_engine_create()`.** Call `tpp_assist_probe_evdev(sysname, &dev, NULL, 0, &result, sizeof(result))`. On success, copy `tpp_assist_firmware_deadband_mm(assist)` into `dev.firmware_deadband_mm`, build the decoder and engine, push initial latency from `tpp_assist_get_latency()` into `tpp_engine_set_telemetry_latency()`, configure logging or raw capture if enabled, and register `tpp_assist_get_notify_fd()` (`eventfd`) after `evdev` registration succeeds. On failure (`UNSUPPORTED`, `NO_PERMISSION`, `IO_ERROR`, or `INVALID_ARGS`), inspect `result.detail`, log once, and continue with pure `evdev`.
 2. **Publish demand.** After `tpp_push_contacts()` and `tpp_tick_vsync()`, query `tpp_engine_telemetry_demand()` and call `tpp_assist_update_demand(assist, now_ns, &demand)`.
@@ -258,13 +248,13 @@ When linking `libtouchpadphysics-hardware` (or `touchpadphysics-hardware` in Rus
 
 ### Structured logging and trace recording
 
-Both `tpp_engine_t` and `tpp_assist_t` write `64`-byte `tpp_log_record_t` entries into inline `64`-entry rings, defaulting to `TPP_LOG_OFF`. C/C++ shells format drained records with header-only [touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h); Rust shells drain `LogBatch` and format via `Display`. If your Rust compositor compiles with `tracing`'s `release_max_level_info` feature, forward drained `Info`, `Debug`, and `Trace` records through `tracing::info!` with a `level` field so runtime filtering still works in release builds. See [logging-and-tracing.md](logging-and-tracing.md) for complete C11 and Rust snippets.
+Both `tpp_engine_t` and `tpp_assist_t` write `64`-byte `tpp_log_record_t` entries into inline `64`-entry rings, defaulting to `TPP_LOG_OFF`. `tpp_linux_device_drain_logs()` (`LinuxDevice::drain_logs_all()` in Rust) drains both rings in one call. C/C++ shells format drained records with header-only [touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h); Rust shells drain `LogBatch` and format via `Display`. For rolling `.jsonl` trace dumps, `libtouchpadphysics-trace` (`touchpadphysics-trace` in Rust) provides the ring buffer and canonical `schema_version: 1` serializer so compositors only supply the trigger socket and atomic file write. See [logging-and-tracing.md](logging-and-tracing.md) for complete C11 and Rust snippets.
 
 ---
 
 ## 8. Concrete walkthrough: `cosmic-comp` and other compositors
 
-`cosmic-comp` (Smithay) dispatches input through a generic `State::process_input_event<B: InputBackend>` method and already runs a second backend (`EiInput`) alongside `libinput`. Adding `libtouchpadphysics` takes one module plus four small hooks:
+`cosmic-comp` (Smithay) depends on `touchpadphysics-linux` and `touchpadphysics-trace` (with zero `unsafe` blocks in its touchpad module), dispatches input through its generic `State::process_input_event<B: InputBackend>` method, and runs alongside `libinput`. Adding `libtouchpadphysics` takes one module plus four small hooks:
 
 1. **Claim touchpads (`src/backend/kms/mod.rs` inside `init_libinput`):**
    ```rust
@@ -274,10 +264,10 @@ Both `tpp_engine_t` and `tpp_assist_t` write `64`-byte `tpp_log_record_t` entrie
        }
    }
    ```
-   Guard `src/config/mod.rs::update_input()` so reloading COSMIC Settings updates `Engine::set_config()` instead of unmuting `libinput`. Mute with `SendEventsMode::DISABLED` before opening the devnode via `SessionFd::open_monotonic()`, and remove any prior `calloop` token for that `sysname` if `libinput.resume()` re-emits `DeviceAdded` after a VT switch.
+   Guard `src/config/mod.rs::update_input()` so reloading COSMIC Settings updates `LinuxDevice::set_config()` instead of unmuting `libinput`. Mute with `SendEventsMode::DISABLED` before opening the devnode via `SessionFd::open()` and passing it into `LinuxDevice::new(session_fd, &sysname, opts, Some(cfg))`, which enforces `CLOCK_MONOTONIC`, wires hardware assist, and owns `SessionFd` drop order. Remove any prior `calloop` token for that `sysname` if `libinput.resume()` re-emits `DeviceAdded` after a VT switch.
 
 2. **Tick once per VBlank right before `send_frames` (`src/backend/kms/surface/mod.rs`):**
-   Extend `SurfaceCommand::SendFrames` to include `present_time: Time<Monotonic>` from `surface_thread`'s `self.timings`. Because `SurfaceThreadState` sends `SendFrames` twice per refresh with the same `sequence` (after `redraw()` and again on `on_vblank()`), `tick_touchpad_physics_for_output()` deduplicates by `sequence`:
+   Extend `SurfaceCommand::SendFrames` to include `present_time: Time<Monotonic>` from `surface_thread`'s `self.timings`. Because `SurfaceThreadState` sends `SendFrames` twice per refresh with the same `sequence` (after `redraw()` and again on `on_vblank()`), `tick_touchpad_physics_for_output()` deduplicates by `sequence` and updates `LinuxDevice::set_refresh_period()` when the active output refresh rate changes:
    ```rust
    Event::Msg(SurfaceCommand::SendFrames { sequence, present_time }) => {
        if output_clone.mirroring().is_some() {
@@ -289,10 +279,10 @@ Both `tpp_engine_t` and `tpp_assist_t` write `64`-byte `tpp_log_record_t` entrie
    ```
 
 3. **Dispatch through `InputEvent<TppBackend>` (`src/backend/kms/touchpad_physics.rs`, `src/input/mod.rs`, `src/wayland/handlers/seat.rs`):**
-   * Implementing Smithay's `InputBackend` inside `cosmic-comp` keeps `touchpadphysics` decoupled from pinned Smithay versions while reusing existing pointer, button, axis, swipe, pinch, and hold handlers unchanged.
+   * Implementing Smithay's `InputBackend` inside `cosmic-comp` keeps `touchpadphysics-linux` decoupled from pinned Smithay versions while reusing existing pointer, button, axis, swipe, pinch, and hold handlers unchanged.
    * `PointerAxisEvent::source()` returns `AxisSource::Finger`. Separate `Event::Scroll` and `Event::ScrollStop` events dispatch in exact emitted order, and `Event::ScrollStop` follows the hold-cancellation flow in Section 4.
-   * `InputEvent::Keyboard` maps held modifiers onto `PhysicsFlags` (`Ctrl | Alt | Super` sets `MOMENTUM_BRAKE`, excluding `Shift`), updates `Engine::set_physics_flags()` synchronously, and defers Wayland dispatch via `event_loop_handle.insert_idle(...)` alongside `SeatHandler::focus_changed` to avoid deadlocking Smithay's non-reentrant `KeyboardInternal` mutex.
-   * `COSMIC_TOUCHPAD_LOG` (default `warn`) bridges drained logs onto `tracing-journald`, and `COSMIC_TOUCHPAD_TRACE` writes on-demand `.jsonl` traces over `$XDG_RUNTIME_DIR/cosmic-touchpad-trace.sock`.
+   * `InputEvent::Keyboard` maps held modifiers onto `PhysicsFlags` (`Ctrl | Alt | Super` sets `MOMENTUM_BRAKE`, excluding `Shift`), updates `LinuxDevice::set_physics_flags()` synchronously, and defers Wayland dispatch via `event_loop_handle.insert_idle(...)` alongside `SeatHandler::focus_changed` to avoid deadlocking Smithay's non-reentrant `KeyboardInternal` mutex.
+   * `COSMIC_TOUCHPAD_LOG` (default `warn`) bridges drained logs onto `tracing-journald`, and `COSMIC_TOUCHPAD_TRACE` delegates rolling capture and `.jsonl` formatting to `touchpadphysics-trace::TraceRecorder` behind `$XDG_RUNTIME_DIR/cosmic-touchpad-trace.sock`.
 
 ### Mapping to other Wayland compositors
 

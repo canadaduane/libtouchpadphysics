@@ -17,13 +17,13 @@ Think of it as **`libxkbcommon` for touchpads**. `libtouchpadphysics` is an MIT-
 - **Wayland compositors.** Working today in [COSMIC (`cosmic-comp`)](#try-it-on-cosmic-cosmic-comp) (currently requires building the `touchpadphysics` branch from source), and designed to drop into `mutter`, `kwin`, `wlroots`, or any Smithay compositor.
 - **Runs alongside `libinput`, never replaces it.** Claims only the touchpad while mice, keyboards, trackpoints, and tablets stay on `libinput`.
 - **Works across Linux UI toolkits.** Native `1:1` pixel scrolling works out of the box across GTK 4, Qt, Iced, GPUI, and terminals. See [docs/app-recommendations.md](docs/app-recommendations.md) for Chromium/Electron launch flags, Firefox `about:config` settings, and the optional [contrib/gtk-scroll-shim/](contrib/gtk-scroll-shim/README.md) preload shim for WebKitGTK and GTK 3.
-- **Strict zero-syscall C11 core plus optional companion library.** `libtouchpadphysics.so` links only `libm`, opens no devices, spawns no threads, and enforces zero OS syscalls via `nm -D -u` in `meson test`.
+- **Strict zero-syscall C11 core plus modular companion libraries.** Core `libtouchpadphysics.so` links only `libm`, opens no devices, spawns no threads, and enforces zero OS syscalls via `nm -D -u` in `meson test`. Three optional companion libraries isolate Linux runtime plumbing (`libtouchpadphysics-linux`, single-fd `epoll` reactor), capacitive sensor drivers (`libtouchpadphysics-hardware`), and rolling `.jsonl` trace recording (`libtouchpadphysics-trace`).
 
 ## Try it on COSMIC (`cosmic-comp`)
 
 A clean 3-commit integration lives on the `touchpadphysics` branch of [canadaduane/cosmic-comp](https://github.com/canadaduane/cosmic-comp/tree/touchpadphysics), gated behind `COSMIC_TOUCHPAD_ENGINE=tpp` so default `libinput` behavior stays untouched unless enabled.
 
-1. Clone and build the branch (Cargo fetches `libtouchpadphysics` and `touchpadphysics-hardware` automatically):
+1. Clone and build the branch (Cargo builds `touchpadphysics-linux` and `touchpadphysics-trace` automatically):
 
    ```bash
    git clone --branch touchpadphysics https://github.com/canadaduane/cosmic-comp.git
@@ -50,7 +50,7 @@ meson test -C build
 sudo meson install -C build
 ```
 
-This builds `libtouchpadphysics` (`-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`), builds the optional `libtouchpadphysics-hardware` companion library (`-Dhardware_assist=true`, enabled by default), installs headers and `pkg-config` files, and runs all 10 C11 unit, ABI, FSM, hardware, and zero-syscall checks. A fallback `Makefile` builds the core shared and static libraries (`make`) without Meson.
+This builds `libtouchpadphysics` (`-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`), builds the optional companion libraries `libtouchpadphysics-hardware` (`-Dhardware_assist=true`), `libtouchpadphysics-linux` (`-Dlinux_runtime=true`), and `libtouchpadphysics-trace` (`-Dtrace_recorder=true`, all enabled by default), installs headers and `pkg-config` files, and runs all 14 C11 unit, ABI, FSM, hardware, Linux reactor, trace recorder, symbol-prefix, and zero-syscall checks. A fallback `Makefile` builds the core shared and static libraries (`make`) without Meson.
 
 Run the bundled Rust workspace tests (which compile the C11 sources via `cc` with zero external system dependencies):
 
@@ -62,56 +62,77 @@ For AddressSanitizer, UndefinedBehaviorSanitizer, and macOS trace-replay verific
 
 ## Using the library
 
+Most Linux Wayland compositors link `libtouchpadphysics-linux` (`touchpadphysics-linux` in Rust), which wraps `evdev` reading, `CLOCK_MONOTONIC` enforcement, `SYN_DROPPED` recovery, optional hardware assist, and the fallback tick pacer behind one pollable `epoll` file descriptor. Core `libtouchpadphysics` stays available directly for custom event loops and offline trace replay.
+
 ### Rust
 
 ```toml
 [dependencies]
-touchpadphysics = { git = "https://github.com/canadaduane/libtouchpadphysics" }
-# Optional companion crate for raw hardware assist:
-touchpadphysics-hardware = { git = "https://github.com/canadaduane/libtouchpadphysics" }
+# Recommended Linux runtime crate (re-exports core touchpadphysics types and optional hardware assist):
+touchpadphysics-linux = { git = "https://github.com/canadaduane/libtouchpadphysics" }
+# Optional rolling .jsonl trace recorder:
+touchpadphysics-trace = { git = "https://github.com/canadaduane/libtouchpadphysics" }
 ```
 
 ```rust
-use touchpadphysics::{
-    Config, Engine, EvdevDecoder, evdev_caps_from_fd, evdev_set_monotonic_clock,
-    evdev_sync_from_fd,
+use touchpadphysics_linux::{
+    Config, LinuxDevice, LinuxDeviceOptions, LinuxDispatchStatus,
 };
 
-evdev_set_monotonic_clock(fd)?;
-let (caps, dev) = evdev_caps_from_fd(fd)?;
-let mut decoder = EvdevDecoder::new(caps, Some(dev)).expect("valid evdev caps");
-let _ = evdev_sync_from_fd(fd, &caps, &mut decoder);
-let mut engine = Engine::new(dev, Some(Config::default())).expect("valid device info");
+let opts = LinuxDeviceOptions {
+    vsync_refresh_period_ns: 16_666_667,
+    ..LinuxDeviceOptions::default()
+};
+let mut dev = LinuxDevice::new(evdev_fd, "event6", opts, Some(Config::default()))
+    .expect("valid touchpad");
+
+// Register dev.as_fd() in your compositor event loop. When readable:
+loop {
+    let (res, batch) = dev.dispatch();
+    dispatch_batch(&batch);
+    if res.wake_vsync {
+        schedule_next_vblank();
+    }
+    if res.status != LinuxDispatchStatus::More {
+        break;
+    }
+}
 ```
 
 ### C11
 
-The core loop feeds decoded `evdev` frames on `SYN_REPORT` and ticks once per output VBlank right before sending `wl_surface::frame` callbacks:
+Register `tpp_linux_device_get_fd(dev)` in your event loop, drain `tpp_linux_device_dispatch()` when readable, and tick once per output VBlank right before sending `wl_surface::frame` callbacks:
 
 ```c
-/* On SYN_REPORT: push contacts first, then any button transitions. */
-if (tpp_evdev_decoder_feed(dec, ev.type, ev.code, ev.value, ev_time_ns, &frame)) {
-    bool was_armed = tpp_need_vsync_tick(eng);
-    bool arm = tpp_push_contacts(eng, frame.ev_time_ns, frame.ev_time_ns,
-                                 frame.contacts, frame.n_contacts);
-    for (int i = 0; i < frame.n_buttons; i++) {
-        arm = tpp_push_button(eng, frame.buttons[i].t_ns,
-                              frame.buttons[i].code, frame.buttons[i].pressed, &batch);
-        dispatch_batch(&batch);
-    }
-    if (!was_armed && arm) schedule_next_vblank();
-}
+#include <touchpadphysics-linux.h>
+
+tpp_linux_device_options_t opts;
+tpp_linux_device_options_default(&opts, sizeof(opts));
+opts.vsync_refresh_period_ns = 16666667ULL;
+
+tpp_linux_error_t err;
+tpp_linux_device_t *dev =
+    tpp_linux_device_create(fd, "event6", &opts, sizeof(opts), NULL, &err);
+
+/* When tpp_linux_device_get_fd(dev) becomes readable: */
+tpp_linux_dispatch_result_t res;
+tpp_event_batch_t batch;
+do {
+    res = tpp_linux_device_dispatch(dev, &batch);
+    dispatch_batch(&batch);
+    if (res.wake_vsync) schedule_next_vblank();
+} while (res.status == TPP_LINUX_DISPATCH_MORE);
 
 /* Once per VBlank right before sending wl_surface::frame callbacks: */
-if (tpp_need_vsync_tick(eng)) {
-    if (tpp_tick_vsync(eng, target_present_ns, now_ns, &batch)) {
+if (tpp_linux_device_need_vsync_tick(dev)) {
+    if (tpp_linux_device_tick_vsync(dev, target_present_ns, now_ns, &batch)) {
         schedule_next_vblank();
     }
     dispatch_batch(&batch);
 }
 ```
 
-See [docs/compositor-integration.md](docs/compositor-integration.md) for the complete C11 initialization example, public API contract, Rust bindings guide, and compositor walkthrough.
+See [docs/compositor-integration.md](docs/compositor-integration.md) for the complete `libtouchpadphysics-linux` and direct core API guide, Rust crates, and `cosmic-comp` walkthrough.
 
 ## Documentation
 
