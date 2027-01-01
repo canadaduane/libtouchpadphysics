@@ -212,8 +212,54 @@ static void test_all_entry_types_jsonl_dump_and_failure(void) {
     tpp_trace_recorder_destroy(rec);
 }
 
+static void test_zero_timestamp_anchors_to_latest_t_ns(void) {
+    /* 10 s rolling window. Advance latest_t_ns to 20 s, then push zero-timestamp
+     * entries (from a caller without a live clock). With anchoring, they take
+     * latest_t_ns (20 s) instead of 0, so they serialize at 20 s and are not
+     * immediately evicted when an older head entry ages out. */
+    tpp_trace_recorder_t *rec = tpp_trace_recorder_create(10ULL, TPP_TRACE_DEFAULT_MAX_BYTES);
+    TPP_REQUIRE(rec != NULL);
+
+    tpp_trace_record_typing(rec, 15000000000ULL);
+    tpp_trace_record_typing(rec, 20000000000ULL);
+    tpp_trace_record_focus_changed(rec, 0ULL);
+    tpp_trace_record_vsync_tick(rec, 20016000000ULL, 0ULL);
+    tpp_trace_record_typing(rec, 26000000000ULL); /* 15 s ages out; 20 s and anchored entries survive */
+
+    tpp_trace_stats_t st;
+    TPP_REQUIRE(tpp_trace_recorder_stats(rec, &st));
+    TPP_CHECK(st.entry_count == 4U);
+    TPP_CHECK(st.evicted_count == 1U);
+
+    str_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    TPP_REQUIRE(tpp_trace_dump_jsonl(rec, NULL, 0U, 0LL, 26000000000ULL, NULL, str_sink_write, &sink));
+    TPP_REQUIRE(sink.data != NULL);
+    TPP_CHECK(strstr(sink.data, "\"type\":\"focus_changed\",\"t_ns\":20000000000") != NULL);
+    TPP_CHECK(strstr(sink.data, "\"type\":\"vsync_tick\",\"present_ns\":20016000000,\"now_ns\":20000000000") != NULL);
+    str_sink_free(&sink);
+
+    /* Also verify an un-anchored t_ns == 0 entry at the head is NOT immediately evicted
+     * after latest_t_ns > window_ns when the preceding entry was pushed at the same time
+     * and evicted by a tight byte cap. */
+    tpp_trace_recorder_t *rec2 = tpp_trace_recorder_create(10ULL, 1024U);
+    TPP_REQUIRE(rec2 != NULL);
+    tpp_trace_record_typing(rec2, 20000000000ULL);
+    /* Push enough zero-timestamp entries to push the initial 20 s node off the front;
+     * if zero-timestamp entries stay at 0, evict_old() drains down to 1 entry immediately. */
+    for (int i = 0; i < 6; i++) {
+        tpp_trace_record_focus_changed(rec2, 0ULL);
+    }
+    TPP_REQUIRE(tpp_trace_recorder_stats(rec2, &st));
+    TPP_CHECK(st.entry_count >= 2U);
+
+    tpp_trace_recorder_destroy(rec2);
+    tpp_trace_recorder_destroy(rec);
+}
+
 int main(void) {
     TPP_RUN_TEST(test_sanitize_note_and_eviction);
     TPP_RUN_TEST(test_all_entry_types_jsonl_dump_and_failure);
+    TPP_RUN_TEST(test_zero_timestamp_anchors_to_latest_t_ns);
     return tpp_test_finish();
 }

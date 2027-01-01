@@ -151,6 +151,18 @@ static void evict_old(tpp_trace_recorder_t *rec) {
 }
 
 static void push_node(tpp_trace_recorder_t *rec, tpp_trace_node_t *node) {
+    /* Anchor zero-timestamp entries to latest_t_ns so an entry recorded without
+     * an explicit clock value after latest_t_ns > window_ns is not immediately
+     * evicted on the next time-window sweep. */
+    if (node->t_ns == 0ULL && rec->latest_t_ns > 0ULL) {
+        node->t_ns = rec->latest_t_ns;
+        if (node->kind == TPP_TRACE_ENTRY_VSYNC_TICK && node->data.vsync.now_ns == 0ULL) {
+            node->data.vsync.now_ns = rec->latest_t_ns;
+        } else if (node->kind == TPP_TRACE_ENTRY_HEATMAP_FRAME &&
+                   node->data.heatmap.t_end_ns == 0ULL) {
+            node->data.heatmap.t_end_ns = rec->latest_t_ns;
+        }
+    }
     if (node->t_ns > rec->latest_t_ns) {
         rec->latest_t_ns = node->t_ns;
     }
