@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 static inline bool tpp_ascii_is_space(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
@@ -89,6 +90,20 @@ static inline bool tpp_parse_bool_slice(const char *start, const char *end, bool
         return true;
     }
     return false;
+}
+
+static inline bool tpp_parse_uint32_slice(const char *start, const char *end, uint32_t *out) {
+    tpp_trim_slice(&start, &end);
+    if (start >= end || !out) return false;
+
+    uint64_t value = 0ULL;
+    for (const char *p = start; p < end; p++) {
+        if (*p < '0' || *p > '9') return false;
+        value = value * 10ULL + (uint64_t)(*p - '0');
+        if (value > (uint64_t)UINT32_MAX) return false;
+    }
+    *out = (uint32_t)value;
+    return true;
 }
 
 #endif /* TPP_ASCII_INTERNAL_H */

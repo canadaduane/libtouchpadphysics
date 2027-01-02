@@ -197,6 +197,71 @@ if get_option('hardware_assist')
   test('hardware_pixart_protocol', test_pixart_protocol)
 endif
 
+if get_option('client_compat')
+  compat_inc_dir = include_directories('compat/include')
+  compat_sources = files(
+    'compat/src/compat_builtin.c',
+    'compat/src/compat_table.c',
+    'compat/src/compat_parser.c',
+    'compat/src/compat_adapter.c',
+  )
+
+  libtouchpadphysics_compat = both_libraries(
+    'touchpadphysics-compat',
+    compat_sources,
+    include_directories : [inc_dir, src_dir, compat_inc_dir],
+    c_args : lib_c_args,
+    dependencies : [m_dep],
+    version : meson.project_version(),
+    soversion : '0',
+    install : true,
+  )
+
+  install_headers(
+    'compat/include/touchpadphysics-compat.h',
+  )
+
+  pkg.generate(
+    libtouchpadphysics_compat,
+    name : 'touchpadphysics-compat',
+    filebase : 'touchpadphysics-compat',
+    requires : [libtouchpadphysics],
+    description : 'Optional zero-syscall client scroll compatibility library for libtouchpadphysics',
+    url : 'https://linuxtouchpad.org',
+  )
+
+  test_compat = executable(
+    'test_compat',
+    files('tests/test_compat.c'),
+    include_directories : [inc_dir, compat_inc_dir],
+    link_with : libtouchpadphysics_compat.get_shared_lib(),
+    dependencies : [m_dep],
+  )
+  test('client_compat_rules_and_quantization', test_compat)
+
+  if get_option('b_sanitize') == 'none'
+    test(
+      'compat_zero_syscalls',
+      python3,
+      args : [
+        files('tests/check_zero_syscalls.py'),
+        libtouchpadphysics_compat.get_shared_lib().full_path(),
+      ],
+      depends : [libtouchpadphysics_compat.get_shared_lib()],
+    )
+    test(
+      'compat_symbol_prefix',
+      python3,
+      args : [
+        files('tests/check_symbol_prefix.py'),
+        libtouchpadphysics_compat.get_shared_lib().full_path(),
+        'tpp_compat_',
+      ],
+      depends : [libtouchpadphysics_compat.get_shared_lib()],
+    )
+  endif
+endif
+
 if get_option('linux_runtime') and host_machine.system() == 'linux'
   linux_inc_dir = include_directories('linux/include')
   linux_src_dir = include_directories('linux/src')

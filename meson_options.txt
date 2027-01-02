@@ -22,3 +22,9 @@ option(
   value : true,
   description : 'Build optional libtouchpadphysics-trace OS-independent JSONL trace library',
 )
+option(
+  'client_compat',
+  type : 'boolean',
+  value : true,
+  description : 'Build optional libtouchpadphysics-compat zero-syscall client scroll compatibility library',
+)
