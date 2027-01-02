@@ -88,6 +88,18 @@ Gecko also runs its own GTK kinetic scroll fling by default. If compositor momen
 
 See [rationale.md](rationale.md) for measured `WL_POINTER_AXIS_SOURCE_FINGER` and `axis_stop` behavior in Firefox APZ.
 
+## Steam and XWayland Chromium or CEF apps
+
+Steam (`com.valvesoftware.Steam` Flatpak and native Steam) renders its Store, Library, and Friends UI through `steamwebhelper` (an embedded Chromium/CEF build running under XWayland). XWayland divides `wl_pointer::axis` by `10.0` onto `Rel Vert Wheel`, and `libcef.so` multiplies that valuator delta by `120.0` and truncates to an integer (`12x` total speed) with no launch switch to disable the multiplier.
+
+`libtouchpadphysics-compat` (enabled by default in `libtouchpadphysics-linux`) handles this automatically:
+
+- Matches X11 windows with `app_id = steam` and `wm_instance = steamwebhelper` using the built-in `chromium-x11` profile (`scale_mode = quantized_int`, `client_int_multiplier = 12`). Sub-pixel touchpad deltas accumulate in the compositor and emit `wl_fixed_t`-safe integer steps so CEF recovers exact `1:1` pixels without stalling on slow drags.
+- Explicitly leaves Steam games (`app_id = steam_app_*`) on the `flat` profile so in-game scroll bindings behave normally.
+- Leaves physical USB and Bluetooth mice untouched on `libinput`.
+
+In Steam Settings under **Interface**, disable **Enable smooth scrolling in web views** (which passes `--disable-smooth-scrolling` to `steamwebhelper`) so Blink does not layer an easing curve over compositor inertia.
+
 ## WebKitGTK and GTK 3
 
 GTK 4 apps consume `GDK_SCROLL_UNIT_SURFACE` at 1:1 pixels and cancel toolkit momentum on `zwp_pointer_gesture_hold_v1`. Older GTK 3 and WebKitGTK layers still double up on the compositor scroll stream:
@@ -96,25 +108,37 @@ GTK 4 apps consume `GDK_SCROLL_UNIT_SURFACE` at 1:1 pixels and cancel toolkit mo
 - **WebKitGTK 6.0 (GTK 4).** Scrolls 1:1 via `GDK_SCROLL_UNIT_SURFACE`, but still launches `ScrollAnimationKinetic` on `gdk_scroll_event_is_stop`.
 - **Plain GTK 3 (`GtkScrolledWindow`).** Launches un-cancellable deceleration on `gdk_event_is_scroll_stop_event`.
 
-WebKit2GTK 4.x has no environment variable or CLI switch to change the hardcoded `40.0f` multiplier. Use the optional MIT-licensed `LD_PRELOAD` shim in [contrib/gtk-scroll-shim/](../contrib/gtk-scroll-shim/README.md):
+When a compositor runs `libtouchpadphysics-linux` with client scroll compatibility enabled (the default), WebKit2GTK 4.x and WebKitGTK 6.0 Wayland apps work automatically with no `LD_PRELOAD` shim or Flatpak overrides:
 
-```bash
-make -C contrib/gtk-scroll-shim all test
-make -C contrib/gtk-scroll-shim install PREFIX="$HOME/.local"
+- On first pointer hover over a native Wayland window that did not match an explicit rule, `libtouchpadphysics-linux` reads `/proc/<pid>/maps` once (cached in memory per `(pid, starttime)`) and classifies the loaded shared libraries.
+- Processes mapping `libwebkit2gtk-4.` automatically receive the `webkit2gtk-4` profile (`scale = 0.25`, `stop_mode = suppress`).
+- Processes mapping `libwebkitgtk-6.0` automatically receive the `webkitgtk-6` profile (`scale = 1.0`, `stop_mode = suppress`).
+- Gecko browsers (`libxul.so`) and plain GTK 4, Qt, Electron, and terminal apps stay `flat`.
+
+## Custom rules (`compat.conf`)
+
+Create `~/.config/touchpadphysics/compat.conf` (or `/etc/touchpadphysics/compat.conf` system-wide) to opt plain GTK 3 apps into `stop_mode = suppress`, handle legacy XWayland toolkits, or override any built-in or auto-probed rule. User rules always take precedence over system rules, built-in rules, and the automatic Wayland PID probe.
+
+Available built-in profiles are `flat`, `chromium-x11`, `chromium-wayland-legacy`, `webkit2gtk-4`, `webkitgtk-6`, `gtk3`, and `x11-toolkit`.
+
+```ini
+# Opt a plain GTK 3 app into suppressing GTK 3's kinetic fling on axis_stop
+[match]
+protocol = wayland
+app_id = org.gnome.meld
+profile = gtk3
+
+# Override an older XWayland Electron app that lacks native Wayland support
+[match]
+protocol = x11
+app_id = legacy-electron-app
+profile = chromium-x11
+
+# Force an app back to raw 1:1 delivery even if auto-probed
+[match]
+protocol = wayland
+app_id = com.example.custom
+profile = flat
 ```
 
-The shim detects loaded toolkits via `dl_iterate_phdr()`:
-- Activates automatically for WebKit2GTK 4.x (`0.25x` touchpad scale and scroll-stop suppression) and WebKitGTK 6.0 (scroll-stop suppression only).
-- Leaves Gecko (`libxul.so`), plain GTK 4, Electron, and non-GTK processes untouched.
-- Supports plain GTK 3 apps (such as Meld) as an opt-in via `TPP_GTK_SCROLL_PROFILE=gtk3`.
-
-Attach to a Flatpak app by exposing the read-only shim directory and setting `LD_PRELOAD` to the absolute path:
-
-```bash
-flatpak override --user \
-  --filesystem="$HOME/.local/lib/tpp-gtk-scroll-shim:ro" \
-  --env=LD_PRELOAD="$HOME/.local/lib/tpp-gtk-scroll-shim/libtpp_gtk_scroll_shim.so" \
-  io.github.hkdb.Aerion
-```
-
-Quit any running instance (`flatpak kill io.github.hkdb.Aerion`) and relaunch. See [contrib/gtk-scroll-shim/README.md](../contrib/gtk-scroll-shim/README.md) for native usage and `TPP_GTK_SCROLL_*` environment options.
+On `cosmic-comp`, set `COSMIC_TOUCHPAD_COMPAT=0` in the compositor environment to bypass client scroll compatibility for A/B testing.

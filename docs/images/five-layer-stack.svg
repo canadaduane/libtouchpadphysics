@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 448" width="920" height="448" role="img" aria-labelledby="title desc">
   <title id="title">The five-layer Linux touchpad stack</title>
-  <desc id="desc">Five isolated layers from top to bottom: Layer 5 above Wayland toolkits and optional MIT GTK scroll shim; Layer 4 MIT runtime, trace, Rust bindings, and Wayland compositor; Layer 2 MIT zero-syscall core physics alongside optional Layer 3 MIT hardware assist over hidraw; and optional Layer 1 GPL-2.0 kernel HID-BPF below evdev.</desc>
+  <desc id="desc">Five isolated layers from top to bottom: Layer 5 above Wayland toolkits; Layer 4 MIT compositor, linux runtime, zero-syscall client compat, trace, and Rust bindings; Layer 2 MIT zero-syscall core physics alongside optional Layer 3 MIT hardware assist over hidraw; and optional Layer 1 GPL-2.0 kernel HID-BPF below evdev.</desc>
   <defs>
     <style>
       .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
@@ -39,10 +39,10 @@
   <rect class="l5" x="24" y="22" width="872" height="62" rx="10" />
   <rect class="pill-indigo" x="38" y="34" width="144" height="20" rx="10" />
   <text class="pill-indigo-txt" x="48" y="48">5. ABOVE WAYLAND</text>
-  <text class="h" x="194" y="49">Toolkits &amp; optional GTK scroll shim</text>
+  <text class="h" x="194" y="49">Toolkits and browsers</text>
   <rect class="pill" x="774" y="34" width="108" height="20" rx="10" />
-  <text class="pill-txt" x="786" y="48">MIT · optional</text>
-  <text class="sub" x="38" y="72">Content rubber-banding, scroll chaining, CSS snap. Optional LD_PRELOAD shim fixes WebKitGTK / GTK 3; skips Gecko.</text>
+  <text class="pill-txt" x="786" y="48">client space</text>
+  <text class="sub" x="38" y="72">Content rubber-banding, nested scroll chaining, CSS scroll-snap (GTK, Qt, Iced, Gecko, Blink, GPUI).</text>
 
   <!-- Contract 4 <-> 5 -->
   <line class="edge" x1="120" y1="114" x2="120" y2="92" />
@@ -53,11 +53,11 @@
   <rect class="l4" x="24" y="116" width="872" height="74" rx="10" />
   <rect class="pill" x="38" y="128" width="194" height="20" rx="10" />
   <text class="pill-txt" x="48" y="142">4. COMPOSITOR &amp; RUNTIME</text>
-  <text class="h" x="244" y="143">Wayland compositor, linux runtime, trace &amp; Rust crates</text>
+  <text class="h" x="244" y="143">Wayland compositor, linux runtime, client compat, trace &amp; Rust crates</text>
   <rect class="pill" x="774" y="128" width="108" height="20" rx="10" />
   <text class="pill-txt" x="794" y="142">MIT · seat</text>
-  <text class="sub" x="38" y="164">Compositor owns seat fds (logind/seatd), libinput muting, DRM VBlank, window focus, and modifier policy.</text>
-  <text class="sub" x="38" y="180">libtouchpadphysics-linux wraps evdev + timerfd + assist behind 1 epoll fd; libtouchpadphysics-trace writes .jsonl.</text>
+  <text class="sub" x="38" y="164">Compositor owns seat fds (logind/seatd), libinput muting, DRM VBlank, pointer/keyboard focus, and modifier policy.</text>
+  <text class="sub" x="38" y="180">libtouchpadphysics-linux wraps evdev + timerfd + assist + libtouchpadphysics-compat behind 1 epoll fd; trace writes .jsonl.</text>
 
   <!-- Contract 2 <-> 4 (left) -->
   <line class="edge-blue" x1="236" y1="190" x2="236" y2="218" />

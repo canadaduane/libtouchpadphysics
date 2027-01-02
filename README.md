@@ -28,7 +28,7 @@ Think of it as **`libxkbcommon` for touchpads**. `libtouchpadphysics` is an MIT-
 | Area | Current support |
 | --- | --- |
 | **Wayland compositors** | Working today on the [COSMIC (`cosmic-comp`)](#try-it-on-cosmic-cosmic-comp) `touchpadphysics` branch (requires compiling from source), with integration underway in [RediWM](https://rediwm.redios.org/). Designed to drop into `mutter`, `kwin`, `wlroots`, or any Smithay compositor. |
-| **UI toolkits and browsers** | Native `1:1` scrolling on GTK 4, Qt, Iced, GPUI, and Wayland terminals. See [docs/app-recommendations.md](docs/app-recommendations.md) for Chromium/Electron flags, Firefox settings, and the optional [contrib/gtk-scroll-shim/](contrib/gtk-scroll-shim/README.md) preload shim for WebKitGTK and GTK 3. |
+| **UI toolkits and browsers** | Native `1:1` scrolling on GTK 4, Qt, Iced, GPUI, and Wayland terminals. Built-in client scroll compatibility (`libtouchpadphysics-compat`, enabled by default in `libtouchpadphysics-linux`) automatically normalizes Steam/XWayland CEF and Wayland WebKitGTK 4.x/6.0 apps. See [docs/app-recommendations.md](docs/app-recommendations.md) for native Chromium/Electron flags, Firefox settings, and custom `~/.config/touchpadphysics/compat.conf` rules. |
 | **Touchpad hardware** | Works with any standard Linux `evdev` touchpad. Raw capacitive palm rejection and optional `96 steps/mm` HID-BPF unlock currently support PixArt `PIXA3854` (`093A:0274`, Framework 13). |
 
 ## Try it on COSMIC (`cosmic-comp`)
@@ -64,11 +64,12 @@ Ready to install it as a separate login greeter session (or build the C11 librar
 | C11 library | Rust crate | Purpose |
 | --- | --- | --- |
 | `libtouchpadphysics` | `touchpadphysics` | Zero-syscall core physics, resampler, `evdev` decoder, and log ring (`-lm` only) |
-| `libtouchpadphysics-linux` | `touchpadphysics-linux` | Single-fd `epoll` Linux runtime (`evdev`, `SYN_DROPPED`, hardware assist, fallback tick pacer) |
+| `libtouchpadphysics-compat` | `touchpadphysics-compat` | Zero-syscall client scroll compatibility rule table, toolkit classifier, and `wl_fixed_t`-safe adapter (`-lm` only) |
+| `libtouchpadphysics-linux` | `touchpadphysics-linux` | Single-fd `epoll` Linux runtime (`evdev`, `SYN_DROPPED`, hardware assist, client scroll compat, fallback tick pacer) |
 | `libtouchpadphysics-hardware` | `touchpadphysics-hardware` | Optional capacitive heatmap segmentation and vendor `hidraw` drivers |
 | `libtouchpadphysics-trace` | `touchpadphysics-trace` | Optional rolling in-RAM `.jsonl` trace recorder for diagnostics and replay |
 
-Build and run all 14 C11 tests (including the `nm -D -u` zero-syscall check) plus the Rust workspace tests:
+Build and run all 18 C11 tests (including the `nm -D -u` zero-syscall checks) plus the Rust workspace tests:
 
 ```bash
 meson setup build && meson compile -C build && meson test -C build
@@ -87,7 +88,7 @@ A fallback `Makefile` builds the core library without Meson. See [docs/composito
 * [docs/hardware-assist.md](docs/hardware-assist.md): Shared capacitive hardware-assist architecture and vendor driver authoring guide.
 * [docs/hardware/pixart-pixa3854.md](docs/hardware/pixart-pixa3854.md): Framework 13 / PixArt `PIXA3854` `udev` setup, `96 steps/mm` unlock pointer, and controller notes.
 * [docs/logging-and-tracing.md](docs/logging-and-tracing.md): Decision logging (`COSMIC_TOUCHPAD_LOG`), rolling raw trace capture (`COSMIC_TOUCHPAD_TRACE`), and false-click diagnosis.
-* [docs/app-recommendations.md](docs/app-recommendations.md): Per-app scroll settings for Chromium, Electron, Firefox/Gecko, and WebKitGTK/GTK 3.
+* [docs/app-recommendations.md](docs/app-recommendations.md): Per-app scroll settings for Chromium, Electron, Firefox/Gecko, Steam/XWayland CEF, WebKitGTK/GTK 3, and `~/.config/touchpadphysics/compat.conf`.
 * [docs/glossary.md](docs/glossary.md): Plain-English definitions for touchpad physics, signal processing, and Linux input terms.
 * [docs/engineering-practices.md](docs/engineering-practices.md): Engineering invariants, state-machine patterns, ABI hygiene, and verification.
 

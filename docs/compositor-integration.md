@@ -13,7 +13,7 @@ For the deeper system theory and invariants behind these contracts, see [foundat
 Integrating `libtouchpadphysics` does not require replacing `libinput` or modifying Wayland clients. Four properties keep the integration localized to one module in your compositor:
 
 * **Side-by-side with `libinput`.** When a touchpad appears, you mute that single device in `libinput` and open its `evdev` device node through `logind` or `seatd`. Mice, keyboards, trackpoints, and tablets continue flowing through `libinput` unchanged.
-* **Single-fd Linux runtime (`libtouchpadphysics-linux`).** For Linux Wayland compositors, `tpp_linux_device_t` (`LinuxDevice<F>` in Rust) owns `evdev` reading, `CLOCK_MONOTONIC` enforcement, `SYN_DROPPED` recovery, optional `libtouchpadphysics-hardware` assist wiring, and the fallback tick pacer (`timerfd`) behind one pollable `epoll` file descriptor.
+* **Single-fd Linux runtime (`libtouchpadphysics-linux`).** For Linux Wayland compositors, `tpp_linux_device_t` (`LinuxDevice<F>` in Rust) owns `evdev` reading, `CLOCK_MONOTONIC` enforcement, `SYN_DROPPED` recovery, optional `libtouchpadphysics-hardware` assist wiring, optional `libtouchpadphysics-compat` client scroll compatibility (enabled by default), and the fallback tick pacer (`timerfd`) behind one pollable `epoll` file descriptor.
 * **Zero-syscall core underneath.** Core `libtouchpadphysics.so` still links only `libm`, with no files, threads, or ambient clocks. Compositors with custom threading models and offline replay tools can drive `tpp_evdev_decoder_t` and `tpp_engine_t` directly without `libtouchpadphysics-linux`.
 * **One ordered event stream.** Every mutating call writes tagged events into a stack-allocated `tpp_event_batch_t`. You loop through the batch in order and emit standard Wayland pointer and gesture events.
 
@@ -55,7 +55,8 @@ Whenever `tpp_linux_device_get_fd(dev)` becomes readable, loop `tpp_linux_device
 
 * **Typing activity:** On every non-modifier key press, call `tpp_linux_device_notify_typing(dev, t_ns)`. This arms disable-while-typing without interrupting active drags or scrolls, and emits no events.
 * **Semantic physics flags:** Map compositor keyboard modifiers, bindings, or seat states onto `tpp_physics_flags_t` and call `tpp_linux_device_set_physics_flags(dev, flags, &batch)`. The recommended default sets `TPP_PHYSICS_FLAG_MOMENTUM_BRAKE` whenever `Ctrl`, `Alt`, or `Super` is held while excluding `Shift` so `Shift+scroll` keeps inertial coasting. `FINE_POINTER` and `FINE_SCROLL` are opt-in precision modes for compositor bindings.
-* **Focus changes and surface unmaps:** Call `tpp_linux_device_notify_focus_changed(dev, &batch)` synchronously to stop momentum, then dispatch `batch` on an idle turn. Active drags remain held across focus changes so dragging windows or text across surfaces keeps `BTN_LEFT` pressed.
+* **Keyboard focus changes:** Call `tpp_linux_device_notify_focus_changed(dev, &batch)` synchronously from keyboard focus hooks to stop momentum under the current client policy, then dispatch `batch` on an idle turn. Active drags remain held across focus changes so dragging windows or text across surfaces keeps `BTN_LEFT` pressed.
+* **Hovered pointer focus and client scroll compatibility (`libtouchpadphysics-compat`):** When `opts.enable_compat` is true (the default in `tpp_linux_device_options_default()`), `libtouchpadphysics-linux` loads built-in compatibility rules plus `/etc/touchpadphysics/compat.conf` and `$XDG_CONFIG_HOME/touchpadphysics/compat.conf` (falling back to `$HOME/.config/touchpadphysics/compat.conf`) on device creation. Whenever the pointer's hovered surface changes, call `tpp_linux_device_notify_pointer_focus(dev, client, &match_info, &batch)` before dispatching new scroll frames. That single call cancels active momentum and adapts any outgoing `SCROLL_STOP` under the **old** client policy first, then resolves the **new** client (`user > system > builtin > Wayland PID probe > flat`) and resets scroll quantization residuals. For native Wayland clients without an explicit rule match, passing the `SO_PEERCRED` host PID lets `libtouchpadphysics-linux` lazily scan `/proc/<pid>/maps` once per `(pid, starttime)` (cached in a 64-entry in-memory LRU table) to detect WebKit2GTK 4.x and WebKitGTK 6.0 while ignoring Gecko (`libxul.so`). Never pass X11 `_NET_WM_PID` for XWayland surfaces (`pid = 0` on X11). Call `tpp_linux_device_reload_compat(dev)` to reload `compat.conf` files and clear the PID cache at runtime.
 
 ### Step 4. Tick once per VBlank right before `wl_surface::frame`
 
@@ -91,7 +92,7 @@ When scrolling or momentum finally stops, the engine emits `TPP_EVENT_SCROLL_STO
 | Setting domain | Owned by `libtouchpadphysics` (`tpp_config_t`) | Owned by compositor shell |
 | --- | --- | --- |
 | **Pointer** | `pointer_scale`, `fine_pointer_scale`, `accel_profile` (`ADAPTIVE` or `FLAT`) | Mapping desktop UI slider ranges onto `pointer_scale` |
-| **Scrolling and momentum** | `scroll_scale`, `fine_scroll_scale`, `scroll_method` (`TWO_FINGER`, `EDGE`, or `NONE`), `natural_scroll`, `momentum_enabled`, `scroll_friction_smooth_tau_s` | Per-app scroll workarounds stay outside both (see [app-recommendations.md](app-recommendations.md)) |
+| **Scrolling and momentum** | `scroll_scale`, `fine_scroll_scale`, `scroll_method` (`TWO_FINGER`, `EDGE`, or `NONE`), `natural_scroll`, `momentum_enabled`, `scroll_friction_smooth_tau_s` | Passing hovered pointer client metadata to `libtouchpadphysics-linux` (`libtouchpadphysics-compat`, user rules in `~/.config/touchpadphysics/compat.conf`); native app flags live in [app-recommendations.md](app-recommendations.md) |
 | **Gestures** | `pinch_enabled` (two-finger pinch, zoom, rotation, and pan); emits raw three- and four-finger swipe deltas | Interpreting three- and four-finger swipes as workspace or overview actions |
 | **Breakout and deadbands** | Portable targets `pointer_touchdown_mm`, `scroll_touchdown_mm`, `reversal_cushion_mm` (automatically offset by `dev.firmware_deadband_mm`) | Hardware size quirks (`libinput_device_get_size()`) and copying `tpp_assist_firmware_deadband_mm()` into `dev` |
 | **Taps and drags** | `tap_to_click`, `tap_drag`, `tap_drag_timeout_s`, `tap_drag_lock` (`NONE`, `TIMEOUT`, `STICKY`), `tap_drag_lock_timeout_s`, `tap_button_map` (`LRM`, `LMR`), `multifinger_drag` (`NONE`, `3_FINGERS`, `4_FINGERS`), `multifinger_drag_timeout_s` | Exposing desktop toggles and defaults |
@@ -110,7 +111,8 @@ The public headers are the single source of truth for exact struct definitions, 
 * [include/touchpadphysics-evdev.h](../include/touchpadphysics-evdev.h) and [include/touchpadphysics-evdev-linux.h](../include/touchpadphysics-evdev-linux.h): Zero-syscall Type B `evdev` slot decoder plus header-only `static inline` Linux `ioctl` helpers.
 * [include/touchpadphysics-log.h](../include/touchpadphysics-log.h) and [include/touchpadphysics-log-fmt.h](../include/touchpadphysics-log-fmt.h): Fixed `64`-byte `tpp_log_record_t`, zero-syscall enum name lookups, per-subsystem `tpp_log_filter_t` parser/matcher, and optional header-only `snprintf` formatters (`tpp_log_record_format()` and `tpp_log_record_format_body()`).
 * [include/touchpadphysics-tuning.h](../include/touchpadphysics-tuning.h): `sizeof`-guarded low-level `tpp_params_t` tuning API (see [physics-model.md](physics-model.md#8-portable-deadband-compensation-and-low-level-tuning)).
-* [linux/include/touchpadphysics-linux.h](../linux/include/touchpadphysics-linux.h): Per-device Linux single-fd `epoll` reactor (`tpp_linux_device_t`), `tpp_linux_device_options_t`, `tpp_linux_dispatch_result_t`, fallback tick pacer, external-mouse bus classifier (`tpp_linux_sysname_is_external_bus()`), unified log drain, and opt-in capture rings for trace recording.
+* [compat/include/touchpadphysics-compat.h](../compat/include/touchpadphysics-compat.h): Zero-syscall client scroll compatibility rule table (`tpp_compat_table_t`), `compat.conf` parser, soname classifier (`tpp_compat_soname_scan_t`), and per-seat stack-allocated `wl_fixed_t`-safe scroll adapter (`tpp_compat_adapter_t`).
+* [linux/include/touchpadphysics-linux.h](../linux/include/touchpadphysics-linux.h): Per-device Linux single-fd `epoll` reactor (`tpp_linux_device_t`), `tpp_linux_device_options_t` (including `enable_compat`), `tpp_linux_device_notify_pointer_focus()`, `tpp_linux_device_reload_compat()`, `tpp_linux_dispatch_result_t`, fallback tick pacer, external-mouse bus classifier (`tpp_linux_sysname_is_external_bus()`), unified log drain, and opt-in capture rings for trace recording.
 * [trace/include/touchpadphysics-trace.h](../trace/include/touchpadphysics-trace.h) and [trace/include/touchpadphysics-linux-trace.h](../trace/include/touchpadphysics-linux-trace.h): OS-independent rolling binary trace ring (`tpp_trace_recorder_t`), window parser (`tpp_trace_parse_window_secs()`), note sanitizer (`tpp_trace_sanitize_note()`), `schema_version: 1` JSONL streaming serializer (`tpp_trace_dump_jsonl()`), and optional header-only Linux dispatch-drain bridge (`tpp_linux_trace_record_dispatch()`).
 
 ### Core function contracts
@@ -172,7 +174,9 @@ do {
 /* 3. Keyboard and focus context hooks:
  * - Non-modifier key press: tpp_linux_device_notify_typing(dev, key_time_ns);
  * - Modifier / precision flag change: tpp_linux_device_set_physics_flags(dev, flags, &batch); (defer dispatch)
- * - Focus change / surface unmap: tpp_linux_device_notify_focus_changed(dev, &batch); (defer dispatch via idle)
+ * - Keyboard focus change: tpp_linux_device_notify_focus_changed(dev, &batch); (defer dispatch via idle)
+ * - Hovered pointer surface change (before dispatch/tick):
+ *     tpp_linux_device_notify_pointer_focus(dev, &client, &match_info, &batch);
  */
 
 /* 4. Once per VBlank right before sending wl_surface::frame callbacks: */
@@ -212,14 +216,15 @@ Compositors with custom threading models (such as a dedicated input thread calli
 
 ### Rust bindings (`bindings/rust/`)
 
-Five Cargo crates compile the bundled C11 sources via `cc` with zero external system dependencies (edition `2021`, MSRV `1.79`):
+Six Cargo crates compile the bundled C11 sources via `cc` with zero external system dependencies (edition `2021`, MSRV `1.79`):
 
 * **`touchpadphysics-sys` (`#![no_std]`):** Builds the core C11 sources with `-std=c11 -Wall -Wextra -Werror`, links `-lm`, and on Linux compiles `c/linux_evdev_helper.c` for the `ioctl` helpers. Intentionally omits `tpp_params_t`.
 * **`touchpadphysics`:** Safe, Smithay-free Rust wrapper (`Send`, `!Sync`) over the zero-syscall core. `EventBatch`, `LogBatch`, and `EvdevFrame` live on the stack via `InlineBuf<T, N>` for zero heap allocations on hot paths. `Contact`, `TelemetryTarget`, `TelemetryDemand`, and `ContactTelemetry` are `#[repr(transparent)]` FFI wrappers, and raw C tagged-union decoders (`from_raw`) are `unsafe fn`.
+* **`touchpadphysics-compat`:** Optional zero-syscall companion crate wrapping `libtouchpadphysics-compat` (`CompatTable`, `CompatClient`, `CompatPolicy`, `CompatMatchInfo`, `CompatSonameScan`, `CompatAdapter`).
 * **`touchpadphysics-hardware`:** Optional companion crate building `hardware/` with `-pthread`. `HardwareAssist` keeps a lazy `raw_scratch` buffer of exact ring capacity (`16`) only while raw capture is enabled.
-* **`touchpadphysics-linux` (`default = ["hardware-assist"]`):** Recommended Linux compositor runtime crate. `LinuxDevice<F: AsFd>` owns your seat fd wrapper `F` so `tpp_linux_device_destroy()` unregisters `evdev_fd` from internal `epoll` strictly before `F` drops, provides `sysname_is_external_bus()` for `DisabledOnExternalMouse`, re-exports core `touchpadphysics` types (plus `HeatmapFrame` and `HeatmapGeometry` under `hardware-assist`), and provides opt-in lazy capture ring drains for tracing.
+* **`touchpadphysics-linux` (`default = ["hardware-assist", "compat"]`):** Recommended Linux compositor runtime crate. `LinuxDevice<F: AsFd>` owns your seat fd wrapper `F` so `tpp_linux_device_destroy()` unregisters `evdev_fd` from internal `epoll` strictly before `F` drops, exposes `notify_pointer_focus()` and `reload_compat()` under `compat`, provides `sysname_is_external_bus()` for `DisabledOnExternalMouse`, re-exports core `touchpadphysics` types (plus `HeatmapFrame`/`HeatmapGeometry` under `hardware-assist` and `Compat*` types under `compat`), and provides opt-in lazy capture ring drains for tracing.
 * **`touchpadphysics-trace` (`default = ["hardware-assist"]`, optional `linux` feature):** OS-independent rolling binary trace ring, window parser, note sanitizer, and canonical `schema_version: 1` JSONL writer (`TraceRecorder`, `TraceDeviceMeta`, `parse_window_secs`, `sanitize_note`), plus `TraceRecorder::record_linux_dispatch()` under `features = ["linux"]` to drain `LinuxDevice` capture rings in one call.
-* **Header-verified ABI:** `cargo test` compiles `abi_check.c` against the live C11 headers across all four C libraries to check every struct size, alignment, field offset, enum size, and constant value.
+* **Header-verified ABI:** `cargo test` compiles `abi_check.c` against the live C11 headers across all five C libraries to check every struct size, alignment, field offset, enum size, and constant value.
 
 ---
 
@@ -227,7 +232,7 @@ Five Cargo crates compile the bundled C11 sources via `cc` with zero external sy
 
 ### Wiring optional hardware assist
 
-When using `libtouchpadphysics-linux` (default `-Dhardware_assist=true` in Meson and `default = ["hardware-assist"]` in Rust), hardware assist probing, `firmware_deadband_mm` propagation, `notify_fd` multiplexing, demand pumping, latency sync, and pause/resume/reset coordination happen automatically inside `tpp_linux_device_t`. Call `tpp_linux_device_assist_probe_result()` (`LinuxDevice::assist_probe_result()` in Rust) on attach for startup diagnostics, and `tpp_linux_device_set_assist_raw_capture()` / `tpp_linux_device_drain_assist_raw_frames()` when recording traces.
+When using `libtouchpadphysics-linux` (`-Dhardware_assist=true` by default in Meson and the `hardware-assist` feature enabled by default in Rust), hardware assist probing, `firmware_deadband_mm` propagation, `notify_fd` multiplexing, demand pumping, latency sync, and pause/resume/reset coordination happen automatically inside `tpp_linux_device_t`. Call `tpp_linux_device_assist_probe_result()` (`LinuxDevice::assist_probe_result()` in Rust) on attach for startup diagnostics, and `tpp_linux_device_set_assist_raw_capture()` / `tpp_linux_device_drain_assist_raw_frames()` when recording traces.
 
 If you link `libtouchpadphysics-hardware` directly alongside core `tpp_engine_t` without `libtouchpadphysics-linux`, wire five hook points on your main loop (see [hardware-assist.md](hardware-assist.md) for driver architecture and `udev` rules):
 
@@ -282,6 +287,7 @@ Both `tpp_engine_t` and `tpp_assist_t` write `64`-byte `tpp_log_record_t` entrie
    * `PointerAxisEvent::source()` returns `AxisSource::Finger`. Separate `Event::Scroll` and `Event::ScrollStop` events dispatch in exact emitted order, and `Event::ScrollStop` checks `suppress_client_fling` directly to emit the cancelled 2-finger hold flow in Section 4.
    * Dispatch touchpad events under `InputBackendId::Normal` so `Super + touchpad drag` and `Super + scroll zoom` clear the keyboard's `Super`-shortcut queue cleanly.
    * `InputEvent::Keyboard` maps held modifiers onto `PhysicsFlags` (`Ctrl | Alt | Super` sets `MOMENTUM_BRAKE`, excluding `Shift`), updates `LinuxDevice::set_physics_flags()` synchronously, and defers Wayland dispatch via `event_loop_handle.insert_idle(...)` alongside `SeatHandler::focus_changed` to avoid deadlocking Smithay's non-reentrant `KeyboardInternal` mutex.
+   * Pointer-focus tracking runs at the top of both `handle_tpp_device_readable()` and `tick_touchpad_physics_for_output()`, keeping a cheap `ObjectId` fast path when the hovered surface is unchanged and calling `LinuxDevice::notify_pointer_focus()` on transitions (`PointerFocusTarget::X11Surface` supplies X11 `class` and `instance`; `PointerFocusTarget::WlSurface` supplies `SO_PEERCRED` PID and `app_id`). Set `COSMIC_TOUCHPAD_COMPAT=0` to disable client scroll compatibility for A/B comparison.
    * `COSMIC_TOUCHPAD_CONFIG` exposes `Config::apply_overrides()` in one call, `COSMIC_TOUCHPAD_LOG` (default `warn`) bridges drained logs onto `tracing-journald`, and `COSMIC_TOUCHPAD_TRACE` delegates rolling capture and `.jsonl` formatting to `touchpadphysics-trace::TraceRecorder` (`features = ["linux"]`) behind `$XDG_RUNTIME_DIR/cosmic-touchpad-trace.sock`.
 
 ### Mapping to other Wayland compositors

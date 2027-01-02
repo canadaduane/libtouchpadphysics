@@ -95,7 +95,7 @@ sudo rm -f \
 
 * **Framework 13 / PixArt `PIXA3854` palm rejection:** Follow [docs/hardware/pixart-pixa3854.md](hardware/pixart-pixa3854.md) for the copy-paste `udev` rule to enable raw capacitive palm and graze detection (which lets you turn off Disable While Typing).
 * **Framework 13 native `96 steps/mm` (`8x`) resolution unlock:** On Linux `6.12+`, install the optional standalone HID-BPF package in [contrib/hid-bpf/pixart-pixa3854-hires/](../contrib/hid-bpf/pixart-pixa3854-hires/README.md).
-* **Browsers, Electron, and WebKitGTK apps:** See [app-recommendations.md](app-recommendations.md) for Chromium/Electron launch flags, Firefox settings, and the optional WebKitGTK / GTK 3 scroll shim.
+* **Browsers, Electron, Steam, and WebKitGTK apps:** `libtouchpadphysics-compat` (enabled by default in `libtouchpadphysics-linux`) handles Steam/XWayland CEF and Wayland WebKitGTK 4.x/6.0 automatically. See [app-recommendations.md](app-recommendations.md) for Chromium/Electron launch flags, Firefox settings, and custom `~/.config/touchpadphysics/compat.conf` rules.
 * **Logs and bug-report traces:** See [logging-and-tracing.md](logging-and-tracing.md) for `COSMIC_TOUCHPAD_LOG` and on-demand rolling `.jsonl` trace dumps.
 
 ---
@@ -111,6 +111,6 @@ meson test -C build
 sudo meson install -C build
 ```
 
-This installs `libtouchpadphysics` (core), `libtouchpadphysics-linux`, `libtouchpadphysics-hardware`, `libtouchpadphysics-trace`, public headers, and `pkg-config` files. Pass `-Dhardware_assist=false`, `-Dlinux_runtime=false`, or `-Dtrace_recorder=false` to build only the pieces you need, or run `make` in the repository root for a Meson-free build of the core library.
+This installs `libtouchpadphysics` (core), `libtouchpadphysics-compat`, `libtouchpadphysics-linux`, `libtouchpadphysics-hardware`, `libtouchpadphysics-trace`, public headers, and `pkg-config` files. Pass `-Dclient_compat=false`, `-Dhardware_assist=false`, `-Dlinux_runtime=false`, or `-Dtrace_recorder=false` to build only the pieces you need, or run `make` in the repository root for a Meson-free build of the core library.
 
 Rust compositors do not need a system install: the crates under `bindings/rust/` compile the bundled C11 sources directly via `cc`. See [compositor-integration.md](compositor-integration.md) for integration details.
