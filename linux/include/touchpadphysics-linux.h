@@ -24,7 +24,8 @@ typedef struct {
     uint64_t vsync_refresh_period_ns; /* display refresh period (e.g. 16.67 ms); 0 disables fallback tick pacer */
     bool enable_hardware_assist;      /* default true */
     bool start_disabled;              /* default false (zero-init safe; e.g. DeviceState::Disabled) */
-    uint8_t reserved[6];              /* always 0 */
+    bool enable_compat;               /* default true (client scroll compatibility layer) */
+    uint8_t reserved[5];              /* always 0 */
 } tpp_linux_device_options_t;
 
 typedef enum {
@@ -163,9 +164,31 @@ TPP_API bool tpp_linux_device_set_physics_flags(tpp_linux_device_t *dev,
                                                 uint32_t flags,
                                                 tpp_event_batch_t *out);
 
-/* Cancel active momentum when pointer focus changes or a surface unmaps. Accepts out == NULL. */
+/* Cancel active momentum when keyboard focus changes or a surface unmaps.
+ * Adapts the outgoing SCROLL_STOP under the active pointer compat policy without
+ * changing the hovered pointer client. Accepts out == NULL.
+ */
 TPP_API bool tpp_linux_device_notify_focus_changed(tpp_linux_device_t *dev,
                                                    tpp_event_batch_t *out);
+
+#ifdef TOUCHPADPHYSICS_COMPAT_H
+/* Atomic pointer-focus transition:
+ * 1. Cancels active momentum and adapts the outgoing SCROLL_STOP under the OLD policy.
+ *    (No-op when idle or no momentum is active.)
+ * 2. Resolves client (NULL => flat) via user > system > builtin > cached Wayland PID probe,
+ *    switches the compat adapter to the NEW policy, and zeroes fractional residuals.
+ * Accepts match_info_out == NULL and out == NULL.
+ */
+TPP_API bool tpp_linux_device_notify_pointer_focus(tpp_linux_device_t *dev,
+                                                   const tpp_compat_client_t *client,
+                                                   tpp_compat_match_info_t *match_info_out,
+                                                   tpp_event_batch_t *out);
+
+/* Reload /etc/touchpadphysics/compat.conf and $XDG_CONFIG_HOME/touchpadphysics/compat.conf,
+ * clear the PID probe cache, and re-resolve the active pointer client.
+ */
+TPP_API bool tpp_linux_device_reload_compat(tpp_linux_device_t *dev);
+#endif
 
 /* Query resolved device geometry and hardware traits for startup logging. */
 TPP_API bool tpp_linux_device_get_info(const tpp_linux_device_t *dev, tpp_device_info_t *out);
@@ -236,7 +259,9 @@ _Static_assert(offsetof(tpp_linux_device_options_t, enable_hardware_assist) == 3
                "tpp_linux_device_options_t.enable_hardware_assist");
 _Static_assert(offsetof(tpp_linux_device_options_t, start_disabled) == 33,
                "tpp_linux_device_options_t.start_disabled");
-_Static_assert(offsetof(tpp_linux_device_options_t, reserved) == 34,
+_Static_assert(offsetof(tpp_linux_device_options_t, enable_compat) == 34,
+               "tpp_linux_device_options_t.enable_compat");
+_Static_assert(offsetof(tpp_linux_device_options_t, reserved) == 35,
                "tpp_linux_device_options_t.reserved");
 
 _Static_assert(sizeof(tpp_linux_error_t) == 8, "tpp_linux_error_t size");

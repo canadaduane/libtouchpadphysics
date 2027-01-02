@@ -13,6 +13,10 @@
 #include "tpp_test.h"
 #include "touchpadphysics.h"
 #include "touchpadphysics-evdev.h"
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+#include "touchpadphysics-compat.h"
+#include "linux_compat_logic.h"
+#endif
 #include "touchpadphysics-linux.h"
 #include "linux_logic.h"
 #include "linux_device_internal.h"
@@ -46,6 +50,12 @@ typedef struct {
     /* Verify suspend ordering: telemetry latency must already be zero when pause() runs. */
     bool pause_saw_latency_zero;
     tpp_linux_device_t *dev_ref;
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+    int compat_probe_calls;
+    int32_t compat_last_probed_pid;
+    tpp_compat_soname_scan_t compat_next_scan;
+    const char *compat_user_conf;
+#endif
 } mock_ctx_t;
 
 static void mock_ctx_init(mock_ctx_t *m) {
@@ -671,11 +681,251 @@ static void test_external_bus_classifier(void) {
     TPP_CHECK(!tpp_linux_sysname_is_external_bus("nonexistent_event_99999"));
 }
 
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+static void mock_compat_load_configs(tpp_compat_table_t *table, void *ctx) {
+    mock_ctx_t *m = (mock_ctx_t *)ctx;
+    if (m && m->compat_user_conf) {
+        (void)tpp_compat_table_load_text(
+            table, TPP_COMPAT_TIER_USER, m->compat_user_conf, strlen(m->compat_user_conf), NULL);
+    }
+}
+
+static bool mock_compat_probe_pid(int32_t pid,
+                                  tpp_linux_pid_cache_t *cache,
+                                  tpp_compat_soname_scan_t *scan_out,
+                                  void *ctx) {
+    (void)cache;
+    mock_ctx_t *m = (mock_ctx_t *)ctx;
+    m->compat_probe_calls++;
+    m->compat_last_probed_pid = pid;
+    if (scan_out) *scan_out = m->compat_next_scan;
+    return true;
+}
+
+static void test_compat_proc_parsers_and_lru_cache(void) {
+    /* /proc/<pid>/stat with spaces and ')' inside comm. */
+    const char *stat_line =
+        "545915 (Web Content (foo)bar) S 1 545915 545915 0 -1 4194304 "
+        "100 0 2 0 50 10 0 0 20 0 12 0 987654321 123456 789\n";
+    uint64_t starttime = 0ULL;
+    TPP_CHECK(tpp_linux_parse_proc_stat_starttime(stat_line, strlen(stat_line), &starttime));
+    TPP_CHECK_EQ_U64(starttime, 987654321ULL);
+
+    /* Reject malformed stat lines. */
+    TPP_CHECK(!tpp_linux_parse_proc_stat_starttime("123 no_parens S 1 2 3", 21U, &starttime));
+    TPP_CHECK(!tpp_linux_parse_proc_stat_starttime("123 (x) S 1 2", 13U, &starttime));
+
+    /* Chunked /proc/<pid>/maps scanner across small chunk boundaries + "(deleted)" suffix. */
+    const char *maps =
+        "7f0000000000-7f0000001000 rw-p 00000000 00:00 0 \n"
+        "7f0000001000-7f0000002000 r-xp 00000000 08:01 12345 [vdso]\n"
+        "7f0000002000-7f0000100000 r-xp 00000000 08:01 99999 /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0 (deleted)\n";
+    tpp_compat_soname_scan_t scan;
+    tpp_compat_soname_scan_init(&scan);
+    tpp_linux_maps_scanner_t scanner;
+    tpp_linux_maps_scanner_init(&scanner);
+    size_t mlen = strlen(maps);
+    for (size_t off = 0U; off < mlen; off += 13U) {
+        size_t chunk = (mlen - off < 13U) ? (mlen - off) : 13U;
+        tpp_linux_maps_scanner_feed(&scanner, maps + off, chunk, &scan);
+    }
+    tpp_linux_maps_scanner_finish(&scanner, &scan);
+    TPP_CHECK(scan.saw_webkit2gtk_4);
+    TPP_CHECK(!scan.saw_gecko);
+
+    /* 64-entry LRU cache + PID reuse via starttime mismatch. */
+    tpp_linux_pid_cache_t cache;
+    tpp_linux_pid_cache_init(&cache);
+    for (int32_t i = 1; i <= 70; i++) {
+        tpp_compat_soname_scan_t s;
+        tpp_compat_soname_scan_init(&s);
+        s.saw_webkitgtk_6 = (i == 70);
+        tpp_linux_pid_cache_insert(&cache, i, (uint64_t)(1000 + i), &s);
+    }
+    tpp_compat_soname_scan_t got;
+    /* Early entries (1..6) were evicted; entry 70 is present with matching starttime. */
+    TPP_CHECK(!tpp_linux_pid_cache_lookup(&cache, 1, 1001ULL, &got));
+    TPP_CHECK(tpp_linux_pid_cache_lookup(&cache, 70, 1070ULL, &got));
+    TPP_CHECK(got.saw_webkitgtk_6);
+    /* Reused PID with different starttime misses cache safely. */
+    TPP_CHECK(!tpp_linux_pid_cache_lookup(&cache, 70, 9999ULL, &got));
+}
+
+static void write_two_finger_scroll_frame(int fd, uint64_t t_ns, int32_t y_step) {
+    struct input_event evs[12];
+    int n = 0;
+    struct timeval tv;
+    tv.tv_sec = (time_t)(t_ns / 1000000000ULL);
+    tv.tv_usec = (suseconds_t)((t_ns % 1000000000ULL) / 1000ULL);
+
+    #define PUSH_EV(tp, cd, vl) do { \
+        evs[n].time = tv; evs[n].type = (tp); evs[n].code = (cd); evs[n].value = (vl); n++; \
+    } while (0)
+    PUSH_EV(EV_ABS, ABS_MT_SLOT, 0);
+    PUSH_EV(EV_ABS, ABS_MT_TRACKING_ID, 10);
+    PUSH_EV(EV_ABS, ABS_MT_POSITION_X, 400);
+    PUSH_EV(EV_ABS, ABS_MT_POSITION_Y, y_step);
+    PUSH_EV(EV_ABS, ABS_MT_SLOT, 1);
+    PUSH_EV(EV_ABS, ABS_MT_TRACKING_ID, 11);
+    PUSH_EV(EV_ABS, ABS_MT_POSITION_X, 600);
+    PUSH_EV(EV_ABS, ABS_MT_POSITION_Y, y_step);
+    PUSH_EV(EV_SYN, SYN_REPORT, 0);
+    #undef PUSH_EV
+
+    ssize_t w = write(fd, evs, (size_t)n * sizeof(evs[0]));
+    (void)w;
+}
+
+static void write_two_finger_lift(int fd, uint64_t t_ns) {
+    struct input_event evs[6];
+    int n = 0;
+    struct timeval tv;
+    tv.tv_sec = (time_t)(t_ns / 1000000000ULL);
+    tv.tv_usec = (suseconds_t)((t_ns % 1000000000ULL) / 1000ULL);
+
+    #define PUSH_EV(tp, cd, vl) do { \
+        evs[n].time = tv; evs[n].type = (tp); evs[n].code = (cd); evs[n].value = (vl); n++; \
+    } while (0)
+    PUSH_EV(EV_ABS, ABS_MT_SLOT, 0);
+    PUSH_EV(EV_ABS, ABS_MT_TRACKING_ID, -1);
+    PUSH_EV(EV_ABS, ABS_MT_SLOT, 1);
+    PUSH_EV(EV_ABS, ABS_MT_TRACKING_ID, -1);
+    PUSH_EV(EV_SYN, SYN_REPORT, 0);
+    #undef PUSH_EV
+
+    ssize_t w = write(fd, evs, (size_t)n * sizeof(evs[0]));
+    (void)w;
+}
+
+static void test_compat_linux_device_pointer_focus_and_ordering(void) {
+    int pfd[2];
+    TPP_REQUIRE(pipe(pfd) == 0);
+
+    mock_ctx_t m;
+    mock_ctx_init(&m);
+    m.compat_next_scan.saw_webkit2gtk_4 = true;
+
+    tpp_linux_io_ops_t io;
+    memset(&io, 0, sizeof(io));
+    io.set_monotonic_clock = mock_set_monotonic_clock;
+    io.caps_from_fd = mock_caps_from_fd;
+    io.sync_from_fd = mock_sync_from_fd;
+    io.now_ns = mock_now_ns;
+    io.compat_load_configs = mock_compat_load_configs;
+    io.compat_probe_pid = mock_compat_probe_pid;
+    io.ctx = &m;
+
+    tpp_linux_device_options_t opts;
+    TPP_REQUIRE(tpp_linux_device_options_default(&opts, sizeof(opts)));
+    TPP_CHECK(opts.enable_compat);
+    opts.enable_hardware_assist = false;
+
+    tpp_linux_error_t err;
+    tpp_linux_device_t *dev =
+        tpp_linux_device_create_with_ops(pfd[0], "event0", &opts, sizeof(opts), NULL, &io, &err);
+    TPP_REQUIRE(dev != NULL);
+
+    /* 1. X11 Steam matches built-in chromium-x11 without ever calling compat_probe_pid. */
+    tpp_compat_client_t steam = {TPP_COMPAT_PROTO_X11, 175, "steam", "steamwebhelper"};
+    tpp_compat_match_info_t info;
+    tpp_event_batch_t batch;
+    (void)tpp_linux_device_notify_pointer_focus(dev, &steam, &info, &batch);
+    TPP_CHECK_EQ_I64(m.compat_probe_calls, 0);
+    TPP_CHECK_EQ_U64(info.tier, TPP_COMPAT_TIER_BUILTIN);
+    TPP_CHECK_EQ_U64(info.policy.scale_mode, TPP_COMPAT_SCALE_QUANTIZED_INT);
+    TPP_CHECK_EQ_U64(info.policy.client_int_multiplier, 12U);
+
+    /* 2. Unknown X11 client with non-zero PID still NEVER probes /proc (container PID safety). */
+    tpp_compat_client_t unknown_x11 = {TPP_COMPAT_PROTO_X11, 222, "other-x11", NULL};
+    (void)tpp_linux_device_notify_pointer_focus(dev, &unknown_x11, &info, &batch);
+    TPP_CHECK_EQ_I64(m.compat_probe_calls, 0);
+    TPP_CHECK_EQ_U64(info.tier, TPP_COMPAT_TIER_DEFAULT);
+
+    /* 3. Wayland client triggers PID probe -> resolves webkit2gtk-4 (0.25x + STOP_SUPPRESS). */
+    tpp_compat_client_t aerion = {TPP_COMPAT_PROTO_WAYLAND, 545915, "io.github.hkdb.Aerion", NULL};
+    (void)tpp_linux_device_notify_pointer_focus(dev, &aerion, &info, &batch);
+    TPP_CHECK_EQ_I64(m.compat_probe_calls, 1);
+    TPP_CHECK_EQ_I64(m.compat_last_probed_pid, 545915);
+    TPP_CHECK_EQ_U64(info.tier, TPP_COMPAT_TIER_PROBE);
+    TPP_CHECK_NEAR(info.policy.scale, 0.25, 1e-12);
+    TPP_CHECK_EQ_U64(info.policy.stop_mode, TPP_COMPAT_STOP_SUPPRESS);
+
+    /* 4. Atomic ordering test: launch momentum under webkit2gtk-4 (STOP_SUPPRESS), then switch
+     * focus to flat Firefox. The outgoing SCROLL_STOP must be adapted under the OLD policy
+     * (suppressed -> batch.count == 0), BEFORE switching to Firefox's flat policy.
+     */
+    uint64_t t = 2000000000ULL;
+    for (int i = 0; i < 6; i++) {
+        write_two_finger_scroll_frame(pfd[1], t + (uint64_t)i * TPP_MS(8), 200 + i * 35);
+    }
+    write_two_finger_lift(pfd[1], t + TPP_MS(48));
+
+    tpp_linux_dispatch_result_t dr;
+    do {
+        dr = tpp_linux_device_dispatch(dev, &batch);
+    } while (dr.status == TPP_LINUX_DISPATCH_MORE);
+
+    /* Tick VSync to drive active scroll + launch inertial momentum. */
+    bool saw_scroll = false;
+    for (int f = 1; f <= 5; f++) {
+        uint64_t now = t + (uint64_t)f * TPP_MS(16);
+        (void)tpp_linux_device_tick_vsync(dev, now + TPP_MS(8), now, &batch);
+        for (uint32_t i = 0U; i < batch.count; i++) {
+            if (batch.events[i].type == TPP_EVENT_SCROLL) {
+                saw_scroll = true;
+            }
+        }
+    }
+    TPP_CHECK(saw_scroll);
+    TPP_CHECK(tpp_linux_device_need_vsync_tick(dev)); /* momentum is active */
+
+    /* Now switch pointer focus to flat Firefox while momentum is coasting. */
+    m.compat_next_scan.saw_webkit2gtk_4 = false;
+    tpp_compat_client_t firefox = {TPP_COMPAT_PROTO_WAYLAND, 7777, "firefox", NULL};
+    bool need_after = tpp_linux_device_notify_pointer_focus(dev, &firefox, &info, &batch);
+    TPP_CHECK(!need_after);
+    TPP_CHECK_EQ_U64(batch.count, 0U); /* old webkit2gtk-4 policy suppressed SCROLL_STOP! */
+    TPP_CHECK_EQ_U64(info.tier, TPP_COMPAT_TIER_DEFAULT);
+    TPP_CHECK_NEAR(info.policy.scale, 1.0, 1e-12);
+
+    /* 5. reload_compat picks up updated user config and re-resolves current client. */
+    m.compat_user_conf =
+        "[match]\n"
+        "protocol = wayland\n"
+        "app_id = firefox\n"
+        "scale = 0.5\n";
+    TPP_CHECK(tpp_linux_device_reload_compat(dev));
+    (void)tpp_linux_device_notify_pointer_focus(dev, &firefox, &info, &batch);
+    TPP_CHECK_EQ_U64(info.tier, TPP_COMPAT_TIER_USER);
+    TPP_CHECK_NEAR(info.policy.scale, 0.5, 1e-12);
+
+    /* 6. enable_compat = false bypasses built-ins and probing completely. */
+    tpp_linux_device_destroy(dev);
+    opts.enable_compat = false;
+    m.compat_probe_calls = 0;
+    dev = tpp_linux_device_create_with_ops(pfd[0], "event0", &opts, sizeof(opts), NULL, &io, &err);
+    TPP_REQUIRE(dev != NULL);
+    (void)tpp_linux_device_notify_pointer_focus(dev, &steam, &info, &batch);
+    TPP_CHECK_EQ_U64(info.tier, TPP_COMPAT_TIER_DEFAULT);
+    TPP_CHECK_NEAR(info.policy.scale, 1.0, 1e-12);
+    TPP_CHECK_EQ_U64(info.policy.scale_mode, TPP_COMPAT_SCALE_CONTINUOUS);
+    TPP_CHECK(!tpp_linux_device_reload_compat(dev));
+
+    tpp_linux_device_destroy(dev);
+    close(pfd[0]);
+    close(pfd[1]);
+}
+#endif
+
 int main(void) {
     TPP_RUN_TEST(test_pure_logic_options_overrides_and_pacer);
     TPP_RUN_TEST(test_create_errors_and_startup_metadata);
     TPP_RUN_TEST(test_pipe_epoll_dispatch_burst_syn_dropped_and_unplug);
     TPP_RUN_TEST(test_real_timerfd_pacer_smoke);
     TPP_RUN_TEST(test_external_bus_classifier);
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+    TPP_RUN_TEST(test_compat_proc_parsers_and_lru_cache);
+    TPP_RUN_TEST(test_compat_linux_device_pointer_focus_and_ordering);
+#endif
     return tpp_test_finish();
 }

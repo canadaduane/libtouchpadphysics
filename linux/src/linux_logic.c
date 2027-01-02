@@ -20,6 +20,7 @@ bool tpp_linux_device_options_default(tpp_linux_device_options_t *opts, size_t o
     memset(opts, 0, sizeof(*opts));
     opts->enable_hardware_assist = true;
     opts->start_disabled = false;
+    opts->enable_compat = true;
     return true;
 }
 

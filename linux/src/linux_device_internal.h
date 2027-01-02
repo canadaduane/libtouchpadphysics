@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+#include "touchpadphysics-compat.h"
+#include "linux_compat_logic.h"
+#endif
 #include "touchpadphysics-linux.h"
 
 #ifdef __cplusplus
@@ -50,6 +54,13 @@ typedef struct {
     int (*sync_from_fd)(int fd, const tpp_evdev_caps_t *caps, tpp_evdev_decoder_t *dec, void *ctx);
     uint64_t (*now_ns)(void *ctx);
     const tpp_linux_assist_ops_t *assist_ops;
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+    void (*compat_load_configs)(tpp_compat_table_t *table, void *ctx);
+    bool (*compat_probe_pid)(int32_t pid,
+                             tpp_linux_pid_cache_t *cache,
+                             tpp_compat_soname_scan_t *scan_out,
+                             void *ctx);
+#endif
     void *ctx;
 } tpp_linux_io_ops_t;
 

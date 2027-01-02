@@ -88,6 +88,18 @@ struct tpp_linux_device {
 
     tpp_linux_evdev_ring_t evdev_ring;
     tpp_linux_telemetry_ring_t telemetry_ring;
+
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+    bool compat_enabled;
+    tpp_compat_table_t *compat_table;
+    tpp_compat_adapter_t compat_adapter;
+    tpp_linux_pid_cache_t compat_pid_cache;
+    bool has_last_compat_client;
+    uint32_t last_compat_protocol;
+    int32_t last_compat_pid;
+    char last_compat_app_id[128];
+    char last_compat_wm_instance[128];
+#endif
 };
 
 static void set_error(tpp_linux_error_t *err_out, tpp_linux_error_kind_t kind, int32_t os_errno) {
@@ -146,6 +158,76 @@ static uint64_t default_now_ns(void *ctx) {
     uint64_t nsec = (ts.tv_nsec > 0) ? (uint64_t)ts.tv_nsec : 0ULL;
     return (sec > UINT64_MAX / 1000000000ULL) ? UINT64_MAX : (sec * 1000000000ULL + nsec);
 }
+
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+static void default_compat_load_configs(tpp_compat_table_t *table, void *ctx) {
+    (void)ctx;
+    tpp_linux_compat_load_default_configs(table);
+}
+
+static bool default_compat_probe_pid(int32_t pid,
+                                     tpp_linux_pid_cache_t *cache,
+                                     tpp_compat_soname_scan_t *scan_out,
+                                     void *ctx) {
+    (void)ctx;
+    return tpp_linux_compat_probe_pid(pid, cache, scan_out);
+}
+
+static void apply_compat_to_batch(tpp_linux_device_t *dev, tpp_event_batch_t *batch) {
+    if (!dev || !dev->compat_enabled || !batch) return;
+    tpp_compat_adapter_apply_batch(&dev->compat_adapter, batch);
+}
+
+static void copy_cstr_bounded(char *dst, size_t dst_cap, const char *src) {
+    if (!dst || dst_cap == 0U) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t i = 0U;
+    while (i + 1U < dst_cap && src[i] != '\0') {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void resolve_and_apply_compat_client(tpp_linux_device_t *dev,
+                                            const tpp_compat_client_t *client,
+                                            tpp_compat_match_info_t *match_info_out) {
+    tpp_compat_policy_t pol = tpp_compat_policy_flat();
+    tpp_compat_match_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.policy = pol;
+    info.tier = (uint32_t)TPP_COMPAT_TIER_DEFAULT;
+    copy_cstr_bounded(info.profile_name, sizeof(info.profile_name), "flat");
+
+    if (dev->compat_enabled && dev->compat_table && client) {
+        bool matched = tpp_compat_table_resolve(dev->compat_table, client, &pol, &info);
+        if (!matched &&
+            client->protocol == (uint32_t)TPP_COMPAT_PROTO_WAYLAND &&
+            client->pid > 0 &&
+            dev->io_ops.compat_probe_pid) {
+            tpp_compat_soname_scan_t scan;
+            tpp_compat_soname_scan_init(&scan);
+            if (dev->io_ops.compat_probe_pid(
+                    client->pid, &dev->compat_pid_cache, &scan, dev->io_ops.ctx)) {
+                (void)tpp_compat_soname_scan_resolve(&scan, dev->compat_table, &pol, &info);
+            }
+        }
+    }
+
+    (void)tpp_compat_adapter_set_policy(&dev->compat_adapter, &pol);
+    if (match_info_out) {
+        *match_info_out = info;
+    }
+}
+#else
+static void apply_compat_to_batch(tpp_linux_device_t *dev, tpp_event_batch_t *batch) {
+    (void)dev;
+    (void)batch;
+}
+#endif
 
 #if defined(TPP_LINUX_HAS_HARDWARE_ASSIST) && TPP_LINUX_HAS_HARDWARE_ASSIST
 static void *hw_probe_evdev(const char *evdev_sysname,
@@ -336,7 +418,13 @@ static bool ensure_timerfd_created(tpp_linux_device_t *dev) {
 }
 
 static void reset_engine_and_assist(tpp_linux_device_t *dev, tpp_event_batch_t *out) {
-    tpp_engine_reset(dev->engine, out);
+    tpp_event_batch_t scratch;
+    tpp_event_batch_t *target = out ? out : &scratch;
+    tpp_engine_reset(dev->engine, target);
+    apply_compat_to_batch(dev, target);
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+    tpp_compat_adapter_reset(&dev->compat_adapter);
+#endif
     if (dev->assist && dev->io_ops.assist_ops && dev->io_ops.assist_ops->reset) {
         dev->io_ops.assist_ops->reset(dev->assist);
     }
@@ -401,6 +489,14 @@ tpp_linux_device_t *tpp_linux_device_create_with_ops(int evdev_fd,
         ops.assist_ops = NULL;
 #endif
     }
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+    ops.compat_load_configs = (io_ops && io_ops->compat_load_configs)
+                                  ? io_ops->compat_load_configs
+                                  : default_compat_load_configs;
+    ops.compat_probe_pid = (io_ops && io_ops->compat_probe_pid)
+                               ? io_ops->compat_probe_pid
+                               : default_compat_probe_pid;
+#endif
     ops.ctx = io_ops ? io_ops->ctx : NULL;
 
     int rc = ensure_nonblock(evdev_fd);
@@ -447,6 +543,22 @@ tpp_linux_device_t *tpp_linux_device_create_with_ops(int evdev_fd,
     tpp_linux_pacer_init(&dev->pacer, resolved_opts.vsync_refresh_period_ns);
     tpp_linux_evdev_ring_init(&dev->evdev_ring);
     tpp_linux_telemetry_ring_init(&dev->telemetry_ring);
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+    dev->compat_enabled = resolved_opts.enable_compat;
+    tpp_compat_adapter_init(&dev->compat_adapter);
+    tpp_linux_pid_cache_init(&dev->compat_pid_cache);
+    if (dev->compat_enabled) {
+        dev->compat_table = tpp_compat_table_create(true);
+        if (!dev->compat_table) {
+            set_error(err_out, TPP_LINUX_ERR_ALLOC, ENOMEM);
+            tpp_linux_device_destroy(dev);
+            return NULL;
+        }
+        if (ops.compat_load_configs) {
+            ops.compat_load_configs(dev->compat_table, ops.ctx);
+        }
+    }
+#endif
 
     if (resolved_opts.enable_hardware_assist && ops.assist_ops && ops.assist_ops->probe_evdev &&
         evdev_sysname && evdev_sysname[0] != '\0') {
@@ -561,6 +673,12 @@ void tpp_linux_device_destroy(tpp_linux_device_t *dev) {
 
     tpp_linux_evdev_ring_destroy(&dev->evdev_ring);
     tpp_linux_telemetry_ring_destroy(&dev->telemetry_ring);
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+    if (dev->compat_table) {
+        tpp_compat_table_destroy(dev->compat_table);
+        dev->compat_table = NULL;
+    }
+#endif
 
     if (dev->timer_fd >= 0) {
         close(dev->timer_fd);
@@ -606,7 +724,15 @@ void tpp_linux_device_suspend(tpp_linux_device_t *dev, tpp_event_batch_t *out) {
     dev->cached_physics_flags = TPP_PHYSICS_FLAG_NONE;
 
     tpp_evdev_decoder_reset(dev->decoder);
-    tpp_engine_reset(dev->engine, out);
+    {
+        tpp_event_batch_t scratch;
+        tpp_event_batch_t *target = out ? out : &scratch;
+        tpp_engine_reset(dev->engine, target);
+        apply_compat_to_batch(dev, target);
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+        tpp_compat_adapter_reset(&dev->compat_adapter);
+#endif
+    }
     /* Ordering invariant: zero engine telemetry latency strictly before pausing assist. */
     tpp_engine_set_telemetry_latency(dev->engine, 0ULL, 0ULL);
     if (dev->assist && dev->io_ops.assist_ops && dev->io_ops.assist_ops->pause) {
@@ -763,7 +889,8 @@ static bool process_pending_button(tpp_linux_device_t *dev,
 
 static bool process_read_buffer(tpp_linux_device_t *dev,
                                 tpp_event_batch_t *out,
-                                uint64_t *event_time_ns_out) {
+                                uint64_t *event_time_ns_out,
+                                bool *already_adapted_out) {
     while (dev->read_pos < dev->read_len) {
         struct input_event ev = dev->read_buf[dev->read_pos++];
         uint64_t ev_ns = tpp_linux_timeval_to_ns((int64_t)ev.time.tv_sec, (int64_t)ev.time.tv_usec);
@@ -772,6 +899,7 @@ static bool process_read_buffer(tpp_linux_device_t *dev,
             (void)tpp_evdev_decoder_feed(dev->decoder, ev.type, ev.code, ev.value, ev_ns, NULL);
             (void)dev->io_ops.sync_from_fd(dev->evdev_fd, &dev->caps, dev->decoder, dev->io_ops.ctx);
             reset_engine_and_assist(dev, out);
+            if (already_adapted_out) *already_adapted_out = true;
             if (dev->enabled) {
                 (void)tpp_set_physics_flags(dev->engine, dev->cached_physics_flags, NULL);
             }
@@ -796,6 +924,7 @@ static bool process_read_buffer(tpp_linux_device_t *dev,
         if (frame.syn_dropped) {
             (void)dev->io_ops.sync_from_fd(dev->evdev_fd, &dev->caps, dev->decoder, dev->io_ops.ctx);
             reset_engine_and_assist(dev, out);
+            if (already_adapted_out) *already_adapted_out = true;
             if (dev->enabled) {
                 (void)tpp_set_physics_flags(dev->engine, dev->cached_physics_flags, NULL);
             }
@@ -850,7 +979,9 @@ tpp_linux_dispatch_result_t tpp_linux_device_dispatch(tpp_linux_device_t *dev,
     }
 
     bool was_armed = device_active_needs_tick(dev);
-    init_empty_batch(out, was_armed);
+    tpp_event_batch_t scratch;
+    tpp_event_batch_t *batch_target = out ? out : &scratch;
+    init_empty_batch(batch_target, was_armed);
 
     if (dev->fd_state == TPP_LINUX_FD_REMOVED) {
         res.status = TPP_LINUX_DISPATCH_DEVICE_REMOVED;
@@ -862,12 +993,13 @@ tpp_linux_dispatch_result_t tpp_linux_device_dispatch(tpp_linux_device_t *dev,
     }
 
     bool produced_step = false;
+    bool already_adapted = false;
     uint64_t event_t_ns = 0ULL;
 
     /* Priority 1: hardware assist notify_fd (runs even while suspended to keep logs/backoff synced). */
     if ((dev->pending_mask & TPP_PENDING_ASSIST) != 0U) {
-        handle_assist_ready(dev, out, &event_t_ns);
-        if (out && out->count > 0U) {
+        handle_assist_ready(dev, batch_target, &event_t_ns);
+        if (batch_target->count > 0U) {
             produced_step = true;
         }
     }
@@ -875,11 +1007,11 @@ tpp_linux_dispatch_result_t tpp_linux_device_dispatch(tpp_linux_device_t *dev,
     /* Priority 2: pending buttons or buffered evdev packets from previous read(). */
     if (!produced_step && dev->fd_state == TPP_LINUX_FD_ATTACHED) {
         if (dev->pending_btn_pos < dev->pending_btn_len) {
-            produced_step = process_pending_button(dev, out, &event_t_ns);
+            produced_step = process_pending_button(dev, batch_target, &event_t_ns);
         }
     }
     if (!produced_step && dev->fd_state == TPP_LINUX_FD_ATTACHED && dev->read_pos < dev->read_len) {
-        produced_step = process_read_buffer(dev, out, &event_t_ns);
+        produced_step = process_read_buffer(dev, batch_target, &event_t_ns, &already_adapted);
     }
 
     /* Priority 3: read fresh evdev packets until EAGAIN or a batch-producing event. */
@@ -897,15 +1029,15 @@ tpp_linux_dispatch_result_t tpp_linux_device_dispatch(tpp_linux_device_t *dev,
                 break;
             }
             if (err == ENODEV) {
-                mark_device_removed(dev, out, &event_t_ns);
+                mark_device_removed(dev, batch_target, &event_t_ns);
                 res.status = TPP_LINUX_DISPATCH_DEVICE_REMOVED;
-                res.event_time_ns = event_t_ns;
+                res.event_time_ns = (out && out->count > 0U) ? event_t_ns : 0ULL;
                 return res;
             }
-            mark_device_removed(dev, out, &event_t_ns);
+            mark_device_removed(dev, batch_target, &event_t_ns);
             res.status = TPP_LINUX_DISPATCH_IO_ERROR;
             res.os_errno = err;
-            res.event_time_ns = event_t_ns;
+            res.event_time_ns = (out && out->count > 0U) ? event_t_ns : 0ULL;
             return res;
         }
 
@@ -921,16 +1053,16 @@ tpp_linux_dispatch_result_t tpp_linux_device_dispatch(tpp_linux_device_t *dev,
             dev->pending_mask &= ~TPP_PENDING_EVDEV;
             break;
         }
-        produced_step = process_read_buffer(dev, out, &event_t_ns);
+        produced_step = process_read_buffer(dev, batch_target, &event_t_ns, &already_adapted);
     }
 
     /* Priority 4: EPOLLHUP / EOF once all buffered evdev packets have been drained. */
     if (!produced_step && dev->fd_state == TPP_LINUX_FD_ATTACHED &&
         dev->read_pos >= dev->read_len && dev->pending_btn_pos >= dev->pending_btn_len &&
         (dev->pending_mask & TPP_PENDING_EVDEV_HUP) != 0U) {
-        mark_device_removed(dev, out, &event_t_ns);
+        mark_device_removed(dev, batch_target, &event_t_ns);
         res.status = TPP_LINUX_DISPATCH_DEVICE_REMOVED;
-        res.event_time_ns = event_t_ns;
+        res.event_time_ns = (out && out->count > 0U) ? event_t_ns : 0ULL;
         return res;
     }
 
@@ -950,7 +1082,7 @@ tpp_linux_dispatch_result_t tpp_linux_device_dispatch(tpp_linux_device_t *dev,
                 tpp_linux_pacer_action_t act =
                     tpp_linux_pacer_on_timer(&dev->pacer, now_ns, need);
                 if (act.kind == TPP_LINUX_PACER_ACT_TICK_AND_REARM) {
-                    bool keep = tpp_tick_vsync(dev->engine, act.present_ns, now_ns, out);
+                    bool keep = tpp_tick_vsync(dev->engine, act.present_ns, now_ns, batch_target);
                     pump_assist_demand(dev, now_ns);
                     res.from_fallback = true;
                     res.fallback_present_ns = act.present_ns;
@@ -965,6 +1097,10 @@ tpp_linux_dispatch_result_t tpp_linux_device_dispatch(tpp_linux_device_t *dev,
                 }
             }
         }
+    }
+
+    if (!already_adapted) {
+        apply_compat_to_batch(dev, batch_target);
     }
 
     bool now_armed = device_active_needs_tick(dev);
@@ -990,7 +1126,10 @@ bool tpp_linux_device_tick_vsync(tpp_linux_device_t *dev,
         init_empty_batch(out, false);
         return false;
     }
-    bool keep = tpp_tick_vsync(dev->engine, target_present_ns, now_ns, out);
+    tpp_event_batch_t scratch;
+    tpp_event_batch_t *target = out ? out : &scratch;
+    bool keep = tpp_tick_vsync(dev->engine, target_present_ns, now_ns, target);
+    apply_compat_to_batch(dev, target);
     pump_assist_demand(dev, now_ns);
     if (dev->timer_fd >= 0) {
         apply_pacer_action(dev, tpp_linux_pacer_on_vblank(&dev->pacer, now_ns, keep));
@@ -1021,7 +1160,10 @@ bool tpp_linux_device_set_config(tpp_linux_device_t *dev,
         init_empty_batch(out, false);
         return false;
     }
-    bool applied = tpp_engine_set_config(dev->engine, cfg, out);
+    tpp_event_batch_t scratch;
+    tpp_event_batch_t *target = out ? out : &scratch;
+    bool applied = tpp_engine_set_config(dev->engine, cfg, target);
+    apply_compat_to_batch(dev, target);
     if (out) {
         out->need_vsync_tick = device_active_needs_tick(dev);
     }
@@ -1080,7 +1222,10 @@ bool tpp_linux_device_set_physics_flags(tpp_linux_device_t *dev,
         init_empty_batch(out, false);
         return false;
     }
-    bool need = tpp_set_physics_flags(dev->engine, masked, out);
+    tpp_event_batch_t scratch;
+    tpp_event_batch_t *target = out ? out : &scratch;
+    bool need = tpp_set_physics_flags(dev->engine, masked, target);
+    apply_compat_to_batch(dev, target);
     sync_pacer_now(dev);
     return need;
 }
@@ -1090,10 +1235,94 @@ bool tpp_linux_device_notify_focus_changed(tpp_linux_device_t *dev, tpp_event_ba
         init_empty_batch(out, false);
         return false;
     }
-    bool need = tpp_notify_focus_changed(dev->engine, out);
+    tpp_event_batch_t scratch;
+    tpp_event_batch_t *target = out ? out : &scratch;
+    bool need = tpp_notify_focus_changed(dev->engine, target);
+    apply_compat_to_batch(dev, target);
     sync_pacer_now(dev);
     return need;
 }
+
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+bool tpp_linux_device_notify_pointer_focus(tpp_linux_device_t *dev,
+                                           const tpp_compat_client_t *client,
+                                           tpp_compat_match_info_t *match_info_out,
+                                           tpp_event_batch_t *out) {
+    if (!dev) {
+        init_empty_batch(out, false);
+        if (match_info_out) {
+            memset(match_info_out, 0, sizeof(*match_info_out));
+            match_info_out->policy = tpp_compat_policy_flat();
+            match_info_out->tier = (uint32_t)TPP_COMPAT_TIER_DEFAULT;
+            copy_cstr_bounded(match_info_out->profile_name,
+                              sizeof(match_info_out->profile_name),
+                              "flat");
+        }
+        return false;
+    }
+
+    /* Step 1: cancel active momentum and adapt outgoing SCROLL_STOP under the OLD policy. */
+    bool need = false;
+    if (dev->fd_state == TPP_LINUX_FD_ATTACHED && dev->enabled) {
+        tpp_event_batch_t scratch;
+        tpp_event_batch_t *target = out ? out : &scratch;
+        need = tpp_notify_focus_changed(dev->engine, target);
+        apply_compat_to_batch(dev, target);
+        sync_pacer_now(dev);
+    } else {
+        init_empty_batch(out, false);
+    }
+
+    /* Step 2: snapshot client identity (for reload_compat) and switch adapter to NEW policy. */
+    if (client) {
+        dev->has_last_compat_client = true;
+        dev->last_compat_protocol = client->protocol;
+        dev->last_compat_pid = client->pid;
+        copy_cstr_bounded(dev->last_compat_app_id, sizeof(dev->last_compat_app_id), client->app_id);
+        copy_cstr_bounded(dev->last_compat_wm_instance,
+                          sizeof(dev->last_compat_wm_instance),
+                          client->wm_instance);
+    } else {
+        dev->has_last_compat_client = false;
+        dev->last_compat_protocol = (uint32_t)TPP_COMPAT_PROTO_ANY;
+        dev->last_compat_pid = 0;
+        dev->last_compat_app_id[0] = '\0';
+        dev->last_compat_wm_instance[0] = '\0';
+    }
+
+    resolve_and_apply_compat_client(dev, client, match_info_out);
+    tpp_compat_adapter_reset(&dev->compat_adapter);
+    return need;
+}
+
+bool tpp_linux_device_reload_compat(tpp_linux_device_t *dev) {
+    if (!dev || !dev->compat_enabled) return false;
+
+    tpp_compat_table_t *next_table = tpp_compat_table_create(true);
+    if (!next_table) return false;
+    if (dev->io_ops.compat_load_configs) {
+        dev->io_ops.compat_load_configs(next_table, dev->io_ops.ctx);
+    }
+
+    tpp_compat_table_destroy(dev->compat_table);
+    dev->compat_table = next_table;
+    tpp_linux_pid_cache_clear(&dev->compat_pid_cache);
+
+    if (dev->has_last_compat_client) {
+        tpp_compat_client_t client = {
+            .protocol = dev->last_compat_protocol,
+            .pid = dev->last_compat_pid,
+            .app_id = dev->last_compat_app_id[0] != '\0' ? dev->last_compat_app_id : NULL,
+            .wm_instance =
+                dev->last_compat_wm_instance[0] != '\0' ? dev->last_compat_wm_instance : NULL,
+        };
+        resolve_and_apply_compat_client(dev, &client, NULL);
+    } else {
+        resolve_and_apply_compat_client(dev, NULL, NULL);
+    }
+    return true;
+}
+#endif
 
 bool tpp_linux_device_get_info(const tpp_linux_device_t *dev, tpp_device_info_t *out) {
     if (!dev || !out) return false;

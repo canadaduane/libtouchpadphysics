@@ -287,6 +287,20 @@ if get_option('linux_runtime') and host_machine.system() == 'linux'
     linux_c_args += ['-DTPP_LINUX_HAS_HARDWARE_ASSIST=0']
   endif
 
+  if get_option('client_compat')
+    linux_c_args += ['-DTPP_LINUX_HAS_COMPAT=1']
+    linux_sources += files(
+      'linux/src/linux_compat_logic.c',
+      'linux/src/linux_compat_probe.c',
+    )
+    linux_inc_dirs += [compat_inc_dir]
+    linux_deps += [declare_dependency(link_with : libtouchpadphysics_compat.get_shared_lib())]
+    linux_pkg_requires += [libtouchpadphysics_compat]
+    linux_test_static_libs += [libtouchpadphysics_compat.get_static_lib()]
+  else
+    linux_c_args += ['-DTPP_LINUX_HAS_COMPAT=0']
+  endif
+
   libtouchpadphysics_linux = both_libraries(
     'touchpadphysics-linux',
     linux_sources,
@@ -315,6 +329,7 @@ if get_option('linux_runtime') and host_machine.system() == 'linux'
     'test_linux_device',
     files('tests/test_linux_device.c'),
     include_directories : linux_inc_dirs + [linux_src_dir],
+    c_args : linux_c_args,
     link_with : [libtouchpadphysics_linux.get_static_lib()] + linux_test_static_libs,
     dependencies : linux_test_deps,
   )
