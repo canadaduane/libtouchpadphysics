@@ -1,70 +1,12 @@
 #include "touchpadphysics.h"
 #include "ascii_internal.h"
 
-#include <math.h>
 #include <stddef.h>
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(tpp_config_t) == 128,
                "update config_overrides.c when tpp_config_t fields change");
 #endif
-
-static bool parse_decimal_f64(const char *start, const char *end, double *out) {
-    tpp_trim_slice(&start, &end);
-    if (start >= end) return false;
-
-    const char *p = start;
-    bool neg = false;
-    if (*p == '-') {
-        neg = true;
-        p++;
-    } else if (*p == '+') {
-        p++;
-    }
-    if (p >= end) return false;
-
-    bool has_digit = false;
-    double value = 0.0;
-    while (p < end && *p >= '0' && *p <= '9') {
-        has_digit = true;
-        value = value * 10.0 + (double)(*p - '0');
-        if (!isfinite(value)) return false;
-        p++;
-    }
-
-    if (p < end && *p == '.') {
-        p++;
-        double scale = 0.1;
-        while (p < end && *p >= '0' && *p <= '9') {
-            has_digit = true;
-            value += (double)(*p - '0') * scale;
-            scale *= 0.1;
-            if (!isfinite(value)) return false;
-            p++;
-        }
-    }
-
-    if (!has_digit || p != end) return false;
-    if (neg) value = -value;
-    if (!isfinite(value)) return false;
-    *out = value;
-    return true;
-}
-
-static bool parse_bool_slice(const char *start, const char *end, bool *out) {
-    tpp_trim_slice(&start, &end);
-    if (tpp_slice_eq_ci(start, end, "1") || tpp_slice_eq_ci(start, end, "true") ||
-        tpp_slice_eq_ci(start, end, "on") || tpp_slice_eq_ci(start, end, "yes")) {
-        *out = true;
-        return true;
-    }
-    if (tpp_slice_eq_ci(start, end, "0") || tpp_slice_eq_ci(start, end, "false") ||
-        tpp_slice_eq_ci(start, end, "off") || tpp_slice_eq_ci(start, end, "no")) {
-        *out = false;
-        return true;
-    }
-    return false;
-}
 
 static bool parse_drag_lock(const char *start, const char *end, uint32_t *out) {
     tpp_trim_slice(&start, &end);
@@ -229,13 +171,13 @@ static bool apply_single_override(tpp_config_t *cfg,
         switch (desc->kind) {
         case CFG_FIELD_F64: {
             double parsed = 0.0;
-            if (!parse_decimal_f64(val_start, val_end, &parsed)) return false;
+            if (!tpp_parse_decimal_f64(val_start, val_end, &parsed)) return false;
             *(double *)(void *)(base + desc->offset) = parsed;
             break;
         }
         case CFG_FIELD_BOOL: {
             bool parsed = false;
-            if (!parse_bool_slice(val_start, val_end, &parsed)) return false;
+            if (!tpp_parse_bool_slice(val_start, val_end, &parsed)) return false;
             *(bool *)(void *)(base + desc->offset) = parsed;
             break;
         }

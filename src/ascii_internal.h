@@ -1,6 +1,7 @@
 #ifndef TPP_ASCII_INTERNAL_H
 #define TPP_ASCII_INTERNAL_H
 
+#include <math.h>
 #include <stdbool.h>
 
 static inline bool tpp_ascii_is_space(unsigned char c) {
@@ -30,6 +31,64 @@ static inline bool tpp_slice_eq_ci(const char *start, const char *end, const cha
         lit++;
     }
     return p == end && *lit == '\0';
+}
+
+static inline bool tpp_parse_decimal_f64(const char *start, const char *end, double *out) {
+    tpp_trim_slice(&start, &end);
+    if (start >= end || !out) return false;
+
+    const char *p = start;
+    bool neg = false;
+    if (*p == '-') {
+        neg = true;
+        p++;
+    } else if (*p == '+') {
+        p++;
+    }
+    if (p >= end) return false;
+
+    bool has_digit = false;
+    double value = 0.0;
+    while (p < end && *p >= '0' && *p <= '9') {
+        has_digit = true;
+        value = value * 10.0 + (double)(*p - '0');
+        if (!isfinite(value)) return false;
+        p++;
+    }
+
+    if (p < end && *p == '.') {
+        p++;
+        double scale = 0.1;
+        while (p < end && *p >= '0' && *p <= '9') {
+            has_digit = true;
+            value += (double)(*p - '0') * scale;
+            scale *= 0.1;
+            if (!isfinite(value)) return false;
+            p++;
+        }
+    }
+
+    if (!has_digit || p != end) return false;
+    if (neg) value = -value;
+    if (!isfinite(value)) return false;
+    *out = value;
+    return true;
+}
+
+static inline bool tpp_parse_bool_slice(const char *start, const char *end, bool *out) {
+    tpp_trim_slice(&start, &end);
+    if (!out) return false;
+    if (tpp_slice_eq_ci(start, end, "1") || tpp_slice_eq_ci(start, end, "true") ||
+        tpp_slice_eq_ci(start, end, "on") || tpp_slice_eq_ci(start, end, "yes")) {
+        *out = true;
+        return true;
+    }
+    if (tpp_slice_eq_ci(start, end, "0") || tpp_slice_eq_ci(start, end, "false") ||
+        tpp_slice_eq_ci(start, end, "off") || tpp_slice_eq_ci(start, end, "no")) {
+        *out = false;
+        return true;
+    }
+    return false;
 }
 
 #endif /* TPP_ASCII_INTERNAL_H */
