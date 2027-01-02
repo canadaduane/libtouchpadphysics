@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 314" width="920" height="314" role="img" aria-labelledby="title desc">
+  <title id="title">Lookback contact resampler timeline</title>
+  <desc id="desc">Horizontal timeline showing irregular evdev sensor packets arriving before now_ns. Topology transitions such as MAKE_TOUCH pass verbatim, while steady TOUCHING frames bracketing t_sample are linearly interpolated. Horizontal brackets show t_sample = target_present_ns - (vsync_lead_ns + lookback_ns), with vsync_lead_ns measured between now_ns and target_present_ns while idle.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .panel { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.25; }
+      .foot { fill: #eff6ff; stroke: #93c5fd; stroke-width: 1.25; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .h-blue { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 700; fill: #1d4ed8; }
+      .h-teal { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 700; fill: #0f766e; }
+      .h-amber { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 700; fill: #b45309; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; fill: #475569; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 11px; font-weight: 700; fill: #1e3a8a; }
+      .mono-sm { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #334155; }
+      .axis { stroke: #94a3b8; stroke-width: 1.6; }
+      .guide-blue { stroke: #2563eb; stroke-width: 1.8; stroke-dasharray: 5 4; }
+      .guide-slate { stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 4 4; }
+      .guide-teal { stroke: #0d9488; stroke-width: 2; }
+      .brace-blue { stroke: #2563eb; stroke-width: 1.6; fill: none; }
+      .brace-teal { stroke: #0d9488; stroke-width: 1.6; fill: none; }
+      .interp-seg { stroke: #2563eb; stroke-width: 3; }
+      .edge-amber { stroke: #d97706; stroke-width: 1.5; stroke-dasharray: 4 3; fill: none; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="6" y="6" width="908" height="302" rx="14" />
+
+  <!-- Title -->
+  <text class="h" x="24" y="32">Lookback contact resampling onto one monotonic VSync timeline</text>
+  <text class="sub" x="24" y="49">Irregular 40 to 240 Hz sensor packets are sampled 8.5 ms behind now_ns so every steady frame interpolates cleanly.</text>
+
+  <!-- Main timeline card -->
+  <rect class="panel" x="22" y="62" width="876" height="178" rx="10" />
+
+  <!-- Row labels on left -->
+  <text class="mono-sm" x="36" y="106">Sensor evdev</text>
+  <text class="sub" x="36" y="121">(hw_t_ns)</text>
+  <text class="mono-sm" x="36" y="176">Resampled</text>
+  <text class="sub" x="36" y="191">output</text>
+
+  <!-- Horizontal timeline tracks -->
+  <line class="axis" x1="138" y1="108" x2="872" y2="108" />
+  <polygon points="878,108 869,104 869,112" fill="#94a3b8" />
+
+  <line class="axis" x1="138" y1="178" x2="872" y2="178" />
+  <polygon points="878,178 869,174 869,182" fill="#94a3b8" />
+
+  <!-- Vertical time guides: t_sample=440, now_ns=620, target_present_ns=810 -->
+  <line class="guide-blue" x1="440" y1="94" x2="440" y2="232" />
+  <line class="guide-slate" x1="620" y1="94" x2="620" y2="232" />
+  <line class="guide-teal" x1="810" y1="94" x2="810" y2="232" />
+
+  <!-- Top column headers for vertical lines -->
+  <text class="h-blue" x="440" y="84" text-anchor="middle">t_sample</text>
+  <text class="mono-sm" x="620" y="84" text-anchor="middle">now_ns (tick called)</text>
+  <text class="h-teal" x="810" y="84" text-anchor="middle">target_present_ns (VBlank)</text>
+
+  <!-- Highlight interpolation bracket between dot 3 (392) and dot 4 (476) -->
+  <line class="interp-seg" x1="392" y1="108" x2="476" y2="108" />
+
+  <!-- Sensor packets on top track -->
+  <!-- Packet 1: MAKE_TOUCH at x=196 -->
+  <circle cx="196" cy="108" r="7" fill="#fef3c7" stroke="#d97706" stroke-width="2.2" />
+  <text class="h-amber" x="196" y="94" text-anchor="middle">MAKE_TOUCH</text>
+  <line class="edge-amber" x1="196" y1="116" x2="196" y2="164" />
+  <polygon points="196,170 192,162 200,162" fill="#d97706" />
+
+  <!-- Packet 2: interior elided at x=292 -->
+  <circle cx="292" cy="108" r="5" fill="#cbd5e1" stroke="#64748b" stroke-width="1.5" />
+  <text class="sub" x="292" y="130" text-anchor="middle">elided</text>
+
+  <!-- Packet 3 & 4: bracketing pair around t_sample=440 -->
+  <circle cx="392" cy="108" r="6" fill="#2563eb" />
+  <circle cx="476" cy="108" r="6" fill="#2563eb" />
+  <text class="sub" x="392" y="130" text-anchor="middle">t0</text>
+  <text class="sub" x="476" y="130" text-anchor="middle">t1</text>
+
+  <!-- Packet 5: buffered for next VBlank at x=562 -->
+  <circle cx="562" cy="108" r="5.5" fill="#94a3b8" stroke="#475569" stroke-width="1.4" />
+  <text class="sub" x="562" y="130" text-anchor="middle">buffered</text>
+
+  <!-- Resampled output on bottom track -->
+  <!-- Verbatim MAKE_TOUCH at x=196 -->
+  <circle cx="196" cy="178" r="6.5" fill="#fef3c7" stroke="#d97706" stroke-width="2" />
+  <text class="h-amber" x="196" y="198" text-anchor="middle">Passed verbatim</text>
+  <text class="sub" x="196" y="212" text-anchor="middle">(never interpolated)</text>
+
+  <!-- Interpolated sample diamond at x=440 -->
+  <polygon points="440,169 449,178 440,187 431,178" fill="#2563eb" />
+  <text class="h-blue" x="366" y="199" text-anchor="middle">Interpolated frame</text>
+  <text class="sub" x="366" y="213" text-anchor="middle">linear (x, y) between t0 &amp; t1</text>
+
+  <!-- Dimension bracket 1: lookback_ns (440 to 620) -->
+  <line class="brace-blue" x1="448" y1="205" x2="612" y2="205" />
+  <polygon points="442,205 450,201 450,209" fill="#2563eb" />
+  <polygon points="618,205 610,201 610,209" fill="#2563eb" />
+  <text class="h-blue" x="530" y="199" text-anchor="middle">lookback_ns (8.5 ms)</text>
+  <text class="sub" x="530" y="220" text-anchor="middle">ensures t0 &lt;= t_sample &lt;= t1</text>
+
+  <!-- Dimension bracket 2: vsync_lead_ns (620 to 810) -->
+  <line class="brace-teal" x1="628" y1="205" x2="802" y2="205" />
+  <polygon points="622,205 630,201 630,209" fill="#0d9488" />
+  <polygon points="808,205 800,201 800,209" fill="#0d9488" />
+  <text class="h-teal" x="715" y="199" text-anchor="middle">vsync_lead_ns (idle-only)</text>
+  <text class="sub" x="715" y="220" text-anchor="middle">frozen while fingers touch</text>
+
+  <!-- Footer formula bar -->
+  <rect class="foot" x="22" y="252" width="876" height="42" rx="8" />
+  <text class="mono" x="36" y="271">t_sample = target_present_ns - (vsync_lead_ns + lookback_ns)</text>
+  <text class="sub" x="36" y="287">Post-frame timers (multi-finger drag, tap/verify, and momentum coast) all step on this exact t_sample timestamp.</text>
+</svg>

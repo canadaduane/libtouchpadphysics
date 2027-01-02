@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 356" width="920" height="356" role="img" aria-labelledby="title desc">
+  <title id="title">Physics and signal-processing pipeline overview</title>
+  <desc id="desc">Left-to-right dataflow of the physics pipeline: raw evdev contacts enter the lookback resampler, then FSM 1 contact hygiene and coarse-sensor smoothing, then FSM 2 mode routing into four motion modes (FSM 3 pointer, FSM 4 scroll/pinch/momentum, swipe gesture FSM, and FSM 5 multi-finger drag). Filtered contacts from FSM 1 and drag holds from FSM 5 feed the tap and button arbiter, which emits all BTN events alongside motion deltas into the ordered Wayland output batch.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .card { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; }
+      .card-blue { fill: #eff6ff; stroke: #2563eb; stroke-width: 1.85; }
+      .card-teal { fill: #f0fdfa; stroke: #0d9488; stroke-width: 1.75; }
+      .card-amber { fill: #fffbeb; stroke: #d97706; stroke-width: 1.75; }
+      .card-indigo { fill: #eef2ff; stroke: #4f46e5; stroke-width: 1.85; }
+      .subcard { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.1; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .h-blue { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #1e3a8a; }
+      .h-teal { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #115e59; }
+      .h-amber { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #92400e; }
+      .h-indigo { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #312e81; }
+      .grp { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 10.5px; font-weight: 700; fill: #475569; letter-spacing: 0.04em; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; fill: #475569; }
+      .sub-dark { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; fill: #1e293b; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #334155; }
+      .edge { stroke: #475569; stroke-width: 1.65; fill: none; }
+      .edge-blue { stroke: #2563eb; stroke-width: 1.85; fill: none; }
+      .edge-amber { stroke: #d97706; stroke-width: 1.65; fill: none; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="6" y="6" width="908" height="344" rx="14" />
+
+  <!-- Column headers -->
+  <text class="grp" x="24" y="30">1. ALIGN TIME</text>
+  <text class="grp" x="184" y="30">2. CLEAN CONTACTS</text>
+  <text class="grp" x="372" y="30">3. ROUTE</text>
+  <text class="grp" x="518" y="30">4. PHYSICAL MODES</text>
+  <text class="grp" x="774" y="30">5. WAYLAND OUT</text>
+
+  <!-- Col 1: Resampler -->
+  <rect class="card-blue" x="22" y="44" width="142" height="176" rx="10" />
+  <text class="h-blue" x="34" y="68">Resampler</text>
+  <text class="mono" x="34" y="84">resampler.c</text>
+  <text class="sub" x="34" y="108">Raw evdev input</text>
+  <text class="sub" x="34" y="123">(40 to 240 Hz, mm)</text>
+  <rect class="subcard" x="32" y="138" width="122" height="68" rx="7" />
+  <text class="sub-dark" x="40" y="156">Aligns to VSync</text>
+  <text class="sub" x="40" y="172">t_sample (8.5 ms</text>
+  <text class="sub" x="40" y="187">lookback); passes</text>
+  <text class="sub" x="40" y="200">landings verbatim.</text>
+
+  <!-- Col 2: FSM 1 Contact hygiene -->
+  <rect class="card-teal" x="184" y="44" width="166" height="176" rx="10" />
+  <text class="h-teal" x="196" y="68">FSM 1: Contacts</text>
+  <text class="mono" x="196" y="84">raw -&gt; smoothed</text>
+  <rect class="subcard" x="194" y="96" width="146" height="52" rx="7" />
+  <text class="sub-dark" x="202" y="114">Raw classification</text>
+  <text class="sub" x="202" y="130">Palms, thumbs, edges</text>
+  <text class="sub" x="202" y="143">(8 roles, zero lag)</text>
+  <rect class="subcard" x="194" y="156" width="146" height="52" rx="7" />
+  <text class="sub-dark" x="202" y="174">Quantization-box</text>
+  <text class="sub" x="202" y="190">Smooths coarse pads</text>
+  <text class="sub" x="202" y="203">(&gt; 0.025 mm/count)</text>
+
+  <!-- Col 3: FSM 2 Mode router -->
+  <rect class="card" x="372" y="44" width="118" height="176" rx="10" />
+  <text class="h" x="384" y="68">FSM 2:</text>
+  <text class="h" x="384" y="85">Router</text>
+  <text class="sub" x="384" y="112">Checks active</text>
+  <text class="sub" x="384" y="127">finger count</text>
+  <text class="sub" x="384" y="142">and two-finger</text>
+  <text class="sub" x="384" y="157">span guard</text>
+  <text class="mono" x="384" y="176">(65 / 80 mm).</text>
+  <text class="sub" x="384" y="202">Picks 1 mode.</text>
+
+  <!-- Col 4: Four physical modes (y=44..248, each h=44, gap=8) -->
+  <rect class="card" x="518" y="44" width="224" height="44" rx="8" />
+  <text class="h" x="530" y="63">FSM 3: Pointer</text>
+  <text class="sub" x="530" y="79">1 finger · breakout, click lock, accel</text>
+
+  <rect class="card-blue" x="518" y="96" width="224" height="44" rx="8" />
+  <text class="h-blue" x="530" y="115">FSM 4: Scroll &amp; pinch</text>
+  <text class="sub" x="530" y="131">2 fingers / edge · friction, RK2 coast</text>
+
+  <rect class="card" x="518" y="148" width="224" height="44" rx="8" />
+  <text class="h" x="530" y="167">Swipe gesture FSM</text>
+  <text class="sub" x="530" y="183">3 or 4 fingers · 1:1 centroid mm</text>
+
+  <rect class="card-amber" x="518" y="200" width="224" height="44" rx="8" />
+  <text class="h-amber" x="530" y="219">FSM 5: Multi-finger drag</text>
+  <text class="sub" x="530" y="235">3 or 4 fingers · 3-&gt;2 hold, clutch</text>
+
+  <!-- Bottom: Tap & button arbiter -->
+  <rect class="card-amber" x="372" y="272" width="370" height="62" rx="10" />
+  <text class="h-amber" x="386" y="294">Tap &amp; button arbiter (tap_click.c)</text>
+  <text class="sub" x="386" y="311">Sole BTN_* owner: taps, tap-drag, clickfinger, softbuttons, middle-emu.</text>
+  <text class="sub" x="386" y="325">Takes filtered contacts from FSM 1 and BTN_LEFT holds from FSM 5.</text>
+
+  <!-- Col 5: Wayland output batch -->
+  <rect class="card-indigo" x="770" y="44" width="130" height="290" rx="10" />
+  <text class="h-indigo" x="782" y="68">Event batch</text>
+  <text class="mono" x="782" y="84">ordered out</text>
+  <line x1="782" y1="94" x2="888" y2="94" stroke="#c7d2fe" stroke-width="1" />
+
+  <text class="sub-dark" x="782" y="118">Pointer deltas</text>
+  <text class="sub" x="782" y="133">logical pt</text>
+
+  <text class="sub-dark" x="782" y="162">Scroll &amp; coast</text>
+  <text class="sub" x="782" y="177">SOURCE_FINGER</text>
+
+  <text class="sub-dark" x="782" y="206">Swipe &amp; pinch</text>
+  <text class="sub" x="782" y="221">1:1 mm + scale</text>
+
+  <text class="sub-dark" x="782" y="250">Drag motion</text>
+  <text class="sub" x="782" y="265">pointer pt</text>
+
+  <line x1="782" y1="280" x2="888" y2="280" stroke="#c7d2fe" stroke-width="1" />
+  <text class="h-amber" x="782" y="302">Buttons</text>
+  <text class="sub" x="782" y="317">BTN_LEFT / R / M</text>
+
+  <!-- Horizontal main arrows -->
+  <line class="edge-blue" x1="164" y1="132" x2="176" y2="132" />
+  <polygon points="184,132 174,127 174,137" fill="#2563eb" />
+
+  <line class="edge" x1="350" y1="132" x2="364" y2="132" />
+  <polygon points="372,132 362,127 362,137" fill="#475569" />
+
+  <!-- Branch from FSM 2 (x=490) to 4 modes (x=518) -->
+  <line class="edge" x1="490" y1="132" x2="504" y2="132" />
+  <line class="edge" x1="504" y1="66" x2="504" y2="222" />
+  <line class="edge" x1="504" y1="66" x2="510" y2="66" />
+  <polygon points="518,66 509,62 509,70" fill="#475569" />
+  <line class="edge" x1="504" y1="118" x2="510" y2="118" />
+  <polygon points="518,118 509,114 509,122" fill="#475569" />
+  <line class="edge" x1="504" y1="170" x2="510" y2="170" />
+  <polygon points="518,170 509,166 509,174" fill="#475569" />
+  <line class="edge" x1="504" y1="222" x2="510" y2="222" />
+  <polygon points="518,222 509,218 509,226" fill="#475569" />
+
+  <!-- Modes to Wayland output -->
+  <line class="edge" x1="742" y1="66" x2="762" y2="66" />
+  <polygon points="770,66 761,62 761,70" fill="#475569" />
+  <line class="edge-blue" x1="742" y1="118" x2="762" y2="118" />
+  <polygon points="770,118 761,114 761,122" fill="#2563eb" />
+  <line class="edge" x1="742" y1="170" x2="762" y2="170" />
+  <polygon points="770,170 761,166 761,174" fill="#475569" />
+  <line class="edge" x1="742" y1="222" x2="762" y2="222" />
+  <polygon points="770,222 761,218 761,226" fill="#475569" />
+
+  <!-- FSM 1 filtered contacts -> Tap & button arbiter (bottom-left L path, zero crossings) -->
+  <path class="edge-amber" d="M 267 220 L 267 303 L 364 303" />
+  <polygon points="372,303 363,299 363,307" fill="#d97706" />
+  <text class="sub" x="150" y="294">filtered contacts</text>
+  <text class="sub" x="150" y="308">(tap &amp; button areas)</text>
+
+  <!-- FSM 5 drag hold -> Tap & button arbiter (straight down!) -->
+  <line class="edge-amber" x1="630" y1="244" x2="630" y2="264" />
+  <polygon points="630,272 626,263 634,263" fill="#d97706" />
+  <text class="mono" x="640" y="261">BTN_LEFT hold</text>
+
+  <!-- Tap & button arbiter -> Wayland output -->
+  <line class="edge-amber" x1="742" y1="303" x2="762" y2="303" />
+  <polygon points="770,303 761,299 761,307" fill="#d97706" />
+</svg>
