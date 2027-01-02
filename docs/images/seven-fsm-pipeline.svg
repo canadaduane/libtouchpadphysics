@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 456" width="920" height="456" role="img" aria-labelledby="title desc">
+  <title id="title">Core runtime seven-FSM sequential pipeline</title>
+  <desc id="desc">Strictly ordered sequential pipeline from evdev SYN_REPORT through the lookback contact resampler, ten ordered stages inside feed_contact_frame (highlighting order-critical FSM 5 before FSM 2 and FSM 2 before touch-catch), and post-frame VSync timers stepped on the same unified t_sample clock.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .panel { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .top-card { fill: #eff6ff; stroke: #2563eb; stroke-width: 1.75; }
+      .stage { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; }
+      .stage-crit { fill: #fffbeb; stroke: #d97706; stroke-width: 1.85; }
+      .stage-out { fill: #eef2ff; stroke: #4f46e5; stroke-width: 1.75; }
+      .timer-bar { fill: #f0fdfa; stroke: #0d9488; stroke-width: 1.75; }
+      .foot { fill: #f1f5f9; stroke: #cbd5e1; stroke-width: 1.25; }
+      .group-lbl { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #334155; letter-spacing: 0.04em; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #0f172a; }
+      .h-blue { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #1e3a8a; }
+      .h-amber { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #92400e; }
+      .h-teal { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #115e59; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 10.8px; fill: #475569; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #1e293b; }
+      .badge { fill: #e2e8f0; }
+      .badge-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #334155; }
+      .badge-amber { fill: #fef3c7; }
+      .badge-amber-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #b45309; }
+      .edge { stroke: #475569; stroke-width: 1.6; fill: none; }
+      .edge-dash { stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 4 3; fill: none; }
+      .edge-blue { stroke: #2563eb; stroke-width: 1.8; fill: none; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="6" y="6" width="908" height="444" rx="14" />
+
+  <!-- Top row: evdev -> Resampler -->
+  <rect class="stage" x="22" y="22" width="232" height="60" rx="9" />
+  <text class="h" x="36" y="45">evdev SYN_REPORT</text>
+  <text class="sub" x="36" y="63">40 to 240 Hz · sensor clock hw_t_ns</text>
+
+  <line class="edge-blue" x1="254" y1="52" x2="286" y2="52" />
+  <polygon points="294,52 284,47 284,57" fill="#2563eb" />
+
+  <rect class="top-card" x="296" y="22" width="602" height="60" rx="9" />
+  <text class="h-blue" x="312" y="45">Lookback contact resampler (32-slot ring · idle-only VSync lead)</text>
+  <text class="sub" x="312" y="64">Passes (id, state) landings and lifts verbatim; linearly interpolates steady motion onto unified t_sample.</text>
+
+  <!-- Arrow into feed_contact_frame panel -->
+  <line class="edge-blue" x1="460" y1="82" x2="460" y2="104" />
+  <polygon points="460,112 455,102 465,102" fill="#2563eb" />
+  <text class="mono" x="472" y="102">tpp_tick_vsync() / tpp_push_button() flush</text>
+
+  <!-- Main panel: feed_contact_frame() -->
+  <rect class="panel" x="22" y="114" width="876" height="218" rx="11" />
+  <text class="group-lbl" x="36" y="134">PER-FRAME PIPELINE: feed_contact_frame() · STAGES 1 TO 10 IN STRICT ORDER</text>
+
+  <!-- Row 1: Stages 1 to 5 (each 158 wide, gap 14, start x=36) -->
+  <!-- Stage 1 -->
+  <rect class="stage" x="36" y="146" width="158" height="72" rx="8" />
+  <rect class="badge" x="44" y="154" width="22" height="16" rx="8" />
+  <text class="badge-txt" x="52" y="166">1</text>
+  <text class="h" x="72" y="167">DWT gate</text>
+  <text class="sub" x="44" y="186">Latches on 0-&gt;N arrival;</text>
+  <text class="sub" x="44" y="201">physical click clears it.</text>
+
+  <!-- Stage 2 -->
+  <rect class="stage" x="208" y="146" width="158" height="72" rx="8" />
+  <rect class="badge" x="216" y="154" width="22" height="16" rx="8" />
+  <text class="badge-txt" x="224" y="166">2</text>
+  <text class="h" x="244" y="167">Telemetry LRU</text>
+  <text class="sub" x="216" y="186">20-slot cache overlays</text>
+  <text class="sub" x="216" y="201">ellipse, pressure, palm.</text>
+
+  <!-- Stage 3 -->
+  <rect class="stage" x="380" y="146" width="158" height="72" rx="8" />
+  <rect class="badge" x="388" y="154" width="22" height="16" rx="8" />
+  <text class="badge-txt" x="396" y="166">3</text>
+  <text class="h" x="416" y="167">FSM 1: Contacts</text>
+  <text class="sub" x="388" y="186">8 roles on raw coords;</text>
+  <text class="sub" x="388" y="201">coarse-pad smoother.</text>
+
+  <!-- Stage 4 (order-critical) -->
+  <rect class="stage-crit" x="552" y="146" width="158" height="72" rx="8" />
+  <rect class="badge-amber" x="560" y="154" width="22" height="16" rx="8" />
+  <text class="badge-amber-txt" x="568" y="166">4</text>
+  <text class="h-amber" x="588" y="167">FSM 5: Drag</text>
+  <text class="sub" x="560" y="186">Before FSM 2 so 3-&gt;2</text>
+  <text class="sub" x="560" y="201">drag keeps its hold.</text>
+
+  <!-- Stage 5 (order-critical) -->
+  <rect class="stage-crit" x="724" y="146" width="158" height="72" rx="8" />
+  <rect class="badge-amber" x="732" y="154" width="22" height="16" rx="8" />
+  <text class="badge-amber-txt" x="740" y="166">5</text>
+  <text class="h-amber" x="760" y="167">FSM 2: Router</text>
+  <text class="sub" x="732" y="186">Two-finger span guard;</text>
+  <text class="sub" x="732" y="201">selects active mode.</text>
+
+  <!-- Row 1 horizontal arrows -->
+  <line class="edge" x1="194" y1="182" x2="202" y2="182" />
+  <polygon points="208,182 200,178 200,186" fill="#475569" />
+  <line class="edge" x1="366" y1="182" x2="374" y2="182" />
+  <polygon points="380,182 372,178 372,186" fill="#475569" />
+  <line class="edge" x1="538" y1="182" x2="546" y2="182" />
+  <polygon points="552,182 544,178 544,186" fill="#475569" />
+  <line class="edge" x1="710" y1="182" x2="718" y2="182" />
+  <polygon points="724,182 716,178 716,186" fill="#475569" />
+
+  <!-- Step-down connector from Stage 5 to Stage 6 -->
+  <path class="edge-dash" d="M 803 218 L 803 231 L 115 231 L 115 240" />
+  <polygon points="115,246 111,238 119,238" fill="#64748b" />
+
+  <!-- Row 2: Stages 6 to 10 -->
+  <!-- Stage 6 (order-critical) -->
+  <rect class="stage-crit" x="36" y="246" width="158" height="72" rx="8" />
+  <rect class="badge-amber" x="44" y="254" width="22" height="16" rx="8" />
+  <text class="badge-amber-txt" x="52" y="266">6</text>
+  <text class="h-amber" x="72" y="267">Touch-catch</text>
+  <text class="sub" x="44" y="286">After FSM 2 so dropped</text>
+  <text class="sub" x="44" y="301">palms cannot kill coast.</text>
+
+  <!-- Stage 7 -->
+  <rect class="stage" x="208" y="246" width="158" height="72" rx="8" />
+  <rect class="badge" x="216" y="254" width="22" height="16" rx="8" />
+  <text class="badge-txt" x="224" y="266">7</text>
+  <text class="h" x="244" y="267">Exit &amp; launch</text>
+  <text class="sub" x="216" y="286">BREAK_TOUCH delta;</text>
+  <text class="sub" x="216" y="301">momentum launch gate.</text>
+
+  <!-- Stage 8 -->
+  <rect class="stage" x="380" y="246" width="158" height="72" rx="8" />
+  <rect class="badge" x="388" y="254" width="22" height="16" rx="8" />
+  <text class="badge-txt" x="396" y="266">8</text>
+  <text class="h" x="416" y="267">Active mode</text>
+  <text class="sub" x="388" y="286">FSM 3 ptr, FSM 4 scroll,</text>
+  <text class="sub" x="388" y="301">gesture FSM, drag track.</text>
+
+  <!-- Stage 9 -->
+  <rect class="stage" x="552" y="246" width="158" height="72" rx="8" />
+  <rect class="badge" x="560" y="254" width="22" height="16" rx="8" />
+  <text class="badge-txt" x="568" y="266">9</text>
+  <text class="h" x="588" y="267">Batch emit</text>
+  <text class="sub" x="560" y="286">Wayland sign flip, fine</text>
+  <text class="sub" x="560" y="301">scale, order barriers.</text>
+
+  <!-- Stage 10 -->
+  <rect class="stage-out" x="724" y="246" width="158" height="72" rx="8" />
+  <rect class="badge" x="732" y="254" width="26" height="16" rx="8" />
+  <text class="badge-txt" x="738" y="266">10</text>
+  <text class="h" x="764" y="267">Tap &amp; button</text>
+  <text class="sub" x="732" y="286">Sole BTN_* arbiter;</text>
+  <text class="sub" x="732" y="301">skipped on DWT / click.</text>
+
+  <!-- Row 2 horizontal arrows -->
+  <line class="edge" x1="194" y1="282" x2="202" y2="282" />
+  <polygon points="208,282 200,278 200,286" fill="#475569" />
+  <line class="edge" x1="366" y1="282" x2="374" y2="282" />
+  <polygon points="380,282 372,278 372,286" fill="#475569" />
+  <line class="edge" x1="538" y1="282" x2="546" y2="282" />
+  <polygon points="552,282 544,278 544,286" fill="#475569" />
+  <line class="edge" x1="710" y1="282" x2="718" y2="282" />
+  <polygon points="724,282 716,278 716,286" fill="#475569" />
+
+  <!-- Arrow down to Stage 11 -->
+  <line class="edge-blue" x1="460" y1="332" x2="460" y2="352" />
+  <polygon points="460,360 455,350 465,350" fill="#2563eb" />
+
+  <!-- Stage 11: Post-frame unified timers -->
+  <rect class="timer-bar" x="22" y="362" width="876" height="40" rx="9" />
+  <text class="h-teal" x="36" y="387">11. Post-frame VSync timers (same unified t_sample):</text>
+  <text class="sub" x="374" y="387">FSM 5 drag timers  -&gt;  tap_click timers  -&gt;  FSM 4 sub-stepped momentum coast</text>
+
+  <!-- Legend / footer -->
+  <rect class="foot" x="22" y="410" width="876" height="28" rx="7" />
+  <rect class="stage-crit" x="32" y="417" width="14" height="14" rx="3" />
+  <text class="sub" x="54" y="428">Highlighted stages (4, 5, 6) are order-critical: reordering them breaks 3-&gt;2 finger drag continuity or lets wide palms cancel momentum.</text>
+</svg>

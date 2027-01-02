@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 448" width="920" height="448" role="img" aria-labelledby="title desc">
+  <title id="title">The five-layer Linux touchpad stack</title>
+  <desc id="desc">Five isolated layers from top to bottom: Layer 5 above Wayland toolkits and optional MIT GTK scroll shim; Layer 4 MIT runtime, trace, Rust bindings, and Wayland compositor; Layer 2 MIT zero-syscall core physics alongside optional Layer 3 MIT hardware assist over hidraw; and optional Layer 1 GPL-2.0 kernel HID-BPF below evdev.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .l5 { fill: #eef2ff; stroke: #6366f1; stroke-width: 1.75; }
+      .l4 { fill: #ffffff; stroke: #64748b; stroke-width: 1.75; }
+      .l2 { fill: #eff6ff; stroke: #2563eb; stroke-width: 2.25; }
+      .l3 { fill: #f0fdfa; stroke: #0d9488; stroke-width: 1.75; }
+      .l1 { fill: #fffbeb; stroke: #d97706; stroke-width: 1.75; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .h-blue { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 700; fill: #1e3a8a; }
+      .h-teal { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #115e59; }
+      .h-amber { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #92400e; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #475569; }
+      .sub-dark { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #1e293b; }
+      .contract { font-family: Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #334155; }
+      .pill { fill: #e2e8f0; }
+      .pill-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #334155; }
+      .pill-blue { fill: #dbeafe; }
+      .pill-blue-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #1d4ed8; }
+      .pill-teal { fill: #ccfbf1; }
+      .pill-teal-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #0f766e; }
+      .pill-amber { fill: #fef3c7; }
+      .pill-amber-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #b45309; }
+      .pill-indigo { fill: #e0e7ff; }
+      .pill-indigo-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #4338ca; }
+      .edge { stroke: #475569; stroke-width: 1.6; fill: none; }
+      .edge-blue { stroke: #2563eb; stroke-width: 1.8; fill: none; }
+      .edge-teal { stroke: #0d9488; stroke-width: 1.6; fill: none; }
+      .edge-amber { stroke: #d97706; stroke-width: 1.6; fill: none; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="6" y="6" width="908" height="436" rx="14" />
+
+  <!-- Layer 5: Above Wayland -->
+  <rect class="l5" x="24" y="22" width="872" height="62" rx="10" />
+  <rect class="pill-indigo" x="38" y="34" width="144" height="20" rx="10" />
+  <text class="pill-indigo-txt" x="48" y="48">5. ABOVE WAYLAND</text>
+  <text class="h" x="194" y="49">Toolkits &amp; optional GTK scroll shim</text>
+  <rect class="pill" x="774" y="34" width="108" height="20" rx="10" />
+  <text class="pill-txt" x="786" y="48">MIT · optional</text>
+  <text class="sub" x="38" y="72">Content rubber-banding, scroll chaining, CSS snap. Optional LD_PRELOAD shim fixes WebKitGTK / GTK 3; skips Gecko.</text>
+
+  <!-- Contract 4 <-> 5 -->
+  <line class="edge" x1="120" y1="114" x2="120" y2="92" />
+  <polygon points="120,84 115,94 125,94" fill="#475569" />
+  <text class="contract" x="136" y="104">Wayland contract: WL_POINTER_AXIS_SOURCE_FINGER · axis_stop · pointer-gesture-hold</text>
+
+  <!-- Layer 4: Runtime, trace, and compositor -->
+  <rect class="l4" x="24" y="116" width="872" height="74" rx="10" />
+  <rect class="pill" x="38" y="128" width="194" height="20" rx="10" />
+  <text class="pill-txt" x="48" y="142">4. COMPOSITOR &amp; RUNTIME</text>
+  <text class="h" x="244" y="143">Wayland compositor, linux runtime, trace &amp; Rust crates</text>
+  <rect class="pill" x="774" y="128" width="108" height="20" rx="10" />
+  <text class="pill-txt" x="794" y="142">MIT · seat</text>
+  <text class="sub" x="38" y="164">Compositor owns seat fds (logind/seatd), libinput muting, DRM VBlank, window focus, and modifier policy.</text>
+  <text class="sub" x="38" y="180">libtouchpadphysics-linux wraps evdev + timerfd + assist behind 1 epoll fd; libtouchpadphysics-trace writes .jsonl.</text>
+
+  <!-- Contract 2 <-> 4 (left) -->
+  <line class="edge-blue" x1="236" y1="190" x2="236" y2="218" />
+  <polygon points="236,226 231,216 241,216" fill="#2563eb" />
+  <line class="edge-blue" x1="252" y1="226" x2="252" y2="198" />
+  <polygon points="252,190 247,200 257,200" fill="#2563eb" />
+  <text class="contract" x="266" y="206">contacts + clocks</text>
+  <text class="contract" x="266" y="220">ordered event batches</text>
+
+  <!-- Contract 3 <-> 4 (right) -->
+  <line class="edge-teal" x1="654" y1="190" x2="654" y2="218" />
+  <polygon points="654,226 649,216 659,216" fill="#0d9488" />
+  <line class="edge-teal" x1="670" y1="226" x2="670" y2="198" />
+  <polygon points="670,190 665,200 675,200" fill="#0d9488" />
+  <text class="contract" x="684" y="206">telemetry demand</text>
+  <text class="contract" x="684" y="220">ellipses + eventfd</text>
+
+  <!-- Layer 2: Core physics (left) -->
+  <rect class="l2" x="24" y="228" width="442" height="104" rx="10" />
+  <rect class="pill-blue" x="38" y="240" width="116" height="20" rx="10" />
+  <text class="pill-blue-txt" x="46" y="254">2. CORE PHYSICS</text>
+  <text class="h-blue" x="164" y="255">libtouchpadphysics.so</text>
+  <rect class="pill-blue" x="338" y="240" width="116" height="20" rx="10" />
+  <text class="pill-blue-txt" x="346" y="254">MIT · 0 syscalls</text>
+  <text class="sub-dark" x="38" y="278">VSync lookback resampler and 7-FSM physics pipeline.</text>
+  <text class="sub" x="38" y="296">Pure C11 Type B evdev decoder and 64-slot pull log ring.</text>
+  <text class="sub" x="38" y="314">Links only -lm. No files, threads, stdio, or ambient clocks.</text>
+
+  <!-- Layer 3: Beside evdev (right) -->
+  <rect class="l3" x="486" y="228" width="410" height="104" rx="10" />
+  <rect class="pill-teal" x="500" y="240" width="132" height="20" rx="10" />
+  <text class="pill-teal-txt" x="510" y="254">3. BESIDE EVDEV</text>
+  <text class="h-teal" x="642" y="255">hardware assist</text>
+  <rect class="pill-teal" x="766" y="240" width="116" height="20" rx="10" />
+  <text class="pill-teal-txt" x="774" y="254">MIT · uaccess</text>
+  <text class="sub-dark" x="500" y="278">Optional capacitance heatmaps over hidraw worker.</text>
+  <text class="sub" x="500" y="296">2D watershed + PCA, p95 latency, firmware deadband.</text>
+  <text class="sub" x="500" y="314">Reports physical geometry, never vendor palm booleans.</text>
+
+  <!-- Contract 1 -> 2 & 3 -->
+  <line class="edge-amber" x1="244" y1="362" x2="244" y2="340" />
+  <polygon points="244,332 239,342 249,342" fill="#d97706" />
+  <text class="contract" x="260" y="352">evdev counts (x_counts, y_counts)</text>
+
+  <line class="edge-amber" x1="654" y1="362" x2="654" y2="340" />
+  <polygon points="654,332 649,342 659,342" fill="#d97706" />
+  <text class="contract" x="670" y="352">advisory flock on shared hidraw</text>
+
+  <!-- Layer 1: Below evdev -->
+  <rect class="l1" x="24" y="364" width="872" height="62" rx="10" />
+  <rect class="pill-amber" x="38" y="376" width="132" height="20" rx="10" />
+  <text class="pill-amber-txt" x="48" y="390">1. BELOW EVDEV</text>
+  <text class="h-amber" x="182" y="391">Optional kernel HID-BPF firmware unlock</text>
+  <rect class="pill-amber" x="726" y="376" width="156" height="20" rx="10" />
+  <text class="pill-amber-txt" x="736" y="390">GPL-2.0 · root/bpffs</text>
+  <text class="sub" x="38" y="414">Unlocks native 96 cpi on PixArt PIXA3854 with zero extra I2C traffic. Core stays unaware and bypasses coarse smoothing automatically.</text>
+</svg>
