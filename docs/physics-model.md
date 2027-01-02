@@ -59,6 +59,8 @@ Classification runs in three passes using **raw** (unsmoothed) coordinates so sm
 
 ### Per-contact quantization-box constant-velocity observer
 
+![Quantization-box smoothing on coarse sensors](images/quantization-box.svg)
+
 Coarse I2C sensors such as `12 counts/mm` touchpads (`0.083 mm` step size) report slow finger travel as alternating zero-motion frames and discrete integer jumps. An earlier design placed a One-Euro filter on the two-finger scroll centroid in FSM 4, which left single-finger pointer gain pumping, multi-finger drag jitter, and swipe jitter unaddressed. Moving the smoother into FSM 1 solved all four modes at once.
 
 * **Activation:** Enabled independently per axis whenever `step_mm = dim_mm / counts > smooth.min_step_mm` (`0.025 mm`) and `smooth.min_cutoff_hz > 0.0`. Fine sensors (`100 counts/mm` macOS pads or `96 cpi` HID-BPF-unlocked PixArt pads) bypass the smoother bit-for-bit.
@@ -70,6 +72,8 @@ Coarse I2C sensors such as `12 counts/mm` touchpads (`0.083 mm` step size) repor
 ---
 
 ## 3. FSM 2: Mode router and two-finger span guard
+
+![Pair span guard](images/pair-span-guard.svg)
 
 FSM 2 routes eligible contacts into `IDLE`, `POINTER`, `TWO_FINGER`, `EDGE_SCROLL`, `GESTURE` (3+ fingers), or `MULTIFINGER_DRAG`. Two ordering dependencies govern routing:
 
@@ -93,6 +97,8 @@ FSM 3 has four explicit states (`IDLE`, `TOUCHDOWN_LOCKED`, `CLICK_LOCKED`, `TRA
 * **Sub-ms burst accumulation:** Frames separated by `dt_s < 1 ms` return early without advancing `prev_hw_ns` or `prev_pos_mm`, preventing noise spikes from back-to-back timestamps.
 * **Acceleration curve (`tpp_curve_t`) vs. flat gain:** `TPP_ACCEL_ADAPTIVE` evaluates one `C^1`-continuous three-segment curve (cubic/quadratic/linear polynomial for low speed, matched tangent line for medium travel, and matched square-root taper at high speed, capped at `max_gain`). `TPP_ACCEL_FLAT` applies a constant speed-independent gain. Both profiles share the per-axis direction-reversal cushion (`reversal_cushion_mm`).
 
+![Smooth three-segment acceleration curve vs flat linear gain](images/accel-curve.svg)
+
 ---
 
 ## 5. FSM 4: Unified scroll, pinch/rotate, edge scroll, and momentum
@@ -105,6 +111,8 @@ Making these states mutually exclusive in a single tagged union guarantees that 
 
 ### Hold classification and bezel quarantine
 
+![Bezel holdoff (bezel quarantine)](images/bezel-holdoff.svg)
+
 * **Bezel quarantine (`classify_bezel_quarantine`):** Extends the two-finger holdoff from `16 ms` to `bezel_holdoff_s` (`122 ms`) when either finger lands inside the top (`1.9 mm`) or side (`0.8 mm`) bezel strip, when both fingers land inside the bottom (`1.0 mm`) strip, or when a fast upward entry sweeps onto the pad from across the bottom bezel (`min_birth_y_mm <= 1.4 mm`, back-projected origin `<= 1.35 mm` over `14 ms`, upward entry speed `>= 21 mm/s`).
 * **Parallel vs. pinch/rotate classification (`classify_two_finger_hold`):** Compares centroid translation `trans_mm` against relative finger deformation `rel_mm = |dp1 - dp0|`:
   * **Pinch unlocks** when `(!scroll_allowed || rel_mm > 1.5 * trans_mm)`, finger separation is at least `5.0 mm`, and either radial distance changes by at least `2.0 mm` or chord angle rotates by at least `12 deg` with `>= 3.5 mm` arc travel (and opposing or anchored vectors `dp0 . dp1 <= 0` when scroll is also allowed).
@@ -113,6 +121,8 @@ Making these states mutually exclusive in a single tagged union guarantees that 
   * When two fingers enter `TWO_FINGER`, FSM 4 marks both contact IDs `TWO_FINGER_LOCKED_OUT` in FSM 1 so lifting one finger slightly before the other never jumps the cursor.
 
 ### Active scroll smoothing and gain
+
+![Lag-compensated scroll smoothing for stick-slip friction](images/stick-slip-smoothing.svg)
 
 * **Velocity-feedforward stick-slip smoother (`scroll_friction_step`, `scroll_friction_smooth_tau_s = 0.035 s`):**
   * Setting `scroll_friction_smooth_tau_s = 0.0` bypasses the filter bit-for-bit.

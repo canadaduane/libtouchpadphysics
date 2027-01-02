@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 260" width="720" height="260" role="img" aria-labelledby="title desc">
+  <title id="title">Bezel holdoff (bezel quarantine)</title>
+  <desc id="desc">Touchpad bezel holdoff strips around top (1.9 mm), side (0.8 mm), and bottom (1.0 mm, both fingers) edges plus upward sweep quarantine extending two-finger holdoff from 16 ms to 122 ms.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .panel { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.5; }
+      .pad { fill: #ffffff; stroke: #334155; stroke-width: 2; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #475569; }
+      .lbl { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #334155; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #1e293b; }
+
+    </style>
+  </defs>
+  <rect class="bg" x="5" y="5" width="710" height="250" rx="12" />
+
+  <!-- Pad: x=36..396 (360px), y=44..226 (182px) -->
+  <text class="lbl" x="150" y="34">Keyboard / spacebar edge</text>
+  <rect class="pad" x="36" y="44" width="360" height="182" rx="10" />
+
+  <!-- Top bezel (1.9 mm) -->
+  <rect x="38" y="46" width="356" height="20" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.2" />
+  <text class="lbl" x="148" y="60" style="fill:#92400e">Top bezel (1.9 mm)</text>
+
+  <!-- Left & right side bezels (0.8 mm) -->
+  <rect x="38" y="68" width="14" height="138" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.1" />
+  <rect x="380" y="68" width="14" height="138" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.1" />
+
+  <!-- Bottom bezel (1.0 mm, both fingers) -->
+  <rect x="38" y="208" width="356" height="16" rx="4" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.2" />
+  <text class="lbl" x="56" y="220" style="fill:#92400e">Bottom bezel (1.0 mm, both fingers)</text>
+
+  <!-- Interior safe area -->
+  <rect x="112" y="88" width="196" height="44" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.2" />
+  <text class="lbl" x="134" y="107" style="fill:#065f46">Interior touchdown</text>
+  <text class="sub" x="134" y="123">Normal 16 ms scroll holdoff</text>
+
+  <!-- Upward bottom-edge sweep arrow (clear of bottom text) -->
+  <line x1="336" y1="242" x2="336" y2="174" stroke="#d97706" stroke-width="2.4" />
+  <polygon points="336,166 331,176 341,176" fill="#d97706" />
+  <rect x="172" y="166" width="152" height="32" rx="6" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.2" />
+  <text class="lbl" x="182" y="180" style="fill:#92400e">Fast upward sweep</text>
+  <text class="sub" x="182" y="193">across bottom edge</text>
+
+  <!-- Right explanation card -->
+  <rect class="panel" x="424" y="44" width="272" height="182" rx="10" />
+  <text class="h" x="440" y="70">Bezel holdoff: 122 ms</text>
+  <line x1="440" y1="80" x2="680" y2="80" stroke="#e2e8f0" stroke-width="1" />
+  <text class="sub" x="440" y="102">Triggers when two fingers land in:</text>
+  <text class="sub" x="440" y="122">• Top (1.9 mm) or side (0.8 mm) strip</text>
+  <text class="sub" x="440" y="140">• Bottom strip (1.0 mm, both fingers)</text>
+  <text class="sub" x="440" y="158">• Fast upward entry from bottom lip</text>
+  <text class="sub" x="440" y="186">If fingers lift or stay still during the</text>
+  <text class="sub" x="440" y="203">122 ms wait, no accidental scroll starts.</text>
+
+</svg>

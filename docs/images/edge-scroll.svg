@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 240" width="720" height="240" role="img" aria-labelledby="title desc">
+  <title id="title">Right-edge vertical scrolling</title>
+  <desc id="desc">Single-finger vertical scroll strip along the right edge (min 7 mm or 15% of pad width) with leftward escape into normal pointer movement before scrolling unlocks.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .panel { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.5; }
+      .pad { fill: #ffffff; stroke: #334155; stroke-width: 2; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #475569; }
+      .lbl { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #334155; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #1e293b; }
+
+    </style>
+  </defs>
+  <rect class="bg" x="5" y="5" width="710" height="230" rx="12" />
+
+  <rect class="pad" x="36" y="28" width="380" height="184" rx="10" />
+
+  <!-- Right edge strip -->
+  <rect x="352" y="30" width="62" height="180" rx="6" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.75" />
+
+  <!-- Vertical scroll arrows inside strip -->
+  <line x1="383" y1="64" x2="383" y2="176" stroke="#0d9488" stroke-width="2.4" />
+  <polygon points="383,54 377,66 389,66" fill="#0d9488" />
+  <polygon points="383,186 377,174 389,174" fill="#0d9488" />
+  <circle cx="383" cy="120" r="10" fill="#ccfbf1" stroke="#0d9488" stroke-width="2" />
+
+  <!-- Leftward escape arrow -->
+  <line x1="370" y1="120" x2="274" y2="120" stroke="#2563eb" stroke-width="2.2" stroke-dasharray="4 3" />
+  <polygon points="266,120 276,115 276,125" fill="#2563eb" />
+  <rect x="92" y="96" width="166" height="48" rx="8" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.2" />
+  <text class="lbl" x="104" y="116" style="fill:#1e3a8a">Slide left to escape</text>
+  <text class="sub" x="104" y="133">Switches to pointer mode</text>
+
+  <!-- Right explanation card -->
+  <rect class="panel" x="444" y="28" width="252" height="184" rx="10" />
+  <text class="h" x="460" y="54">Right-edge scroll strip</text>
+  <line x1="460" y1="64" x2="680" y2="64" stroke="#e2e8f0" stroke-width="1" />
+  <text class="mono" x="460" y="86">TPP_SCROLL_EDGE</text>
+  <text class="sub" x="460" y="110">Strip width is the smaller of</text>
+  <text class="sub" x="460" y="127">7 mm or 15% of pad width.</text>
+  <text class="sub" x="460" y="155">Shares the scroll acceleration</text>
+  <text class="sub" x="460" y="172">curve and inertial momentum</text>
+  <text class="sub" x="460" y="189">with two-finger scrolling.</text>
+
+</svg>

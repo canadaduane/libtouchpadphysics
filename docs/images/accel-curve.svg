@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 330" width="920" height="330" role="img" aria-labelledby="title desc">
+  <title id="title">Smooth three-segment acceleration curve vs flat linear gain</title>
+  <desc id="desc">Plot of output gain versus finger speed showing the three C1-continuous segments of the adaptive acceleration curve (polynomial precision ramp, straight tangent line, and square-root high-speed taper) with matched slopes at both join points, contrasted with flat constant gain.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #475569; }
+      .lbl-blue { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 700; fill: #1d4ed8; }
+      .lbl-teal { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 700; fill: #0f766e; }
+      .lbl-indigo { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 700; fill: #4338ca; }
+      .lbl-slate { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #475569; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #334155; }
+      .axis { stroke: #64748b; stroke-width: 1.75; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="6" y="6" width="908" height="318" rx="14" />
+  <rect x="22" y="22" width="876" height="286" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5" />
+
+  <text class="h" x="40" y="48">Smooth three-segment acceleration curve (C1-continuous joins)</text>
+  <text class="sub" x="40" y="66">Value and slope match at both joins so cursor and scroll speed never jump abruptly</text>
+
+  <rect x="76" y="78" width="152.4" height="184" fill="#eff6ff" fill-opacity="0.55" />
+  <rect x="228.4" y="78" width="217.8" height="184" fill="#f0fdfa" fill-opacity="0.55" />
+  <rect x="446.2" y="78" width="413.8" height="184" fill="#eef2ff" fill-opacity="0.55" />
+
+  <line x1="228.4" y1="78" x2="228.4" y2="262" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="4 3" />
+  <line x1="446.2" y1="78" x2="446.2" y2="262" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="4 3" />
+
+  <line class="axis" x1="76" y1="76" x2="76" y2="262" />
+  <polygon points="76,70 72,79 80,79" fill="#64748b" />
+  <line class="axis" x1="76" y1="262" x2="866" y2="262" />
+  <polygon points="872,262 863,258 863,266" fill="#64748b" />
+
+  <text class="lbl-slate" x="38" y="172">Gain</text>
+  <text class="lbl-slate" x="424" y="294">Finger speed (mm/s)</text>
+  <text class="mono" x="214.4" y="278">tlin</text>
+  <text class="mono" x="428.2" y="278">troot</text>
+
+  <line x1="76" y1="221.1" x2="858" y2="221.1" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 4" />
+  <text class="lbl-slate" x="676" y="213.1">TPP_ACCEL_FLAT (constant gain)</text>
+
+  <polyline points="76.0,256.9 79.8,256.7 83.6,256.5 87.4,256.3 91.2,256.1 95.1,255.8 98.9,255.5 102.7,255.2 106.5,254.9 110.3,254.5 114.1,254.1 117.9,253.7 121.7,253.2 125.5,252.8 129.4,252.3 133.2,251.8 137.0,251.2 140.8,250.7 144.6,250.1 148.4,249.5 152.2,248.8 156.0,248.1 159.8,247.5 163.7,246.7 167.5,246.0 171.3,245.2 175.1,244.4 178.9,243.6 182.7,242.8 186.5,241.9 190.3,241.0 194.1,240.1 198.0,239.2 201.8,238.2 205.6,237.2 209.4,236.2 213.2,235.1 217.0,234.1 220.8,233.0 224.6,231.9 228.4,230.7" fill="none" stroke="#2563eb" stroke-width="3.2" stroke-linecap="round" />
+  <polyline points="228.4,230.7 233.9,229.1 239.3,227.4 244.8,225.8 250.2,224.1 255.7,222.5 261.1,220.8 266.6,219.2 272.0,217.5 277.4,215.9 282.9,214.2 288.3,212.6 293.8,210.9 299.2,209.3 304.7,207.6 310.1,206.0 315.6,204.3 321.0,202.7 326.4,201.0 331.9,199.4 337.3,197.7 342.8,196.1 348.2,194.4 353.7,192.8 359.1,191.1 364.6,189.5 370.0,187.8 375.4,186.2 380.9,184.5 386.3,182.9 391.8,181.2 397.2,179.6 402.7,177.9 408.1,176.2 413.6,174.6 419.0,172.9 424.4,171.3 429.9,169.6 435.3,168.0 440.8,166.3 446.2,164.7" fill="none" stroke="#0d9488" stroke-width="3.2" stroke-linecap="round" />
+  <polyline points="446.2,164.7 453.1,162.7 460.0,160.7 466.9,158.8 473.8,157.0 480.7,155.2 487.6,153.5 494.5,151.8 501.4,150.2 508.3,148.6 515.2,147.1 522.1,145.6 529.0,144.1 535.9,142.7 542.8,141.3 549.7,139.9 556.6,138.5 563.5,137.2 570.4,135.9 577.3,134.6 584.1,133.3 591.0,132.1 597.9,130.9 604.8,129.6 611.7,128.5 618.6,127.3 625.5,126.1 632.4,125.0 639.3,123.9 646.2,122.7 653.1,121.6 660.0,120.6 666.9,119.5 673.8,118.4 680.7,117.4 687.6,116.3 694.5,115.3 701.4,114.3 708.3,113.3 715.2,112.3 722.1,111.3 729.0,110.3 735.9,109.4 742.8,108.4 749.7,107.5 756.6,106.5 763.5,105.6 770.3,104.7 777.2,103.7 784.1,102.8 791.0,101.9 797.9,101.0 804.8,100.2 811.7,99.3 818.6,98.4 825.5,97.5 832.4,96.7 839.3,95.8 846.2,95.0 853.1,94.1 860.0,93.3" fill="none" stroke="#4f46e5" stroke-width="3.2" stroke-linecap="round" />
+
+  <circle cx="228.4" cy="230.7" r="5.5" fill="#ffffff" stroke="#0f172a" stroke-width="2.2" />
+  <circle cx="446.2" cy="164.7" r="5.5" fill="#ffffff" stroke="#0f172a" stroke-width="2.2" />
+
+  <text class="lbl-blue" x="88" y="100">1. Polynomial ramp</text>
+  <text class="sub" x="88" y="116">Slow precision</text>
+
+  <text class="lbl-teal" x="250.4" y="100">2. Tangent line</text>
+  <text class="sub" x="250.4" y="116">Normal travel</text>
+
+  <text class="lbl-indigo" x="474.2" y="100">3. Square-root taper</text>
+  <text class="sub" x="474.2" y="116">Controlled fast flicks</text>
+</svg>

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 240" width="720" height="240" role="img" aria-labelledby="title desc">
+  <title id="title">Weighted ellipse fit</title>
+  <desc id="desc">A segmented capacitance blob on an electrode grid with its intensity-weighted center, major axis length (major_mm), minor axis width (minor_mm), and orientation angle.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .panel { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.5; }
+      .pad { fill: #ffffff; stroke: #334155; stroke-width: 2; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #475569; }
+      .lbl { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; fill: #334155; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #1e293b; }
+
+    </style>
+  </defs>
+  <rect class="bg" x="5" y="5" width="710" height="230" rx="12" />
+
+  <g transform="translate(26,24)">
+    <rect x="0" y="0" width="320" height="192" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" rx="8" />
+    <!-- Active cells -->
+    <rect x="64" y="48" width="32" height="24" fill="#fca5a5" />
+    <rect x="96" y="48" width="32" height="24" fill="#f87171" />
+    <rect x="128" y="48" width="32" height="24" fill="#ef4444" />
+    <rect x="160" y="48" width="32" height="24" fill="#f87171" />
+    <rect x="64" y="72" width="32" height="24" fill="#ef4444" />
+    <rect x="96" y="72" width="32" height="24" fill="#dc2626" />
+    <rect x="128" y="72" width="32" height="24" fill="#dc2626" />
+    <rect x="160" y="72" width="32" height="24" fill="#ef4444" />
+    <rect x="192" y="72" width="32" height="24" fill="#f87171" />
+    <rect x="224" y="72" width="32" height="24" fill="#fecaca" />
+    <rect x="96" y="96" width="32" height="24" fill="#f87171" />
+    <rect x="128" y="96" width="32" height="24" fill="#ef4444" />
+    <rect x="160" y="96" width="32" height="24" fill="#dc2626" />
+    <rect x="192" y="96" width="32" height="24" fill="#ef4444" />
+    <rect x="224" y="96" width="32" height="24" fill="#fca5a5" />
+    <rect x="160" y="120" width="32" height="24" fill="#fca5a5" />
+    <rect x="192" y="120" width="32" height="24" fill="#f87171" />
+    <rect x="224" y="120" width="32" height="24" fill="#fecaca" />
+
+    <path d="M32 0v192 M64 0v192 M96 0v192 M128 0v192 M160 0v192 M192 0v192 M224 0v192 M256 0v192 M288 0v192 M0 24h320 M0 48h320 M0 72h320 M0 96h320 M0 120h320 M0 144h320 M0 168h320" stroke="#cbd5e1" stroke-width="0.8" />
+
+    <!-- Horizontal reference for orientation angle -->
+    <line x1="160.0" y1="96.0" x2="252.0" y2="96.0" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 3" />
+
+    <!-- Fitted ellipse + axes -->
+    <polygon points="260.0,124.7 258.5,128.2 256.3,131.6 253.4,134.6 249.8,137.4 245.5,139.9 240.5,142.0 234.9,143.7 228.8,145.1 222.1,146.2 215.0,146.8 207.4,147.1 199.5,147.0 191.3,146.4 182.8,145.5 174.2,144.3 165.4,142.6 156.6,140.6 147.9,138.3 139.2,135.6 130.7,132.7 122.4,129.4 114.4,125.9 106.8,122.2 99.5,118.3 92.7,114.2 86.4,110.0 80.7,105.6 75.6,101.2 71.2,96.8 67.4,92.3 64.3,87.9 61.9,83.5 60.3,79.3 59.4,75.1 59.4,71.1 60.0,67.3 61.5,63.8 63.7,60.4 66.6,57.4 70.2,54.6 74.5,52.1 79.5,50.0 85.1,48.3 91.2,46.9 97.9,45.8 105.0,45.2 112.6,44.9 120.5,45.0 128.7,45.6 137.2,46.5 145.8,47.7 154.6,49.4 163.4,51.4 172.1,53.7 180.8,56.4 189.3,59.3 197.6,62.6 205.6,66.1 213.2,69.8 220.5,73.7 227.3,77.8 233.6,82.0 239.3,86.4 244.4,90.8 248.8,95.2 252.6,99.7 255.7,104.1 258.1,108.5 259.7,112.7 260.6,116.9 260.6,120.9" fill="none" stroke="#991b1b" stroke-width="2.6" />
+    <line x1="65.8" y1="69.0" x2="254.2" y2="123.0" stroke="#0f172a" stroke-width="1.8" />
+    <line x1="171.0" y1="57.5" x2="149.0" y2="134.5" stroke="#2563eb" stroke-width="1.8" />
+    <circle cx="160.0" cy="96.0" r="4.5" fill="#0f172a" />
+
+    <rect x="10" y="14" width="90" height="20" rx="4" fill="#ffffff" stroke="#cbd5e1" />
+    <text class="mono" x="17" y="28">major_mm</text>
+    <rect x="218" y="14" width="92" height="20" rx="4" fill="#ffffff" stroke="#93c5fd" />
+    <text class="mono" x="225" y="28" style="fill:#1d4ed8">minor_mm</text>
+    <rect x="10" y="158" width="122" height="20" rx="4" fill="#ffffff" stroke="#cbd5e1" />
+    <text class="mono" x="17" y="172">orientation_rad</text>
+  </g>
+
+  <rect class="panel" x="372" y="24" width="324" height="192" rx="10" />
+  <text class="h" x="388" y="52">Physical ellipse from grid cells</text>
+  <line x1="388" y1="62" x2="680" y2="62" stroke="#e2e8f0" stroke-width="1" />
+  <text class="sub" x="388" y="86">Stronger cells carry more weight when</text>
+  <text class="sub" x="388" y="103">computing the center, length, width, and angle.</text>
+  <text class="sub" x="388" y="132">A cell-width adjustment (Sheppard correction)</text>
+  <text class="sub" x="388" y="149">accounts for electrode area so a small</text>
+  <text class="sub" x="388" y="166">single-cell fingertip does not shrink to 0 mm.</text>
+  <text class="mono" x="388" y="196" style="fill:#991b1b">Palm lock when major_mm &gt;= 22.0 mm</text>
+
+</svg>

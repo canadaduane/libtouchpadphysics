@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 276" width="920" height="276" role="img" aria-labelledby="title desc">
+  <title id="title">Hardware assist worker thread lifecycle and lock ordering</title>
+  <desc id="desc">Four-step worker I/O loop showing non-nested lock ordering: snapshot fd and session_gen under driver mutex with in_flight true; run blocking hidraw I/O and segmentation unlocked; commit under driver mutex only if state is RUNNING and session_gen matches; unlock and push diagnostic sinks under sinks mutex, signal eventfd once, then clear in_flight.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
+      .card { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; }
+      .card-free { fill: #f0fdfa; stroke: #0d9488; stroke-width: 1.75; }
+      .foot { fill: #f1f5f9; stroke: #cbd5e1; stroke-width: 1.25; }
+      .h { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .sub { font-family: system-ui, Helvetica, Arial, sans-serif; font-size: 11px; fill: #475569; }
+      .mono { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #1e293b; }
+      .pill-blue { fill: #dbeafe; }
+      .pill-blue-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #1d4ed8; }
+      .pill-green { fill: #d1fae5; }
+      .pill-green-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #065f46; }
+      .pill-teal { fill: #ccfbf1; }
+      .pill-teal-txt { font-family: Menlo, Consolas, monospace; font-size: 10px; font-weight: 700; fill: #0f766e; }
+      .edge { stroke: #475569; stroke-width: 1.8; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="5" y="5" width="910" height="266" rx="14" />
+
+  <!-- Step 1 -->
+  <rect class="card" x="20" y="22" width="198" height="176" rx="10" />
+  <text class="h" x="34" y="46">1. Snapshot state</text>
+  <rect class="pill-blue" x="34" y="56" width="128" height="20" rx="10" />
+  <text class="pill-blue-txt" x="44" y="70">driver mutex held</text>
+  <text class="sub" x="34" y="96">Check state == RUNNING.</text>
+  <text class="sub" x="34" y="114">Copy fd, geom, and:</text>
+  <text class="mono" x="34" y="132">gen = session_gen</text>
+  <text class="mono" x="34" y="148">in_flight = true</text>
+  <text class="sub" x="34" y="174">Unlock before any I/O.</text>
+
+  <!-- Step 2 -->
+  <rect class="card-free" x="248" y="22" width="198" height="176" rx="10" />
+  <text class="h" x="262" y="46">2. Blocking hidraw I/O</text>
+  <rect class="pill-green" x="262" y="56" width="102" height="20" rx="10" />
+  <text class="pill-green-txt" x="274" y="70">no lock held</text>
+  <text class="sub" x="262" y="96">Read capacitance grid</text>
+  <text class="sub" x="262" y="112">(zero-retry flock if shared).</text>
+  <text class="sub" x="262" y="134">Check frame plausibility,</text>
+  <text class="sub" x="262" y="150">run watershed + PCA.</text>
+  <text class="sub" x="262" y="174">Only uses snapshotted data.</text>
+
+  <!-- Step 3 -->
+  <rect class="card" x="476" y="22" width="198" height="176" rx="10" />
+  <text class="h" x="490" y="46">3. Generation check</text>
+  <rect class="pill-blue" x="490" y="56" width="128" height="20" rx="10" />
+  <text class="pill-blue-txt" x="500" y="70">driver mutex held</text>
+  <text class="sub" x="490" y="96">Commit results only if:</text>
+  <text class="mono" x="490" y="116">state == RUNNING &amp;&amp;</text>
+  <text class="mono" x="490" y="132">session_gen == gen</text>
+  <text class="sub" x="490" y="154">Otherwise discard stale read.</text>
+  <text class="sub" x="490" y="174">Unlock before pushing sinks.</text>
+
+  <!-- Step 4 -->
+  <rect class="card" x="704" y="22" width="196" height="176" rx="10" />
+  <text class="h" x="718" y="46">4. Sinks &amp; finish</text>
+  <rect class="pill-teal" x="718" y="56" width="114" height="20" rx="10" />
+  <text class="pill-teal-txt" x="728" y="70">sinks-&gt;mu only</text>
+  <text class="sub" x="718" y="96">Push logs &amp; raw frames</text>
+  <text class="sub" x="718" y="112">(driver mutex never nested).</text>
+  <text class="sub" x="718" y="134">Signal eventfd once.</text>
+  <text class="sub" x="718" y="156">Re-lock driver mutex:</text>
+  <text class="mono" x="718" y="174">in_flight = false; cv</text>
+
+  <!-- Arrows -->
+  <line class="edge" x1="218" y1="110" x2="240" y2="110" />
+  <polygon points="248,110 238,105 238,115" fill="#475569" />
+
+  <line class="edge" x1="446" y1="110" x2="468" y2="110" />
+  <polygon points="476,110 466,105 466,115" fill="#475569" />
+
+  <line class="edge" x1="674" y1="110" x2="696" y2="110" />
+  <polygon points="704,110 694,105 694,115" fill="#475569" />
+
+  <!-- Footer: pause() quiescence guarantee -->
+  <rect class="foot" x="20" y="214" width="880" height="42" rx="8" />
+  <text class="h" x="34" y="233" style="font-size:12px">Pause &amp; reset quiescence:</text>
+  <text class="sub" x="198" y="233">tpp_assist_pause() sets state = PAUSED, waits on cv until in_flight == false, bumps session_gen, and closes hidraw.</text>
+  <text class="sub" x="34" y="249">No in-flight I/O can ever write back into a paused, reset, or resumed session.</text>
+</svg>
