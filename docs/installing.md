@@ -94,7 +94,7 @@ sudo rm -f \
 ## 3. Optional desktop and hardware polish
 
 * **Framework 13 / PixArt `PIXA3854` palm rejection:** Follow [docs/hardware/pixart-pixa3854.md](hardware/pixart-pixa3854.md) for the copy-paste `udev` rule to enable raw capacitive palm and graze detection (which lets you turn off Disable While Typing).
-* **Framework 13 native `96 cpi` (`8x`) resolution unlock:** On Linux `6.12+`, install the optional standalone HID-BPF package in [contrib/hid-bpf/pixart-pixa3854-hires/](../contrib/hid-bpf/pixart-pixa3854-hires/README.md).
+* **Framework 13 native `96 steps/mm` (`8x`) resolution unlock:** On Linux `6.12+`, install the optional standalone HID-BPF package in [contrib/hid-bpf/pixart-pixa3854-hires/](../contrib/hid-bpf/pixart-pixa3854-hires/README.md).
 * **Browsers, Electron, and WebKitGTK apps:** See [app-recommendations.md](app-recommendations.md) for Chromium/Electron launch flags, Firefox settings, and the optional WebKitGTK / GTK 3 scroll shim.
 * **Logs and bug-report traces:** See [logging-and-tracing.md](logging-and-tracing.md) for `COSMIC_TOUCHPAD_LOG` and on-demand rolling `.jsonl` trace dumps.
 

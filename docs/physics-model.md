@@ -61,9 +61,9 @@ Classification runs in three passes using **raw** (unsmoothed) coordinates so sm
 
 ![Quantization-box smoothing on coarse sensors](images/quantization-box.svg)
 
-Coarse I2C sensors such as `12 counts/mm` touchpads (`0.083 mm` step size) report slow finger travel as alternating zero-motion frames and discrete integer jumps. An earlier design placed a One-Euro filter on the two-finger scroll centroid in FSM 4, which left single-finger pointer gain pumping, multi-finger drag jitter, and swipe jitter unaddressed. Moving the smoother into FSM 1 solved all four modes at once.
+Coarse I2C sensors such as `12 steps/mm` touchpads (`0.083 mm/step`) report slow finger travel as alternating zero-motion frames and discrete integer jumps. An earlier design placed a One-Euro filter on the two-finger scroll centroid in FSM 4, which left single-finger pointer gain pumping, multi-finger drag jitter, and swipe jitter unaddressed. Moving the smoother into FSM 1 solved all four modes at once.
 
-* **Activation:** Enabled independently per axis whenever `step_mm = dim_mm / counts > smooth.min_step_mm` (`0.025 mm`) and `smooth.min_cutoff_hz > 0.0`. Fine sensors (`100 counts/mm` macOS pads or `96 cpi` HID-BPF-unlocked PixArt pads) bypass the smoother bit-for-bit.
+* **Activation:** Enabled independently per axis whenever `step_mm = dim_mm / steps > smooth.min_step_mm` (`0.025 mm`) and `smooth.min_cutoff_hz > 0.0`. Fine sensors (`100 steps/mm` macOS pads or `96 steps/mm` HID-BPF-unlocked PixArt pads) bypass the smoother bit-for-bit.
 * **Phase-locked 2D cutoff:** Both axes share one `50 ms` 2D speed EMA that sets `cutoff_hz = min_cutoff_hz + cutoff_slope * speed_ema` (`3.0 Hz + 0.35 Hz/(mm/s)`), preventing X/Y phase skew on diagonal motion.
 * **Quantization-box dynamics:** Each raw coordinate defines the rounding interval `[raw - 0.5 * step_mm, raw + 0.5 * step_mm]`:
   * **Outside the box:** Runs an exact zero-order-hold (ZOH) step of a critically damped constant-velocity observer (`de/dt = -2 * omega * e + v`, `dv/dt = -omega^2 * e`), clamped within `±step_mm` of the raw coordinate.

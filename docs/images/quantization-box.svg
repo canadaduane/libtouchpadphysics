@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 260" width="720" height="260" role="img" aria-labelledby="title desc">
   <title id="title">Quantization-box smoothing on coarse sensors</title>
-  <desc id="desc">Raw 12 cpi integer jumps surrounded by their shaded half-step rounding corridor, with the smoothed trajectory gliding cleanly through the corridor and stopping flat with zero rebound.</desc>
+  <desc id="desc">Raw 12 steps/mm integer jumps surrounded by their shaded half-step rounding corridor, with the smoothed trajectory gliding cleanly through the corridor and stopping flat with zero rebound.</desc>
   <defs>
     <style>
       .bg { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; }
@@ -16,7 +16,7 @@
   <rect class="bg" x="5" y="5" width="710" height="250" rx="12" />
 
   <rect class="panel" x="18" y="18" width="684" height="224" rx="10" />
-  <text class="h" x="36" y="44">Quantization-box smoothing (12 cpi coarse sensor)</text>
+  <text class="h" x="36" y="44">Quantization-box smoothing (12 steps/mm coarse sensor)</text>
   <line x1="66" y1="62" x2="66" y2="206" stroke="#94a3b8" stroke-width="1.5" />
   <line x1="66" y1="206" x2="670" y2="206" stroke="#94a3b8" stroke-width="1.5" />
   <text class="sub" x="34" y="72">pos</text>
@@ -33,8 +33,8 @@
   <rect x="66" y="220" width="14" height="10" fill="#dbeafe" stroke="#93c5fd" />
   <text class="sub" x="86" y="229">+/-0.5 step rounding box</text>
   <line x1="252" y1="225" x2="274" y2="225" stroke="#94a3b8" stroke-width="2" />
-  <text class="sub" x="282" y="229">Raw 12 cpi jumps</text>
-  <line x1="414" y1="225" x2="436" y2="225" stroke="#2563eb" stroke-width="2.8" />
-  <text class="sub" x="444" y="229">Smoothed output</text>
+  <text class="sub" x="282" y="229">Raw 12 steps/mm jumps</text>
+  <line x1="450" y1="225" x2="472" y2="225" stroke="#2563eb" stroke-width="2.8" />
+  <text class="sub" x="480" y="229">Smoothed output</text>
 
 </svg>

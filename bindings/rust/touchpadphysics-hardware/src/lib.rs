@@ -851,8 +851,8 @@ mod tests {
             height_mm: 73.0,
             lookback_ns: 0,
             is_clickpad: true,
-            x_counts: 1337,
-            y_counts: 876,
+            x_steps: 1337,
+            y_steps: 876,
             firmware_deadband_mm: 0.0,
         };
         let err = HardwareAssist::probe_evdev("nonexistent_event999", dev, Some(opts))

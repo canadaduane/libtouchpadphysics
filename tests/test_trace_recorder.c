@@ -171,8 +171,8 @@ static void test_all_entry_types_jsonl_dump_and_failure(void) {
     meta.dev_info.width_mm = 111.4;
     meta.dev_info.height_mm = 73.0;
     meta.dev_info.is_clickpad = true;
-    meta.dev_info.x_counts = 1337U;
-    meta.dev_info.y_counts = 876U;
+    meta.dev_info.x_steps = 1337U;
+    meta.dev_info.y_steps = 876U;
     meta.dev_info.firmware_deadband_mm = 0.4;
     tpp_config_default(&meta.config);
     meta.has_heatmap_geom = true;
@@ -186,6 +186,7 @@ static void test_all_entry_types_jsonl_dump_and_failure(void) {
 
     /* Verify expected schema_version 1 lines and exact Rust-parity tpp_log.message. */
     TPP_CHECK(strstr(sink.data, "\"type\":\"session_meta\",\"schema_version\":1") != NULL);
+    TPP_CHECK(strstr(sink.data, "\"x_steps\":1337,\"y_steps\":876") != NULL);
     TPP_CHECK(strstr(sink.data, "PIXA \\\"Quoted\\\" \\\\ Touchpad") != NULL);
     TPP_CHECK(strstr(sink.data, "\"type\":\"evdev_frame\"") != NULL);
     TPP_CHECK(strstr(sink.data, "\"type\":\"typing\"") != NULL);

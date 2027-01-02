@@ -2021,13 +2021,13 @@ typedef struct {
     double mean_jitter;
 } coarse_glide_metrics_t;
 
-static double quantize_mm(double v_mm, double cpi) {
-    return floor(v_mm * cpi + 0.5) / cpi;
+static double quantize_mm(double v_mm, double steps_per_mm) {
+    return floor(v_mm * steps_per_mm + 0.5) / steps_per_mm;
 }
 
 static coarse_glide_metrics_t run_coarse_glide(coarse_glide_mode_t mode,
                                                double rate_hz,
-                                               double cpi,
+                                               double steps_per_mm,
                                                bool enable_smooth) {
     tpp_params_t params;
     TPP_CHECK(tpp_params_default(&params, sizeof(params)));
@@ -2037,7 +2037,7 @@ static coarse_glide_metrics_t run_coarse_glide(coarse_glide_mode_t mode,
 
     tpp_model_t m;
     tpp_model_init(&m, 111.42, 73.0, true, &params);
-    tpp_model_set_step_mm(&m, 1.0 / cpi, 1.0 / cpi);
+    tpp_model_set_step_mm(&m, 1.0 / steps_per_mm, 1.0 / steps_per_mm);
     if (mode == COARSE_GLIDE_DRAG_3F) {
         tpp_model_set_multifinger_drag(&m, TPP_MULTIFINGER_DRAG_3_FINGERS, 0.500, false);
     }
@@ -2064,18 +2064,18 @@ static coarse_glide_metrics_t run_coarse_glide(coarse_glide_mode_t mode,
         tpp_contact_t cs[3];
         int n_contacts = 0;
         if (mode == COARSE_GLIDE_SCROLL) {
-            double y_q = quantize_mm(20.0 + shift, cpi);
-            cs[0] = tpp_make_contact(1, st, quantize_mm(45.0, cpi), y_q, 0.0);
-            cs[1] = tpp_make_contact(2, st, quantize_mm(63.0, cpi), y_q, 0.0);
+            double y_q = quantize_mm(20.0 + shift, steps_per_mm);
+            cs[0] = tpp_make_contact(1, st, quantize_mm(45.0, steps_per_mm), y_q, 0.0);
+            cs[1] = tpp_make_contact(2, st, quantize_mm(63.0, steps_per_mm), y_q, 0.0);
             n_contacts = 2;
         } else if (mode == COARSE_GLIDE_POINTER) {
-            cs[0] = tpp_make_contact(1, st, quantize_mm(35.0 + shift, cpi), quantize_mm(36.0, cpi), 0.0);
+            cs[0] = tpp_make_contact(1, st, quantize_mm(35.0 + shift, steps_per_mm), quantize_mm(36.0, steps_per_mm), 0.0);
             n_contacts = 1;
         } else {
-            double y_q = quantize_mm(36.0, cpi);
-            cs[0] = tpp_make_contact(1, st, quantize_mm(30.0 + shift, cpi), y_q, 0.0);
-            cs[1] = tpp_make_contact(2, st, quantize_mm(46.0 + shift, cpi), y_q, 0.0);
-            cs[2] = tpp_make_contact(3, st, quantize_mm(62.0 + shift, cpi), y_q, 0.0);
+            double y_q = quantize_mm(36.0, steps_per_mm);
+            cs[0] = tpp_make_contact(1, st, quantize_mm(30.0 + shift, steps_per_mm), y_q, 0.0);
+            cs[1] = tpp_make_contact(2, st, quantize_mm(46.0 + shift, steps_per_mm), y_q, 0.0);
+            cs[2] = tpp_make_contact(3, st, quantize_mm(62.0 + shift, steps_per_mm), y_q, 0.0);
             n_contacts = 3;
         }
         tpp_model_output_t out = feed(&m, ts, ts, cs, n_contacts);
@@ -2101,7 +2101,7 @@ static coarse_glide_metrics_t run_coarse_glide(coarse_glide_mode_t mode,
 }
 
 static void test_coarse_scroll_smoothing_and_settle(void) {
-    /* 1. 12 counts/mm 2.0 mm/s glide at 60 Hz and 120 Hz emits zero drop frames,
+    /* 1. 12 steps/mm 2.0 mm/s glide at 60 Hz and 120 Hz emits zero drop frames,
      *    reduces frame-to-frame delta jitter vs unsmoothed, and preserves total travel.
      */
     coarse_glide_metrics_t raw60 = run_coarse_glide(COARSE_GLIDE_SCROLL, 60.0, 12.0, false);
@@ -2198,7 +2198,7 @@ static void test_coarse_scroll_smoothing_and_settle(void) {
 }
 
 static void test_coarse_scroll_smoothing_gating_and_flick_invariance(void) {
-    /* 1. 100 cpi (0.010 mm), 0.0 mm step, and smooth.min_cutoff_hz == 0.0 are bit-for-bit identical. */
+    /* 1. 100 steps/mm (0.010 mm), 0.0 mm step, and smooth.min_cutoff_hz == 0.0 are bit-for-bit identical. */
     tpp_params_t p_default;
     tpp_params_t p_off;
     TPP_CHECK(tpp_params_default(&p_default, sizeof(p_default)));
@@ -2274,7 +2274,7 @@ static void test_coarse_scroll_smoothing_gating_and_flick_invariance(void) {
     tpp_model_output_t o_next_z = feed(&m_zero_sub, t0 + 36000000ULL, t0 + 36000000ULL, &p2, 1);
     TPP_CHECK(o_next_a.ptr_dx_pt == o_next_z.ptr_dx_pt);
 
-    /* 2. Fast 60 mm/s flick: 100 cpi is bit-for-bit identical, 12 cpi stays within 2%. */
+    /* 2. Fast 60 mm/s flick: 100 steps/mm is bit-for-bit identical, 12 steps/mm stays within 2%. */
     tpp_model_t m_flick_raw, m_flick_fine, m_flick_sm;
     tpp_model_init(&m_flick_raw, 111.42, 73.0, true, &p_default);
     tpp_model_init(&m_flick_fine, 111.42, 73.0, true, &p_default);
@@ -2311,7 +2311,7 @@ static void test_coarse_scroll_smoothing_gating_and_flick_invariance(void) {
 }
 
 static void test_coarse_pointer_and_multifinger_smoothing(void) {
-    /* 1. 12 counts/mm 2.0 mm/s 1-finger pointer glide eliminates zero frames and gain pumping. */
+    /* 1. 12 steps/mm 2.0 mm/s 1-finger pointer glide eliminates zero frames and gain pumping. */
     coarse_glide_metrics_t ptr_raw60 = run_coarse_glide(COARSE_GLIDE_POINTER, 60.0, 12.0, false);
     coarse_glide_metrics_t ptr_sm60 = run_coarse_glide(COARSE_GLIDE_POINTER, 60.0, 12.0, true);
     coarse_glide_metrics_t ptr_sm120 = run_coarse_glide(COARSE_GLIDE_POINTER, 120.0, 12.0, true);
@@ -2355,7 +2355,7 @@ static void test_coarse_pointer_and_multifinger_smoothing(void) {
     }
     TPP_CHECK(settle_frame > 0 && settle_frame <= 15);
 
-    /* 3. Fine 100 cpi (0.010 mm) and smooth.min_cutoff_hz == 0.0 match step_mm == 0.0 bit-for-bit. */
+    /* 3. Fine 100 steps/mm (0.010 mm) and smooth.min_cutoff_hz == 0.0 match step_mm == 0.0 bit-for-bit. */
     tpp_params_t p_off;
     TPP_CHECK(tpp_params_default(&p_off, sizeof(p_off)));
     p_off.smooth.min_cutoff_hz = 0.0;
@@ -2545,7 +2545,7 @@ static void test_deadband_config_and_firmware_compensation(void) {
     s[1].state = TPP_CONTACT_TOUCHING;
     feed(&m, t0 + hold_t, t0 + hold_t, s, 2);
     TPP_CHECK(!tpp_model_scroll_active(&m)); /* 0.0 mm stays locked */
-    s[0].y_mm = 30.083; /* 1 count at 12 cpi >= 0.05 mm floor */
+    s[0].y_mm = 30.083; /* 1 step at 12 steps/mm >= 0.05 mm floor */
     s[1].y_mm = 30.083;
     feed(&m, t0 + hold_t + 8000000ULL, t0 + hold_t + 8000000ULL, s, 2);
     TPP_CHECK(tpp_model_scroll_active(&m));

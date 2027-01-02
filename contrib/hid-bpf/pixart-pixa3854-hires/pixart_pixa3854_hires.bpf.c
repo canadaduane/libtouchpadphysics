@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Kernel HID-BPF struct_ops program unlocking native 96 cpi (8x) on PixArt PIXA3854 (093A:0274).
+/* Kernel HID-BPF struct_ops program unlocking native 96 steps/mm (8x) on PixArt PIXA3854 (093A:0274).
  *
  * Requires Linux >= 6.12 with CONFIG_HID_BPF=y and BTF.
  *

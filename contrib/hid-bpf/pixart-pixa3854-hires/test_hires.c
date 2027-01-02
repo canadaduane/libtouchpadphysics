@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Host unit tests for PIXA3854 96 cpi HID-BPF descriptor patcher, ELF hid_id patcher,
+/* Host unit tests for PIXA3854 96 steps/mm HID-BPF descriptor patcher, ELF hid_id patcher,
  * sysfs/pin name parsers, and sync-state classifier (built with ASan + UBSan).
  */
 #define TPP_PIXART_HIRES_NO_MAIN

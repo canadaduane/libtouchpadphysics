@@ -27,8 +27,8 @@
 #define PIXART_HIRES_STOCK_X_MAX        1337U
 #define PIXART_HIRES_STOCK_Y_MAX        876U
 
-#define PIXART_HIRES_TARGET_WIDTH       10704U /* 8x stock (96 cpi) */
-#define PIXART_HIRES_TARGET_HEIGHT      7016U  /* 8x stock (96 cpi) */
+#define PIXART_HIRES_TARGET_WIDTH       10704U /* 8x stock (96 steps/mm) */
+#define PIXART_HIRES_TARGET_HEIGHT      7016U  /* 8x stock (96 steps/mm) */
 #define PIXART_HIRES_TARGET_X_MAX       10703U
 #define PIXART_HIRES_TARGET_Y_MAX       7015U
 

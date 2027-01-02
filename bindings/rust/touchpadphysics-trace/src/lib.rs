@@ -804,8 +804,8 @@ mod tests {
                 height_mm: 73.0,
                 lookback_ns: 0,
                 is_clickpad: true,
-                x_counts: 0,
-                y_counts: 0,
+                x_steps: 0,
+                y_steps: 0,
                 firmware_deadband_mm: 0.0,
             },
             config: Config::default(),
@@ -818,6 +818,7 @@ mod tests {
             .expect("dump succeeds");
         let text = String::from_utf8(buf).expect("valid UTF-8");
         assert!(text.contains("\"type\":\"session_meta\",\"schema_version\":1"));
+        assert!(text.contains("\"x_steps\":0,\"y_steps\":0"));
         assert!(text.contains(&format!("\"message\":\"{expected_display}\"")));
         assert!(text.contains("\"note\":\"thumb graze\""));
         assert_eq!(sanitize_note("  a\tb! "), Some("a b".to_string()));

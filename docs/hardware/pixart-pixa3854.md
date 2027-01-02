@@ -45,11 +45,11 @@ By default, `/dev/hidraw*` nodes are root-only (`0600`), so `libtouchpadphysics-
 
 ---
 
-## 2. Optional: unlock native `96 cpi` (`8x`) hardware resolution
+## 2. Optional: unlock native `96 steps/mm` (`8x`) hardware resolution
 
-Stock `PIXA3854` firmware downscales its native `96 counts/mm` tracking to `12 counts/mm` (`1338 x 877`). Core `libtouchpadphysics` already smooths `12 cpi` quantization automatically in software, so no kernel change is required.
+Stock `PIXA3854` firmware downscales its native `96 steps/mm` tracking to `12 steps/mm` (`1338 x 877`). Core `libtouchpadphysics` already smooths `12 steps/mm` quantization automatically in software, so no kernel change is required.
 
-If you run Linux `6.12+` with `CONFIG_HID_BPF=y`, the optional standalone GPL-2.0 package in [contrib/hid-bpf/pixart-pixa3854-hires/](../../contrib/hid-bpf/pixart-pixa3854-hires/README.md) unlocks native `96 cpi` (`10704 x 7016`, `0.0104 mm/count`) system-wide at full `141.7 Hz` with zero extra I2C traffic. Once active, core bypasses its coarse-sensor smoother automatically while `Report 0x41` capacitance palm assist and `0.40 mm` firmware deadband compensation continue working unchanged.
+If you run Linux `6.12+` with `CONFIG_HID_BPF=y`, the optional standalone GPL-2.0 package in [contrib/hid-bpf/pixart-pixa3854-hires/](../../contrib/hid-bpf/pixart-pixa3854-hires/README.md) unlocks native `96 steps/mm` (`10704 x 7016`, `0.0104 mm/step`) system-wide at full `141.7 Hz` with zero extra I2C traffic. Once active, core bypasses its coarse-sensor smoother automatically while `Report 0x41` capacitance palm assist and `0.40 mm` firmware deadband compensation continue working unchanged.
 
 ---
 

@@ -10,7 +10,7 @@ Think of it as **`libxkbcommon` for touchpads**. `libtouchpadphysics` is an MIT-
 - **One smooth inertial scroll across every Wayland app.** Works across GTK, Qt/KDE, Firefox, Chromium/Electron, Iced, Zed, and terminals. Touch down to catch a glide, hold `Ctrl` without accidental zoom explosions, or switch windows without momentum leaking across.
 - **Retire "Disable While Typing" aka DWT (play games with keyboard and touchpad together).** On Framework laptops (PixArt `PIXA3854`), optional hardware assist reads the touchpad's raw 2D capacitance grid over `hidraw` (pronounced HID-raw) and reliably cancels accidental palm grazes before a click ever fires. See [docs/hardware/pixart-pixa3854.md](docs/hardware/pixart-pixa3854.md).
 - **Three-finger (and four-finger) drag, plus full desktop settings parity.** Drag windows and select text with three fingers (clutching across lifts), alongside pinch/zoom/rotate, tap-to-click, tap-and-drag, drag-lock, clickfinger, button areas, edge scroll, and every standard COSMIC touchpad setting.
-- **Smooth on real Linux laptop hardware (plus `8x` resolution unlock on Framework 13).** Eliminates stop-start jitter on coarse `12 cpi` touchpads and stick-slip chatter on grippy glass automatically. An optional zero-kernel-patch HID-BPF unlock also enables native `96 cpi` on Framework 13 with zero extra bus traffic ([contrib/hid-bpf/](contrib/hid-bpf/pixart-pixa3854-hires/README.md)).
+- **Smooth on real Linux laptop hardware (plus `8x` resolution unlock on Framework 13).** Eliminates stop-start jitter on coarse `12 steps/mm` touchpads and stick-slip chatter on grippy glass automatically. An optional zero-kernel-patch HID-BPF unlock also enables native `96 steps/mm` on Framework 13 with zero extra bus traffic ([contrib/hid-bpf/](contrib/hid-bpf/pixart-pixa3854-hires/README.md)).
 - **Drop-in for Wayland compositors.** Claims only the touchpad behind one pollable `epoll` file descriptor (`libtouchpadphysics-linux`) while leaving mice, keyboards, trackpoints, and tablets untouched on `libinput`.
 
 ## Where to start
@@ -29,7 +29,7 @@ Think of it as **`libxkbcommon` for touchpads**. `libtouchpadphysics` is an MIT-
 | --- | --- |
 | **Wayland compositors** | Working today on the [COSMIC (`cosmic-comp`)](#try-it-on-cosmic-cosmic-comp) `touchpadphysics` branch (requires compiling from source), with integration underway in [RediWM](https://rediwm.redios.org/). Designed to drop into `mutter`, `kwin`, `wlroots`, or any Smithay compositor. |
 | **UI toolkits and browsers** | Native `1:1` scrolling on GTK 4, Qt, Iced, GPUI, and Wayland terminals. See [docs/app-recommendations.md](docs/app-recommendations.md) for Chromium/Electron flags, Firefox settings, and the optional [contrib/gtk-scroll-shim/](contrib/gtk-scroll-shim/README.md) preload shim for WebKitGTK and GTK 3. |
-| **Touchpad hardware** | Works with any standard Linux `evdev` touchpad. Raw capacitive palm rejection and optional `96 cpi` HID-BPF unlock currently support PixArt `PIXA3854` (`093A:0274`, Framework 13). |
+| **Touchpad hardware** | Works with any standard Linux `evdev` touchpad. Raw capacitive palm rejection and optional `96 steps/mm` HID-BPF unlock currently support PixArt `PIXA3854` (`093A:0274`, Framework 13). |
 
 ## Try it on COSMIC (`cosmic-comp`)
 
@@ -85,7 +85,7 @@ A fallback `Makefile` builds the core library without Meson. See [docs/composito
 * [docs/physics-model.md](docs/physics-model.md): Inside the resampler, state machines, signal-conditioning filters, and tuning API.
 * [docs/rationale.md](docs/rationale.md): Empirical evidence (`uinput`, Wayland `axis_source`, I2C sensor timing, stick-slip smoothing) and design tradeoffs.
 * [docs/hardware-assist.md](docs/hardware-assist.md): Shared capacitive hardware-assist architecture and vendor driver authoring guide.
-* [docs/hardware/pixart-pixa3854.md](docs/hardware/pixart-pixa3854.md): Framework 13 / PixArt `PIXA3854` `udev` setup, `96 cpi` unlock pointer, and controller notes.
+* [docs/hardware/pixart-pixa3854.md](docs/hardware/pixart-pixa3854.md): Framework 13 / PixArt `PIXA3854` `udev` setup, `96 steps/mm` unlock pointer, and controller notes.
 * [docs/logging-and-tracing.md](docs/logging-and-tracing.md): Decision logging (`COSMIC_TOUCHPAD_LOG`), rolling raw trace capture (`COSMIC_TOUCHPAD_TRACE`), and false-click diagnosis.
 * [docs/app-recommendations.md](docs/app-recommendations.md): Per-app scroll settings for Chromium, Electron, Firefox/Gecko, and WebKitGTK/GTK 3.
 * [docs/glossary.md](docs/glossary.md): Plain-English definitions for touchpad physics, signal processing, and Linux input terms.

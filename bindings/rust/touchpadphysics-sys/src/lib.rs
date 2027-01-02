@@ -240,8 +240,8 @@ pub struct tpp_device_info_t {
     pub lookback_ns: u64,
     pub is_clickpad: bool,
     pub reserved: [u8; 7],
-    pub x_counts: u32,
-    pub y_counts: u32,
+    pub x_steps: u32,
+    pub y_steps: u32,
     pub firmware_deadband_mm: f64,
 }
 
@@ -902,8 +902,8 @@ mod tests {
             rust_abi_field!(tpp_device_info_t, lookback_ns),
             rust_abi_field!(tpp_device_info_t, is_clickpad),
             rust_abi_field!(tpp_device_info_t, reserved),
-            rust_abi_field!(tpp_device_info_t, x_counts),
-            rust_abi_field!(tpp_device_info_t, y_counts),
+            rust_abi_field!(tpp_device_info_t, x_steps),
+            rust_abi_field!(tpp_device_info_t, y_steps),
             rust_abi_field!(tpp_device_info_t, firmware_deadband_mm),
             rust_abi_field!(tpp_config_t, pointer_scale),
             rust_abi_field!(tpp_config_t, scroll_scale),

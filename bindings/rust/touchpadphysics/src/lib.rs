@@ -118,7 +118,7 @@ pub use log::*;
 ///
 /// Both `width_mm` and `height_mm` must be finite and greater than zero. Setting `lookback_ns`
 /// to `0` applies [`DEFAULT_LOOKBACK_NS`]; non-zero values must not exceed [`MAX_LOOKBACK_NS`].
-/// `x_counts` and `y_counts` hold the logical axis spans (`max - min`) for coarse-sensor
+/// `x_steps` and `y_steps` hold the discrete axis spans (`max - min`) for coarse-sensor
 /// quantization smoothing; `0` disables smoothing on that axis.
 /// `firmware_deadband_mm` reports sensor MCU hysteresis in millimeters (`0.0` by default; valid
 /// range `[0.0, MAX_FIRMWARE_DEADBAND_MM]`).
@@ -128,8 +128,8 @@ pub struct DeviceInfo {
     pub height_mm: f64,
     pub lookback_ns: u64,
     pub is_clickpad: bool,
-    pub x_counts: u32,
-    pub y_counts: u32,
+    pub x_steps: u32,
+    pub y_steps: u32,
     pub firmware_deadband_mm: f64,
 }
 
@@ -151,8 +151,8 @@ impl From<DeviceInfo> for sys::tpp_device_info_t {
             lookback_ns: d.lookback_ns,
             is_clickpad: d.is_clickpad,
             reserved: [0; 7],
-            x_counts: d.x_counts,
-            y_counts: d.y_counts,
+            x_steps: d.x_steps,
+            y_steps: d.y_steps,
             firmware_deadband_mm: d.firmware_deadband_mm,
         }
     }
@@ -165,8 +165,8 @@ impl From<sys::tpp_device_info_t> for DeviceInfo {
             height_mm: d.height_mm,
             lookback_ns: d.lookback_ns,
             is_clickpad: d.is_clickpad,
-            x_counts: d.x_counts,
-            y_counts: d.y_counts,
+            x_steps: d.x_steps,
+            y_steps: d.y_steps,
             firmware_deadband_mm: d.firmware_deadband_mm,
         }
     }
@@ -1453,8 +1453,8 @@ mod tests {
             height_mm: 80.0,
             lookback_ns: 0,
             is_clickpad: true,
-            x_counts: 0,
-            y_counts: 0,
+            x_steps: 0,
+            y_steps: 0,
             firmware_deadband_mm: 0.0,
         }
     }
@@ -2199,8 +2199,8 @@ mod tests {
         let dev = caps.to_device_info();
         assert!((dev.width_mm - 120.0).abs() < 1e-6);
         assert!((dev.height_mm - 80.0).abs() < 1e-6);
-        assert_eq!(dev.x_counts, 1200);
-        assert_eq!(dev.y_counts, 800);
+        assert_eq!(dev.x_steps, 1200);
+        assert_eq!(dev.y_steps, 800);
 
         let offset_caps = EvdevCaps {
             x_min: -50,
@@ -2212,8 +2212,8 @@ mod tests {
             ..caps
         };
         let offset_dev = offset_caps.to_device_info();
-        assert_eq!(offset_dev.x_counts, 1337);
-        assert_eq!(offset_dev.y_counts, 876);
+        assert_eq!(offset_dev.x_steps, 1337);
+        assert_eq!(offset_dev.y_steps, 876);
 
         let mut dec = EvdevDecoder::new(caps, None).expect("valid decoder");
         let t = 1_000_000_000u64;
@@ -2287,8 +2287,8 @@ mod tests {
             height_mm: 75.0,
             lookback_ns: 0,
             is_clickpad: true,
-            x_counts: dev.x_counts,
-            y_counts: dev.y_counts,
+            x_steps: dev.x_steps,
+            y_steps: dev.y_steps,
             firmware_deadband_mm: 0.0,
         };
         let mut override_dec =

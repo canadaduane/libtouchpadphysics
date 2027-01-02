@@ -35,8 +35,8 @@ static const tpp_abi_field_t k_sys_abi_fields[] = {
     TPP_ABI_FIELD(tpp_device_info_t, lookback_ns),
     TPP_ABI_FIELD(tpp_device_info_t, is_clickpad),
     TPP_ABI_FIELD(tpp_device_info_t, reserved),
-    TPP_ABI_FIELD(tpp_device_info_t, x_counts),
-    TPP_ABI_FIELD(tpp_device_info_t, y_counts),
+    TPP_ABI_FIELD(tpp_device_info_t, x_steps),
+    TPP_ABI_FIELD(tpp_device_info_t, y_steps),
     TPP_ABI_FIELD(tpp_device_info_t, firmware_deadband_mm),
 
     TPP_ABI_FIELD(tpp_config_t, pointer_scale),

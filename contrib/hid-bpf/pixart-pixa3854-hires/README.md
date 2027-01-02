@@ -1,15 +1,15 @@
-# Optional PIXA3854 native 96 cpi (8x) HID-BPF unlock
+# Optional PIXA3854 native 96 steps/mm (8x) HID-BPF unlock
 
-PixArt `PIXA3854` (`PJP274`, `093A:0274`, Framework 13) touchpads report `12 counts/mm` (`1338 x 877` over `111.4 x 73.0 mm`) by default even though the controller tracks natively at `96 counts/mm` (`10704 x 7016`, `0.0104 mm/count`) at the full `141.7 Hz` scan rate with zero extra I2C traffic.
+PixArt `PIXA3854` (`PJP274`, `093A:0274`, Framework 13) touchpads report `12 steps/mm` (`1338 x 877` over `111.4 x 73.0 mm`) by default even though the controller tracks natively at `96 steps/mm` (`10704 x 7016`, `0.0104 mm/step`) at the full `141.7 Hz` scan rate with zero extra I2C traffic.
 
-This standalone package unlocks native `96 cpi` system-wide (greeter, `libinput`, and `libtouchpadphysics` sessions alike) using one kernel HID-BPF `struct_ops` program and one small loader binary:
+This standalone package unlocks native `96 steps/mm` system-wide (greeter, `libinput`, and `libtouchpadphysics` sessions alike) using one kernel HID-BPF `struct_ops` program and one small loader binary:
 
 - `pixart_pixa3854_hires.bpf.o` (GPL-2.0):
   1. Validates the `687`-byte `PIXA3854` report descriptor signature before patching all five finger X/Y Logical Maximum items in place (`1337` to `10703`, `876` to `7015`), keeping Physical Maximum (`111.4 x 73.0 mm`) unchanged.
   2. Hooks kernel-originated (`source == 0`) Feature Report `0x06` (`mt_set_input_mode`, Windows Precision Touchpad mode `0x03`) on probe, reconnect, and `s2idle` resume to write User Bank 2 `WIDTH=10704, HEIGHT=7016` with read-back verification. No background daemon or `systemd-sleep` script is required.
 - `tpp-pixart-hires`: small C11 CLI and `udev` helper that loads and pins the BPF link via `dlopen("libbpf.so.1")` (zero `libbpf-dev`, `bpftool`, or kernel header build dependencies), checks descriptor/RAM sync (`status`), and cleanly unpins and restores `1338 x 877` (`unload` / `uninstall`).
 
-Once `evdev` advertises `10703 x 7015` (`0.0104 mm/count <= 0.025 mm`), `libtouchpadphysics`'s per-contact coarse-sensor smoother bypasses itself automatically while PixArt `0.40 mm` firmware deadband compensation and `Report 0x41` capacitance palm assist keep working unchanged.
+Once `evdev` advertises `10703 x 7015` (`0.0104 mm/step <= 0.025 mm`), `libtouchpadphysics`'s per-contact coarse-sensor smoother bypasses itself automatically while PixArt `0.40 mm` firmware deadband compensation and `Report 0x41` capacitance palm assist keep working unchanged.
 
 ## Requirements
 
@@ -40,10 +40,10 @@ HID device: 0018:093A:0274.0002 (hid_id=2)
 BPF link:   pinned (/sys/fs/bpf/hid/tpp_pixart_pixa3854_hires_0002)
 evdev max:  10703 x 7015
 RAM dims:   10704 x 7016
-Status:     OK: 8x (96 cpi)
+Status:     OK: 8x (96 steps/mm)
 ```
 
-Verify across sleep/wake (`systemctl suspend`, then re-run `sudo ./tpp-pixart-hires status`). To revert cleanly to stock `12 cpi`:
+Verify across sleep/wake (`systemctl suspend`, then re-run `sudo ./tpp-pixart-hires status`). To revert cleanly to stock `12 steps/mm`:
 
 ```bash
 sudo ./tpp-pixart-hires unload

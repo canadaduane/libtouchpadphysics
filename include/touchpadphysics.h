@@ -43,9 +43,9 @@ typedef struct {
     double height_mm;            /* required > 0; tpp_engine_create returns NULL otherwise */
     uint64_t lookback_ns;        /* 0 => default 8,500,000 ns; valid [0, TPP_MAX_LOOKBACK_NS] */
     bool is_clickpad;           /* true on single-switch clickpads; uses click_method for physical clicks */
-    uint8_t reserved[7];         /* always 0; aligns x_counts to offset 32 */
-    uint32_t x_counts;           /* logical X axis span (max - min); 0 disables X quantization smoothing */
-    uint32_t y_counts;           /* logical Y axis span (max - min); 0 disables Y quantization smoothing */
+    uint8_t reserved[7];         /* always 0; aligns x_steps to offset 32 */
+    uint32_t x_steps;            /* discrete X axis steps (max - min); 0 disables X quantization smoothing */
+    uint32_t y_steps;            /* discrete Y axis steps (max - min); 0 disables Y quantization smoothing */
     double firmware_deadband_mm; /* sensor MCU hysteresis in mm (default 0.0; valid [0.0, TPP_MAX_FIRMWARE_DEADBAND_MM]) */
 } tpp_device_info_t;
 
@@ -497,8 +497,8 @@ _Static_assert(offsetof(tpp_device_info_t, height_mm) == 8, "tpp_device_info_t.h
 _Static_assert(offsetof(tpp_device_info_t, lookback_ns) == 16, "tpp_device_info_t.lookback_ns");
 _Static_assert(offsetof(tpp_device_info_t, is_clickpad) == 24, "tpp_device_info_t.is_clickpad");
 _Static_assert(offsetof(tpp_device_info_t, reserved) == 25, "tpp_device_info_t.reserved");
-_Static_assert(offsetof(tpp_device_info_t, x_counts) == 32, "tpp_device_info_t.x_counts");
-_Static_assert(offsetof(tpp_device_info_t, y_counts) == 36, "tpp_device_info_t.y_counts");
+_Static_assert(offsetof(tpp_device_info_t, x_steps) == 32, "tpp_device_info_t.x_steps");
+_Static_assert(offsetof(tpp_device_info_t, y_steps) == 36, "tpp_device_info_t.y_steps");
 _Static_assert(offsetof(tpp_device_info_t, firmware_deadband_mm) == 40, "tpp_device_info_t.firmware_deadband_mm");
 
 _Static_assert(sizeof(tpp_config_t) == 128, "tpp_config_t size");

@@ -10,6 +10,10 @@
 #include "touchpadphysics-tuning.h"
 #include "tpp_test.h"
 
+static double quantize_mm(double v_mm, double steps_per_mm) {
+    return floor(v_mm * steps_per_mm + 0.5) / steps_per_mm;
+}
+
 static tpp_engine_t *create_default_engine(bool is_clickpad, const tpp_config_t *cfg) {
     tpp_device_info_t dev;
     memset(&dev, 0, sizeof(dev));
@@ -1850,14 +1854,14 @@ static void test_fine_pointer_and_fine_scroll_physics_flags(void) {
         tpp_engine_destroy(eng_ref);
     }
 
-    /* 5. Coarse 12 cpi sensor + 60 Hz vs 144 Hz display parity under FINE_POINTER and FINE_SCROLL. */
+    /* 5. Coarse 12 steps/mm sensor + 60 Hz vs 144 Hz display parity under FINE_POINTER and FINE_SCROLL. */
     {
         tpp_device_info_t coarse_dev = {0};
         coarse_dev.width_mm = 111.4;
         coarse_dev.height_mm = 73.0;
         coarse_dev.is_clickpad = true;
-        coarse_dev.x_counts = 1337; /* ~12 counts/mm -> quantization smoother active */
-        coarse_dev.y_counts = 876;
+        coarse_dev.x_steps = 1337; /* ~12 steps/mm -> quantization smoother active */
+        coarse_dev.y_steps = 876;
 
         const uint64_t rates[2] = { 16666667ULL, 6944444ULL };
         double ptr_totals[2] = { 0.0, 0.0 };
@@ -1878,9 +1882,9 @@ static void test_fine_pointer_and_fine_scroll_physics_flags(void) {
             for (int k = 0; k < 24; k++) {
                 uint64_t ts = t0 + (uint64_t)k * sensor_dt;
                 tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
-                /* Quantize coordinates to 12 cpi grid to exercise coarse smoother. */
-                double qx = round((40.0 + (double)k * 0.25) * 12.0) / 12.0;
-                double qy = round((20.0 + (double)k * 0.35) * 12.0) / 12.0;
+                /* Quantize coordinates to 12 steps/mm grid to exercise coarse smoother. */
+                double qx = quantize_mm(40.0 + (double)k * 0.25, 12.0);
+                double qy = quantize_mm(20.0 + (double)k * 0.35, 12.0);
                 tpp_contact_t cp = tpp_make_contact(60, st, qx, 35.0, 0.6);
                 tpp_contact_t cs[2] = {
                     tpp_make_contact(61, st, 45.0, qy, 0.6),
@@ -2136,7 +2140,7 @@ static void test_tuning_params_validation_and_isolation(void) {
     tpp_engine_destroy(eng);
 
     /* 4. Post-reset firmware deadband compensation preserves 2f tap-to-right-click when
-     *    stationary (0.0 mm) while unlocking scroll on a single 12 cpi count (0.083 mm).
+     *    stationary (0.0 mm) while unlocking scroll on a single 12 steps/mm step (0.083 mm).
      */
     dev.firmware_deadband_mm = 0.40;
     tpp_config_default(&cfg);
@@ -3425,7 +3429,7 @@ static int run_coarse_vsync_glide(tpp_engine_t *eng,
                                   double *total_out) {
     const uint64_t sensor_dt = 7142857ULL; /* 140 Hz */
     const uint64_t vsync_dt = 16666667ULL; /* 60 Hz */
-    const double cpi = 12.0;
+    const double steps_per_mm = 12.0;
     const double speed_mm_s = 2.0;
 
     uint64_t next_s = t0;
@@ -3440,14 +3444,14 @@ static int run_coarse_vsync_glide(tpp_engine_t *eng,
             double elapsed_s = (double)(next_s - t0) / 1e9;
             tpp_contact_state_t st = (k == 0) ? TPP_CONTACT_MAKE_TOUCH : TPP_CONTACT_TOUCHING;
             if (pointer_mode) {
-                double x_q = floor((30.0 + speed_mm_s * elapsed_s) * cpi + 0.5) / cpi;
-                double y_q = floor(36.0 * cpi + 0.5) / cpi;
+                double x_q = quantize_mm(30.0 + speed_mm_s * elapsed_s, steps_per_mm);
+                double y_q = quantize_mm(36.0, steps_per_mm);
                 tpp_contact_t c = tpp_make_contact(1, st, x_q, y_q, 0.0);
                 tpp_push_contacts(eng, next_s, next_s, &c, 1);
             } else {
-                double y_q = floor((15.0 + speed_mm_s * elapsed_s) * cpi + 0.5) / cpi;
-                double x0_q = floor(45.0 * cpi + 0.5) / cpi;
-                double x1_q = floor(63.0 * cpi + 0.5) / cpi;
+                double y_q = quantize_mm(15.0 + speed_mm_s * elapsed_s, steps_per_mm);
+                double x0_q = quantize_mm(45.0, steps_per_mm);
+                double x1_q = quantize_mm(63.0, steps_per_mm);
                 tpp_contact_t cs[2] = {
                     tpp_make_contact(1, st, x0_q, y_q, 0.0),
                     tpp_make_contact(2, st, x1_q, y_q, 0.0),
@@ -3483,8 +3487,8 @@ static void test_coarse_sensor_vsync_continuity_and_reset(void) {
     dev.width_mm = 111.42;
     dev.height_mm = 73.0;
     dev.is_clickpad = true;
-    dev.x_counts = 1337;
-    dev.y_counts = 876;
+    dev.x_steps = 1337;
+    dev.y_steps = 876;
 
     tpp_engine_t *eng = tpp_engine_create(&dev, NULL);
     TPP_REQUIRE(eng != NULL);

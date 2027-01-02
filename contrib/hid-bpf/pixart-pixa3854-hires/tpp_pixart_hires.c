@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Standalone CLI and udev attach helper for optional PIXA3854 96 cpi (8x) HID-BPF unlock.
+/* Standalone CLI and udev attach helper for optional PIXA3854 96 steps/mm (8x) HID-BPF unlock.
  *
  * Uses dlopen("libbpf.so.1") at runtime so building requires zero libbpf-dev headers.
  * Subcommands: attach, unload, status, uninstall.
@@ -1107,7 +1107,7 @@ static int cmd_attach(const char *obj_path, const char *hid_dev_arg, bool force)
         goto out_obj;
     }
 
-    printf("Attached HID-BPF 8x (96 cpi) unlock to %s (evdev=%ux%u, RAM=%ux%u)\n",
+    printf("Attached HID-BPF 8x (96 steps/mm) unlock to %s (evdev=%ux%u, RAM=%ux%u)\n",
            hid_dev, snap.evdev_x_max, snap.evdev_y_max, snap.ram_width, snap.ram_height);
     rc = 0;
 
@@ -1152,10 +1152,10 @@ static int cmd_status(const char *hid_dev_arg) {
 
     switch (state) {
         case PIXART_HIRES_SYNC_8X:
-            printf("Status:     OK: 8x (96 cpi)\n");
+            printf("Status:     OK: 8x (96 steps/mm)\n");
             return 0;
         case PIXART_HIRES_SYNC_1X:
-            printf("Status:     OK: stock 1x (12 cpi)\n");
+            printf("Status:     OK: stock 1x (12 steps/mm)\n");
             return 0;
         case PIXART_HIRES_MISMATCH:
             printf("Status:     MISMATCH (descriptor and RAM are out of sync)\n");

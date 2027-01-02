@@ -42,17 +42,17 @@ typedef struct tpp_evdev_decoder tpp_evdev_decoder_t;
 typedef struct {
     int32_t x_min;
     int32_t x_max;
-    int32_t x_res;
+    int32_t x_res;               /* steps/mm (evdev input_absinfo.resolution; 0 if unknown) */
     int32_t y_min;
     int32_t y_max;
-    int32_t y_res;
+    int32_t y_res;               /* steps/mm (evdev input_absinfo.resolution; 0 if unknown) */
     int32_t num_slots;
     int32_t major_min;
     int32_t major_max;
-    int32_t major_res;
+    int32_t major_res;           /* steps/mm (0 if unknown) */
     int32_t minor_min;
     int32_t minor_max;
-    int32_t minor_res;
+    int32_t minor_res;           /* steps/mm (0 if unknown) */
     int32_t orientation_min;
     int32_t orientation_max;
     bool is_clickpad;

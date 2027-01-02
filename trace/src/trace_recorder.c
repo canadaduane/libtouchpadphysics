@@ -713,8 +713,8 @@ static void write_device_meta(json_writer_t *w, const tpp_trace_device_meta_t *d
     jw_f64(w, d->dev_info.height_mm);
     jw_fmt(w, ",\"lookback_ns\":%" PRIu64 ",\"is_clickpad\":", d->dev_info.lookback_ns);
     jw_bool(w, d->dev_info.is_clickpad);
-    jw_fmt(w, ",\"x_counts\":%" PRIu32 ",\"y_counts\":%" PRIu32 ",\"firmware_deadband_mm\":",
-           d->dev_info.x_counts, d->dev_info.y_counts);
+    jw_fmt(w, ",\"x_steps\":%" PRIu32 ",\"y_steps\":%" PRIu32 ",\"firmware_deadband_mm\":",
+           d->dev_info.x_steps, d->dev_info.y_steps);
     jw_f64(w, d->dev_info.firmware_deadband_mm);
     jw_cstr(w, "},\"config\":{\"pointer_scale\":");
     jw_f64(w, d->config.pointer_scale);

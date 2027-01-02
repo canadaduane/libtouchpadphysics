@@ -37,7 +37,7 @@ typedef struct {
 
 /* FSM 1: Per-contact quantization-box smoother for coarse sensors (inactive when step_mm <= min_step_mm). */
 typedef struct {
-    double min_step_mm;               /* physical count step above which smoothing activates (mm) */
+    double min_step_mm;               /* physical step size above which smoothing activates (mm) */
     double min_cutoff_hz;             /* base observer cutoff frequency in Hz (0 disables smoothing) */
     double cutoff_slope;              /* adaptive cutoff slope in Hz per (mm/s) */
 } tpp_smooth_params_t;

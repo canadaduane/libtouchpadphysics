@@ -113,7 +113,7 @@ Putting shared 2D heatmap segmentation, adaptive 20-sample latency tracking, and
 
 ## 7. Why add lag-compensated smoothing for stick-slip scroll friction?
 
-High-resolution touchpads (`0.01 mm/count`, such as macOS glass or `PIXA3854` unlocked to `96 cpi`) eliminate quantization stair-stepping, yet dry or high-friction fingers still show `5` to `15 Hz` stick-slip judder during slow and medium two-finger scrolling. Skin catches on the pad surface for `1` to `2` VSync frames, then releases in a burst, producing frozen frames and visible velocity ripple even at exact `60 Hz` VSync pacing.
+High-resolution touchpads (`0.01 mm/step`, such as macOS glass or `PIXA3854` unlocked to `96 steps/mm`) eliminate quantization stair-stepping, yet dry or high-friction fingers still show `5` to `15 Hz` stick-slip judder during slow and medium two-finger scrolling. Skin catches on the pad surface for `1` to `2` VSync frames, then releases in a burst, producing frozen frames and visible velocity ripple even at exact `60 Hz` VSync pacing.
 
 Two straightforward filtering designs fail on real fingers:
 1. **Plain low-pass filter (steady-state phase lag).** A 1-pole or 2-pole filter with a `35 ms` time constant trails the finger by `35` to `70 ms`, making scrolling feel rubbery and causing visible coasting after fingers stop.
@@ -125,7 +125,7 @@ Two straightforward filtering designs fail on real fingers:
 * **Per-axis `bias_mm` no-recoil guard** prevents filtered output from moving opposite the raw delta (zero backward recoil on stop) and absorbs intentional direction reversals continuously via `reversal_snap_mm` without a forward lurch or speed-EMA spike.
 * **Raw momentum launch.** Lift-off velocity stays unfiltered so flick inertia and macOS trace parity (`tau_s = 0.0`) remain untouched.
 
-Offline replay on a recorded `PIXA3854` `96 cpi` friction session (`firmware_deadband_mm = 0.40 mm`, `tau_s = 0.035 s`) measured:
+Offline replay on a recorded `PIXA3854` `96 steps/mm` friction session (`firmware_deadband_mm = 0.40 mm`, `tau_s = 0.035 s`) measured:
 * **Frozen frames:** down from `5.8%` to `0.6%` (`free_scroll_2f`), `4.9%` to `0.0%` (`scroll_slow_2f`), and `3.7%` to `0.6%` (`scroll_med_2f`).
 * **Velocity ripple (CV):** down from `0.438` to `0.371`, `0.604` to `0.471`, and `0.469` to `0.357` across continuous strokes.
 * **Backward recoil on stops and stepped reversals:** `0` events across all strokes.
@@ -136,5 +136,5 @@ Offline replay on a recorded `PIXA3854` `96 cpi` friction session (`firmware_dea
 
 Two optional utilities live under `contrib/` rather than inside `libtouchpadphysics` or `libtouchpadphysics-hardware` because they cross licensing, privilege, or architectural boundaries that core must not cross:
 
-* **Below `evdev` (`contrib/hid-bpf/pixart-pixa3854-hires/`, GPL-2.0):** Unlocking PixArt `PIXA3854`'s native `96 cpi` tracking requires a Linux `6.12+` HID-BPF `struct_ops` program calling kernel kfuncs (`hid_bpf_hw_request`), which requires root / `bpffs` privilege and a `GPL-2.0` license. Keeping it standalone preserves the MIT license and zero-privilege model of core and `libtouchpadphysics-hardware`. The two coordinate solely through standard `evdev` axis counts (`x_counts`, `y_counts`) and advisory `flock` on shared `hidraw` register writes.
+* **Below `evdev` (`contrib/hid-bpf/pixart-pixa3854-hires/`, GPL-2.0):** Unlocking PixArt `PIXA3854`'s native `96 steps/mm` tracking requires a Linux `6.12+` HID-BPF `struct_ops` program calling kernel kfuncs (`hid_bpf_hw_request`), which requires root / `bpffs` privilege and a `GPL-2.0` license. Keeping it standalone preserves the MIT license and zero-privilege model of core and `libtouchpadphysics-hardware`. The two coordinate solely through standard `evdev` axis spans (`x_steps`, `y_steps`) and advisory `flock` on shared `hidraw` register writes.
 * **Above Wayland (`contrib/gtk-scroll-shim/`, MIT):** WebKit2GTK 4.x applies a hardcoded `4x` speed multiplier on `WL_POINTER_AXIS_SOURCE_FINGER`, and WebKit2GTK 4.x, WebKitGTK 6.0, and plain GTK 3 launch un-cancellable client-side kinetic flings on `axis_stop`. Hardcoding per-app multipliers or suppressing `axis_stop` inside the compositor would violate Wayland's client-agnostic contract and break conforming toolkits. An opt-in, 3-symbol `LD_PRELOAD` shim keeps the workaround strictly inside affected client processes while unconditionally leaving Gecko (`libxul.so`), GTK 4, Qt, and Electron untouched.

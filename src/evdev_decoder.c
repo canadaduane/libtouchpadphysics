@@ -109,8 +109,8 @@ void tpp_evdev_caps_to_device_info(const tpp_evdev_caps_t *caps, tpp_device_info
     dev_out->is_clickpad = caps->is_clickpad;
     int64_t x_span = (int64_t)caps->x_max - (int64_t)caps->x_min;
     int64_t y_span = (int64_t)caps->y_max - (int64_t)caps->y_min;
-    dev_out->x_counts = (x_span > 0) ? (uint32_t)x_span : 0U;
-    dev_out->y_counts = (y_span > 0) ? (uint32_t)y_span : 0U;
+    dev_out->x_steps = (x_span > 0) ? (uint32_t)x_span : 0U;
+    dev_out->y_steps = (y_span > 0) ? (uint32_t)y_span : 0U;
 }
 
 tpp_evdev_decoder_t *tpp_evdev_decoder_create(const tpp_evdev_caps_t *caps,

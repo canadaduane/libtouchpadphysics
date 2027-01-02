@@ -872,10 +872,10 @@ static void feed_contact_frame(tpp_engine_t *engine,
 }
 
 static void sync_model_geometry(tpp_engine_t *engine) {
-    double x_step_mm = (engine->dev.x_counts > 0U)
-        ? (engine->dev.width_mm / (double)engine->dev.x_counts) : 0.0;
-    double y_step_mm = (engine->dev.y_counts > 0U)
-        ? (engine->dev.height_mm / (double)engine->dev.y_counts) : 0.0;
+    double x_step_mm = (engine->dev.x_steps > 0U)
+        ? (engine->dev.width_mm / (double)engine->dev.x_steps) : 0.0;
+    double y_step_mm = (engine->dev.y_steps > 0U)
+        ? (engine->dev.height_mm / (double)engine->dev.y_steps) : 0.0;
     tpp_model_set_step_mm(&engine->model, x_step_mm, y_step_mm);
     tpp_model_set_firmware_deadband_mm(&engine->model, engine->dev.firmware_deadband_mm);
 }

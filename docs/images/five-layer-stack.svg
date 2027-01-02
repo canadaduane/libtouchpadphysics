@@ -100,7 +100,7 @@
   <!-- Contract 1 -> 2 & 3 -->
   <line class="edge-amber" x1="244" y1="362" x2="244" y2="340" />
   <polygon points="244,332 239,342 249,342" fill="#d97706" />
-  <text class="contract" x="260" y="352">evdev counts (x_counts, y_counts)</text>
+  <text class="contract" x="260" y="352">evdev spans (x_steps, y_steps)</text>
 
   <line class="edge-amber" x1="654" y1="362" x2="654" y2="340" />
   <polygon points="654,332 649,342 659,342" fill="#d97706" />
@@ -113,5 +113,5 @@
   <text class="h-amber" x="182" y="391">Optional kernel HID-BPF firmware unlock</text>
   <rect class="pill-amber" x="726" y="376" width="156" height="20" rx="10" />
   <text class="pill-amber-txt" x="736" y="390">GPL-2.0 · root/bpffs</text>
-  <text class="sub" x="38" y="414">Unlocks native 96 cpi on PixArt PIXA3854 with zero extra I2C traffic. Core stays unaware and bypasses coarse smoothing automatically.</text>
+  <text class="sub" x="38" y="414">Unlocks native 96 steps/mm on PixArt PIXA3854 with zero extra I2C traffic. Core stays unaware and bypasses coarse smoothing automatically.</text>
 </svg>
