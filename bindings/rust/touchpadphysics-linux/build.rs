@@ -12,6 +12,7 @@ fn main() {
     let core_inc = repo_root.join("include");
     let core_src = repo_root.join("src");
     let hw_inc = repo_root.join("hardware").join("include");
+    let compat_inc = repo_root.join("compat").join("include");
     let linux_dir = repo_root.join("linux");
     let linux_inc = linux_dir.join("include");
     let linux_src = linux_dir.join("src");
@@ -23,11 +24,16 @@ fn main() {
     let abi_check_src = manifest_dir.join("c").join("abi_check.c");
 
     let has_hw = env::var_os("CARGO_FEATURE_HARDWARE_ASSIST").is_some();
+    let has_compat = env::var_os("CARGO_FEATURE_COMPAT").is_some();
 
     let mut c_sources = vec![linux_src.join("linux_logic.c"), abi_check_src];
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "linux" {
         c_sources.push(linux_src.join("linux_device.c"));
+        if has_compat {
+            c_sources.push(linux_src.join("linux_compat_logic.c"));
+            c_sources.push(linux_src.join("linux_compat_probe.c"));
+        }
     }
 
     let mut headers = vec![
@@ -45,6 +51,10 @@ fn main() {
     if has_hw {
         headers.push(hw_inc.join("touchpadphysics-heatmap.h"));
         headers.push(hw_inc.join("touchpadphysics-assist.h"));
+    }
+    if has_compat {
+        headers.push(compat_inc.join("touchpadphysics-compat.h"));
+        headers.push(linux_src.join("linux_compat_logic.h"));
     }
 
     for p in c_sources.iter().chain(headers.iter()) {
@@ -68,6 +78,14 @@ fn main() {
             .define("TPP_LINUX_HAS_HARDWARE_ASSIST", "1");
     } else {
         build.define("TPP_LINUX_HAS_HARDWARE_ASSIST", "0");
+    }
+
+    if has_compat {
+        build
+            .include(&compat_inc)
+            .define("TPP_LINUX_HAS_COMPAT", "1");
+    } else {
+        build.define("TPP_LINUX_HAS_COMPAT", "0");
     }
 
     for src in &c_sources {

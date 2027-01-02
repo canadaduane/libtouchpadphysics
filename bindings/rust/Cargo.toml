@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "touchpadphysics-sys",
     "touchpadphysics",
+    "touchpadphysics-compat",
     "touchpadphysics-hardware",
     "touchpadphysics-linux",
     "touchpadphysics-trace",

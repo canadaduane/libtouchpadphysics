@@ -1,6 +1,9 @@
 #if defined(TPP_LINUX_HAS_HARDWARE_ASSIST) && TPP_LINUX_HAS_HARDWARE_ASSIST
 #include "touchpadphysics-assist.h"
 #endif
+#if defined(TPP_LINUX_HAS_COMPAT) && TPP_LINUX_HAS_COMPAT
+#include "touchpadphysics-compat.h"
+#endif
 #include "touchpadphysics-linux.h"
 
 #include "../../abi_check_common.h"
@@ -16,6 +19,7 @@ static const tpp_abi_field_t k_linux_abi_fields[] = {
     TPP_ABI_FIELD(tpp_linux_device_options_t, vsync_refresh_period_ns),
     TPP_ABI_FIELD(tpp_linux_device_options_t, enable_hardware_assist),
     TPP_ABI_FIELD(tpp_linux_device_options_t, start_disabled),
+    TPP_ABI_FIELD(tpp_linux_device_options_t, enable_compat),
     TPP_ABI_FIELD(tpp_linux_device_options_t, reserved),
 
     TPP_ABI_FIELD(tpp_linux_error_t, kind),

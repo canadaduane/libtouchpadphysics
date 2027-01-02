@@ -28,6 +28,12 @@ pub use touchpadphysics::{
 #[cfg(feature = "hardware-assist")]
 pub use touchpadphysics_hardware::{HeatmapFrame, HeatmapGeometry};
 
+#[cfg(feature = "compat")]
+pub use touchpadphysics_compat::{
+    CompatClient, CompatMatchInfo, CompatPolicy, CompatProtocol, CompatScaleMode, CompatStopMode,
+    CompatTier,
+};
+
 use touchpadphysics_sys as sys;
 
 pub const EVDEV_RING_CAPACITY: usize = ffi::TPP_LINUX_EVDEV_RING_CAPACITY;
@@ -78,7 +84,8 @@ mod ffi {
         pub vsync_refresh_period_ns: u64,
         pub enable_hardware_assist: bool,
         pub start_disabled: bool,
-        pub reserved: [u8; 6],
+        pub enable_compat: bool,
+        pub reserved: [u8; 5],
     }
 
     #[repr(C)]
@@ -222,6 +229,17 @@ mod ffi {
             out: *mut sys::tpp_event_batch_t,
         ) -> bool;
 
+        #[cfg(all(target_os = "linux", feature = "compat"))]
+        pub fn tpp_linux_device_notify_pointer_focus(
+            dev: *mut tpp_linux_device_t,
+            client: *const touchpadphysics_compat::ffi::tpp_compat_client_t,
+            match_info_out: *mut touchpadphysics_compat::ffi::tpp_compat_match_info_t,
+            out: *mut sys::tpp_event_batch_t,
+        ) -> bool;
+
+        #[cfg(all(target_os = "linux", feature = "compat"))]
+        pub fn tpp_linux_device_reload_compat(dev: *mut tpp_linux_device_t) -> bool;
+
         #[cfg(target_os = "linux")]
         pub fn tpp_linux_device_get_info(
             dev: *const tpp_linux_device_t,
@@ -305,6 +323,7 @@ pub struct LinuxDeviceOptions {
     pub vsync_refresh_period_ns: u64,
     pub enable_hardware_assist: bool,
     pub start_disabled: bool,
+    pub enable_compat: bool,
 }
 
 impl Default for LinuxDeviceOptions {
@@ -331,6 +350,7 @@ impl LinuxDeviceOptions {
             vsync_refresh_period_ns: raw.vsync_refresh_period_ns,
             enable_hardware_assist: raw.enable_hardware_assist,
             start_disabled: raw.start_disabled,
+            enable_compat: raw.enable_compat,
         }
     }
 
@@ -342,7 +362,8 @@ impl LinuxDeviceOptions {
             vsync_refresh_period_ns: self.vsync_refresh_period_ns,
             enable_hardware_assist: self.enable_hardware_assist,
             start_disabled: self.start_disabled,
-            reserved: [0; 6],
+            enable_compat: self.enable_compat,
+            reserved: [0; 5],
         }
     }
 
@@ -744,6 +765,48 @@ impl<F: AsFd> LinuxDevice<F> {
         }
     }
 
+    #[cfg(feature = "compat")]
+    pub fn notify_pointer_focus(
+        &mut self,
+        client: Option<&CompatClient<'_>>,
+    ) -> (EventBatch, CompatMatchInfo) {
+        let c_app = client
+            .and_then(|c| c.app_id)
+            .and_then(|s| CString::new(s).ok());
+        let c_inst = client
+            .and_then(|c| c.wm_instance)
+            .and_then(|s| CString::new(s).ok());
+        let raw_client = client.map(|c| touchpadphysics_compat::ffi::tpp_compat_client_t {
+            protocol: c.protocol as u32,
+            pid: c.pid,
+            app_id: c_app.as_ref().map_or(core::ptr::null(), |s| s.as_ptr()),
+            wm_instance: c_inst.as_ref().map_or(core::ptr::null(), |s| s.as_ptr()),
+        });
+        let client_ptr = raw_client
+            .as_ref()
+            .map_or(core::ptr::null(), |c| c as *const _);
+        let mut raw_info =
+            MaybeUninit::<touchpadphysics_compat::ffi::tpp_compat_match_info_t>::zeroed();
+        let mut raw_batch = MaybeUninit::<sys::tpp_event_batch_t>::uninit();
+        unsafe {
+            let _ = ffi::tpp_linux_device_notify_pointer_focus(
+                self.ptr.as_ptr(),
+                client_ptr,
+                raw_info.as_mut_ptr(),
+                raw_batch.as_mut_ptr(),
+            );
+            (
+                EventBatch::from_raw(raw_batch.assume_init()),
+                CompatMatchInfo::from_raw(raw_info.assume_init()),
+            )
+        }
+    }
+
+    #[cfg(feature = "compat")]
+    pub fn reload_compat(&mut self) -> bool {
+        unsafe { ffi::tpp_linux_device_reload_compat(self.ptr.as_ptr()) }
+    }
+
     pub fn device_info(&self) -> DeviceInfo {
         let mut raw = MaybeUninit::<sys::tpp_device_info_t>::uninit();
         let ok = unsafe { ffi::tpp_linux_device_get_info(self.ptr.as_ptr(), raw.as_mut_ptr()) };
@@ -993,6 +1056,7 @@ mod tests {
             rust_abi_field!(tpp_linux_device_options_t, vsync_refresh_period_ns),
             rust_abi_field!(tpp_linux_device_options_t, enable_hardware_assist),
             rust_abi_field!(tpp_linux_device_options_t, start_disabled),
+            rust_abi_field!(tpp_linux_device_options_t, enable_compat),
             rust_abi_field!(tpp_linux_device_options_t, reserved),
             rust_abi_field!(tpp_linux_error_t, kind),
             rust_abi_field!(tpp_linux_error_t, os_errno),
@@ -1043,6 +1107,7 @@ mod tests {
     fn options_validation_and_non_evdev_create_returns_fd() {
         let opts = LinuxDeviceOptions::default().with_size_override(Some((111.4, 73.0)));
         assert!(opts.is_valid());
+        assert!(opts.enable_compat);
         assert_eq!(opts.width_mm_override, 111.4);
 
         let bad = LinuxDeviceOptions {

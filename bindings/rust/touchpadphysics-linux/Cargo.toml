@@ -7,12 +7,14 @@ license = "MIT"
 description = "Linux single-fd epoll runtime wrapper for libtouchpadphysics"
 
 [features]
-default = ["hardware-assist"]
+default = ["hardware-assist", "compat"]
 hardware-assist = ["dep:touchpadphysics-hardware"]
+compat = ["dep:touchpadphysics-compat"]
 
 [dependencies]
 touchpadphysics = { path = "../touchpadphysics" }
 touchpadphysics-sys = { path = "../touchpadphysics-sys" }
+touchpadphysics-compat = { path = "../touchpadphysics-compat", optional = true }
 touchpadphysics-hardware = { path = "../touchpadphysics-hardware", optional = true }
 
 [build-dependencies]
